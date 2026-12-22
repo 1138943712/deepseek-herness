@@ -1,0 +1,1125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>商品上架 · DeepSeek Harness</title>
+  <style>
+    :root {
+      --ink: #161921;
+      --muted: #626a76;
+      --faint: #777f8c;
+      --blue: #3769db;
+      --blue-deep: #2959ca;
+      --blue-50: #edf3ff;
+      --line: #e3e7ec;
+      --soft: #f6f8fa;
+      --side: #f8f9fb;
+      --ok: #16734e;
+      --ok-soft: #edf8f2;
+      --warn: #99520f;
+      --warn-soft: #fff6ea;
+      --danger: #a03234;
+      --danger-soft: #fff0f0;
+      --side-width: 232px;
+      --radius: 14px;
+      font-family: "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      color: var(--ink);
+      background: #fff;
+      font-size: 14px;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, textarea { font: inherit; }
+    button { color: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 3px;
+    }
+    button:disabled { cursor: default; opacity: .5; }
+    a { color: inherit; }
+    h1, h2, h3, p { margin: 0; }
+    .icon { width: 17px; height: 17px; flex: none; vertical-align: middle; }
+    .mono { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .fine { color: var(--muted); font-size: 12px; line-height: 1.65; }
+    .small { font-size: 12px; }
+    .divider { border-top: 1px solid var(--line); }
+    .wordwrap { overflow-wrap: anywhere; }
+    .sr {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+    }
+
+    .sidebar {
+      position: fixed; inset: 0 auto 0 0; width: var(--side-width);
+      background: var(--side); border-right: 1px solid var(--line);
+      display: flex; flex-direction: column; padding: 14px 12px 12px; z-index: 5;
+    }
+    .brand { display: flex; align-items: center; gap: 7px; padding: 8px 9px 23px; white-space: nowrap; }
+    .brand-name { font-size: 19px; font-weight: 800; letter-spacing: -.85px; }
+    .brand-tag {
+      padding: 3px 5px; color: #fff; background: #20252d; border-radius: 4px;
+      font: 600 8px/1 "Cascadia Mono", monospace; letter-spacing: .07em;
+    }
+    .rail {
+      min-height: 36px; padding: 8px 10px; gap: 9px;
+      display: flex; align-items: center; border-radius: 8px; text-align: left;
+      color: #454e5b; text-decoration: none; line-height: 20px;
+    }
+    .rail .icon { color: #545e6b; }
+    .rail-home { border: 1px solid var(--line); background: #fff; justify-content: center; margin-bottom: 13px; color: var(--ink); }
+    .rail-home:hover, a.rail:hover { background: #eef1f6; }
+    .rail-group { margin-top: 19px; }
+    .rail-label { padding: 0 9px 7px; color: var(--faint); font-size: 12px; }
+    .rail.active { background: #e9edf4; color: var(--ink); font-weight: 680; }
+    .rail.active .icon { color: var(--blue-deep); }
+    .rail.secondary { margin-left: 25px; font-size: 13px; min-height: 32px; padding-block: 6px; }
+    .rail.secondary.active { color: var(--blue-deep); background: var(--blue-50); }
+    .sidebar-bottom { margin-top: auto; }
+    .profile { padding: 12px 8px 3px; display: flex; align-items: center; gap: 9px; border-top: 1px solid var(--line); }
+    .avatar {
+      width: 31px; height: 31px; display: grid; place-items: center;
+      background: #e6edf9; color: #2e4d84; border-radius: 50%; font-size: 12px; font-weight: 700;
+    }
+
+    main { margin-left: var(--side-width); min-height: 100vh; padding-bottom: 95px; }
+    .topbar {
+      height: 53px; padding: 0 33px; display: flex; justify-content: space-between; gap: 12px;
+      align-items: center; border-bottom: 1px solid var(--line); background: #fff;
+    }
+    .crumbs, .demo { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); }
+    .crumbs strong { color: var(--ink); font-weight: 650; }
+    .crumbs .icon, .demo .icon { width: 14px; height: 14px; }
+    .demo { padding: 5px 9px; border-radius: 6px; background: var(--soft); }
+    .content { width: min(100%, 1350px); margin: 0 auto; padding: 23px 33px 14px; }
+    .page-head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 20px;
+    }
+    .page-head h1 { font-size: 28px; line-height: 1.34; font-weight: 740; letter-spacing: -.35px; }
+    .page-head p { margin-top: 5px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .page-actions { display: flex; align-items: center; gap: 8px; }
+
+    .button {
+      min-height: 35px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      padding: 7px 12px; font-size: 13px; line-height: 18px; cursor: pointer;
+      text-decoration: none; white-space: nowrap; font-weight: 620;
+    }
+    .button:hover:enabled, a.button:hover { border-color: #bfc8d6; background: #f7f9fc; }
+    .button.primary { color: #fff; background: var(--blue); border-color: var(--blue); }
+    .button.primary:hover:enabled { background: var(--blue-deep); border-color: var(--blue-deep); }
+    .button.subtle { color: var(--blue-deep); }
+    .text-button {
+      display: inline-flex; align-items: center; gap: 4px; color: var(--blue-deep);
+      border: 0; padding: 3px 0; background: transparent; cursor: pointer; font-size: 13px; font-weight: 620;
+    }
+    .text-button:hover { text-decoration: underline; }
+    .text-button .icon { width: 14px; height: 14px; }
+    .status {
+      display: inline-flex; align-items: center; gap: 6px; width: max-content; max-width: 100%;
+      padding: 3px 7px; border-radius: 5px; background: #f0f2f5; color: #52606c;
+      font-size: 11px; font-weight: 640; line-height: 17px;
+    }
+    .status::before { content: ""; display: block; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+    .status.good { background: var(--ok-soft); color: var(--ok); }
+    .status.attention { background: var(--warn-soft); color: var(--warn); }
+    .status.error { background: var(--danger-soft); color: var(--danger); }
+    .status.progress { background: var(--blue-50); color: var(--blue-deep); }
+
+    .photo {
+      --photo-x: 0%; --photo-y: 0%;
+      display: block; width: 100%; aspect-ratio: 4 / 3; flex: none;
+      border-radius: 8px; background-color: #e7ecf3;
+      background-image: url("./商品样图-4比3.png"); background-repeat: no-repeat;
+      background-size: 200% 200%; background-position: var(--photo-x) var(--photo-y);
+    }
+    .photo.studio { --photo-x: 100%; }
+    .photo.scene { --photo-y: 100%; }
+    .photo.ivory { --photo-x: 100%; --photo-y: 100%; }
+    .product {
+      display: flex; align-items: center; gap: 16px; border-radius: var(--radius); background: var(--soft);
+      padding: 13px 16px; margin-bottom: 18px; border: 1px solid #edf0f4;
+    }
+    .product > .photo { width: 88px; border-radius: 9px; }
+    .product-data { flex: 1; min-width: 0; }
+    .product-name { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+    .product-name h2 { font-size: 16px; font-weight: 730; }
+    .sku-legend { display: flex; gap: 12px; margin-top: 9px; color: var(--muted); font-size: 12px; }
+    .sku-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .color-dot { width: 8px; height: 8px; border-radius: 50%; background: #203b67; flex: none; }
+    .color-dot.ivory { background: #e8decd; box-shadow: inset 0 0 0 1px #c8bca8; }
+
+    .workbench { display: grid; grid-template-columns: minmax(0, 1.74fr) minmax(305px, 1fr); gap: 18px; align-items: start; }
+    .inspector { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
+    .card { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; overflow: hidden; }
+    .card-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 15px 17px 12px; }
+    .card-head h2 { font-size: 16px; font-weight: 720; }
+    .card-head p { margin-top: 4px; font-size: 12px; color: var(--muted); }
+    .platform-tabs {
+      display: flex; flex-wrap: wrap; gap: 5px; padding: 0 17px; border-bottom: 1px solid var(--line);
+    }
+    .platform-tab {
+      border: 0; border-bottom: 2px solid transparent; background: #fff;
+      padding: 8px 11px 10px; display: flex; gap: 7px; align-items: center; min-height: 40px;
+      cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 620;
+    }
+    .platform-tab[aria-pressed="true"] { color: var(--blue-deep); border-bottom-color: var(--blue); }
+    .platform-tab:hover { background: var(--soft); }
+    .platform-symbol {
+      width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; flex: none;
+      background: #fcecee; color: #b82c42; font-size: 11px; font-weight: 750;
+    }
+    .platform-symbol.dy { background: #20232b; color: #fff; }
+    .edition { padding: 13px 17px 15px; }
+    .field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+    .field-head h3, .field-head label { font-size: 13px; font-weight: 710; }
+    .gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .candidate {
+      position: relative; text-align: left; padding: 4px; min-width: 0; border: 1px solid var(--line);
+      border-radius: 10px; background: #fff; cursor: pointer;
+    }
+    .candidate:hover { border-color: #a6b8d8; }
+    .candidate[aria-pressed="true"] { border-color: var(--blue); background: #f8faff; box-shadow: 0 0 0 1px var(--blue); }
+    .candidate .tile-title {
+      display: flex; align-items: center; justify-content: space-between; gap: 4px;
+      padding: 7px 5px 4px; font-size: 12px; font-weight: 680;
+    }
+    .tile-check {
+      position: absolute; top: 10px; right: 10px; display: grid; place-items: center;
+      height: 21px; width: 21px; color: #fff; background: var(--blue); border-radius: 50%;
+    }
+    .tile-check .icon { width: 13px; height: 13px; }
+    .title-field { margin-top: 17px; }
+    textarea {
+      display: block; resize: vertical; width: 100%; min-height: 49px; max-height: 170px;
+      padding: 10px 12px; border: 1px solid #d8dee8; border-radius: 8px; color: var(--ink);
+      line-height: 20px; background: #fff;
+    }
+    .title-meta { margin-top: 6px; display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+    .title-meta .fine { min-height: 19px; }
+    .title-meta.has-error .fine:first-child { color: var(--danger); }
+    .sku-summary { border-top: 1px solid var(--line); }
+    .sku-summary .field-head { padding: 11px 17px 5px; margin-bottom: 0; }
+    table { border-collapse: collapse; width: 100%; text-align: left; }
+    th, td { padding: 8px 0; line-height: 17px; }
+    th { color: var(--muted); font-size: 11px; font-weight: 600; }
+    td { font-size: 12px; }
+    .table-wrap { padding: 0 17px 10px; overflow-x: auto; }
+    .table-wrap table { min-width: 360px; }
+    tbody tr + tr { border-top: 1px solid #edf0f4; }
+    .table-sku { display: inline-flex; align-items: center; gap: 7px; }
+    .sku-media { color: var(--ok); }
+
+    .shop-line {
+      padding: 10px 14px; display: flex; align-items: center; gap: 8px; min-height: 53px;
+      border-top: 1px solid var(--line);
+    }
+    .shop-line.current { background: #fbfcff; }
+    .shop-line input { width: 15px; height: 15px; accent-color: var(--blue); cursor: pointer; margin: 0; flex: none; }
+    .shop-line input:disabled { opacity: .65; }
+    .shop-line .platform-symbol { width: 22px; height: 22px; }
+    .shop-link {
+      border: 0; flex: 1; min-width: 0; text-align: left; padding: 1px 0; background: none; cursor: pointer;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; font-weight: 650;
+    }
+    .shop-link:hover { color: var(--blue-deep); }
+    .checklist { padding: 11px 14px 12px; border-top: 1px solid var(--line); }
+    .check-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 3px; }
+    .check-head h3 { font-size: 13px; font-weight: 720; }
+    .check {
+      display: grid; grid-template-columns: 15px minmax(74px, max-content) minmax(0, 1fr);
+      gap: 7px; align-items: start; min-height: 30px; padding: 5px 0; font-size: 12px; line-height: 19px;
+    }
+    .check .icon { width: 14px; height: 14px; margin-top: 2px; color: var(--ok); }
+    .check.fail .icon { color: var(--warn); }
+    .check-value { text-align: right; color: var(--muted); }
+    .check .text-button { justify-self: end; padding: 0; font-size: 12px; text-align: right; }
+    .shipping-note {
+      display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 7px 8px; background: var(--soft);
+      border-radius: 6px; color: var(--muted); font-size: 11px; line-height: 16px;
+    }
+    .blocked-detail {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px 8px;
+      margin-top: 8px; padding: 8px 9px; background: var(--warn-soft); color: var(--warn);
+      border-radius: 7px; font-size: 12px;
+    }
+    .blocked-detail .text-button { color: #82420b; }
+    .memory { padding: 12px 13px; display: flex; align-items: flex-start; gap: 10px; }
+    .memory-icon {
+      display: grid; place-items: center; border-radius: 7px; width: 28px; height: 28px;
+      background: var(--blue-50); color: var(--blue-deep); flex: none;
+    }
+    .memory-body { flex: 1; min-width: 0; }
+    .memory-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+    .memory-title strong { font-size: 12px; }
+    .memory .fine { margin-top: 2px; }
+    .memory .text-button { font-size: 12px; }
+
+    .bottombar {
+      position: fixed; bottom: 0; left: var(--side-width); right: 0; z-index: 4;
+      background: #fffffff7; border-top: 1px solid var(--line); box-shadow: 0 -4px 14px #263d5f06;
+    }
+    .bottom-content {
+      width: min(100%, 1350px); margin: 0 auto; padding: 11px 33px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .bottom-meta { min-width: 0; }
+    .foot-title { font-weight: 720; font-size: 13px; line-height: 20px; }
+    .foot-sub { font-size: 12px; color: var(--muted); line-height: 17px; }
+    .bottom-actions { display: flex; flex: none; align-items: center; gap: 9px; }
+    .bottom-actions .button.primary { min-width: 113px; }
+
+    .record-empty { padding: 34px 22px; text-align: center; }
+    .record-empty p { margin: 7px 0 16px; }
+    .record-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 18px; }
+    .metric { padding: 14px 17px; }
+    .metric + .metric { border-left: 1px solid var(--line); }
+    .metric strong { display: block; font-size: 24px; line-height: 33px; }
+    .record-layout { display: grid; grid-template-columns: minmax(0, 1.47fr) minmax(270px, 1fr); gap: 18px; align-items: start; }
+    .record-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .88fr) auto; gap: 10px; padding: 12px 15px; min-height: 92px; align-items: center; border-top: 1px solid var(--line); }
+    .record-row.focused { background: #f8faff; }
+    .record-store { display: flex; gap: 8px; align-items: center; }
+    .record-store strong { font-size: 13px; }
+    .record-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    .receipt-info { padding: 0 15px 15px; }
+    .snap-row { display: flex; align-items: flex-start; gap: 11px; padding: 10px 0; }
+    .snap-row .photo { width: 75px; }
+    .snap-row > div:last-child { min-width: 0; }
+    .receipt-info dl { display: grid; grid-template-columns: max-content 1fr; column-gap: 10px; row-gap: 8px; font-size: 12px; margin: 7px 0 13px; }
+    .receipt-info dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+    .receipt-info dt { color: var(--muted); }
+    .timeline { list-style: none; padding: 4px 0 0; margin: 0; }
+    .timeline li { position: relative; padding: 4px 0 10px 14px; font-size: 12px; line-height: 18px; }
+    .timeline li::before { content: ""; position: absolute; left: 0; top: 10px; width: 6px; height: 6px; border-radius: 50%; background: #7a9be2; }
+    .timeline li:not(:last-child)::after { content: ""; position: absolute; left: 2px; top: 17px; bottom: -5px; width: 1px; background: var(--line); }
+
+    dialog {
+      position: fixed; border: 1px solid var(--line); padding: 0; color: var(--ink); background: #fff;
+      box-shadow: 0 20px 70px #17243e33; border-radius: 15px; width: min(570px, calc(100% - 28px));
+      max-width: none; max-height: calc(100% - 28px);
+    }
+    dialog::backdrop { background: #18223a54; }
+    dialog.sheet { inset: 0 0 0 auto; width: min(540px, 100%); height: 100%; max-height: 100%; margin: 0; border-radius: 15px 0 0 15px; }
+    .modal-frame { display: flex; flex-direction: column; max-height: calc(100dvh - 28px); }
+    .sheet .modal-frame { height: 100%; max-height: 100%; }
+    .modal-head {
+      display: flex; align-items: flex-start; gap: 15px; justify-content: space-between;
+      padding: 18px 20px 15px; border-bottom: 1px solid var(--line);
+    }
+    .modal-head h2 { font-size: 19px; font-weight: 740; }
+    .modal-head p { margin-top: 5px; }
+    .icon-btn { display: grid; place-items: center; width: 30px; height: 30px; flex: none; background: #fff; border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }
+    .icon-btn:hover { background: var(--soft); }
+    .modal-body { min-height: 0; overflow-y: auto; padding: 17px 20px; }
+    .modal-footer { border-top: 1px solid var(--line); padding: 13px 20px; display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; }
+    .note { padding: 10px 12px; border-radius: 8px; background: var(--soft); font-size: 12px; color: var(--muted); line-height: 1.65; }
+    .note.attention { background: var(--warn-soft); color: var(--warn); }
+    .review-item + .review-item { margin-top: 11px; }
+    .review-item { border: 1px solid var(--line); padding: 11px 12px; border-radius: 10px; }
+    .review-head { display: flex; align-items: center; gap: 8px; }
+    .review-head strong { flex: 1; min-width: 0; }
+    .review-item .shipping-note { margin-top: 7px; }
+    .review-skus { border-top: 1px solid var(--line); padding-top: 6px; }
+    .review-skus .fine + .fine { margin-top: 2px; }
+    .source-list { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 10px 18px; margin: 0; font-size: 13px; }
+    .source-list dt { color: var(--muted); }
+    .source-list dd { margin: 0; }
+    .evidence-photos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 13px; }
+    .local-toast {
+      position: fixed; bottom: 73px; left: calc((100% + var(--side-width)) / 2); z-index: 9; transform: translateX(-50%);
+      border-radius: 8px; background: #202a3c; color: #fff; padding: 8px 13px; line-height: 19px; font-size: 12px;
+      max-width: min(88vw, 440px); box-shadow: 0 3px 12px #202a3c20;
+    }
+    .local-toast:empty { display: none; }
+
+    @media (min-width: 1500px) {
+      .content { padding-inline: 43px; }
+      .bottom-content { padding-inline: 43px; }
+    }
+    @media (max-width: 1120px) {
+      :root { --side-width: 194px; }
+      .content, .topbar, .bottom-content { padding-inline: 22px; }
+      .workbench { grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); gap: 13px; }
+      .record-layout { grid-template-columns: 1fr; gap: 13px; }
+    }
+    @media (max-width: 900px) {
+      :root { --side-width: 0px; }
+      .sidebar { display: none; }
+    }
+    @media (max-width: 650px) {
+      .workbench { grid-template-columns: minmax(0, 1fr); }
+      .content, .topbar, .bottom-content { padding-inline: 13px; }
+      .page-head h1 { font-size: 23px; }
+      .page-head p { max-width: 215px; font-size: 12px; }
+      .product { gap: 9px; padding-inline: 8px; flex-wrap: wrap; }
+      .product > .photo { width: 65px; }
+      .product-name h2 { font-size: 14px; }
+      .card-head { padding-inline: 12px; }
+      .edition, .table-wrap, .sku-summary .field-head { padding-inline: 12px; }
+      .gallery { gap: 6px; }
+      .candidate .tile-title { padding-inline: 2px; font-size: 11px; }
+      .candidate .tile-title .muted { display: none; }
+      .bottom-actions .button { min-width: 0; padding-inline: 8px; }
+      .bottom-actions .button.primary { min-width: 0; }
+      .bottom-content { gap: 7px; }
+      .record-row { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr); }
+      .record-actions { grid-column: 1/-1; flex-direction: row; justify-content: flex-end; }
+      .crumbs > :nth-child(-n+2) { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <div class="local-toast" id="toast" role="status"></div>
+  <script>
+    "use strict";
+
+    const symbols = {
+      add: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
+      puzzle: '<path d="M3 9a2 2 0 0 1 2-2h3V5a2.5 2.5 0 1 1 5 0v2h3a2 2 0 0 1 2 2v3h2a2.5 2.5 0 1 1 0 5h-2v2a2 2 0 0 1-2 2h-3v-2a2.5 2.5 0 1 0-5 0v2H5a2 2 0 0 1-2-2v-3h2a2.5 2.5 0 1 0 0-5H3Z"/>',
+      clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+      image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.4"/><path d="m21 16-5.5-5.5L6 21"/>',
+      box: '<path d="m12 3 9 4.5v9L12 21l-9-4.5v-9L12 3Z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9M7.5 5.25l9 4.5"/>',
+      list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
+      file: '<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5M8 13h8m-8 4h7"/>',
+      shield: '<path d="M12 22s8-4 8-11V6l-8-3-8 3v5c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/>',
+      folder: '<path d="M3 7a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+      chevron: '<path d="m9 6 6 6-6 6"/>',
+      arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+      back: '<path d="M20 12H5m6-6-6 6 6 6"/>',
+      spark: '<path d="M12 2l2.1 6.9L21 11l-6.9 2.1L12 20l-2.1-6.9L3 11l6.9-2.1L12 2Z"/><path d="M19 14v6m-3-3h6"/>',
+      check: '<path d="m5 12 4 4L19 6"/>',
+      ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-5"/>',
+      warning: '<path d="M10.4 4.5a1.8 1.8 0 0 1 3.2 0L21 17.4a1.8 1.8 0 0 1-1.6 2.6H4.6A1.8 1.8 0 0 1 3 17.4Z"/><path d="M12 9v4m0 3h.01"/>',
+      close: '<path d="m6 6 12 12m0-12L6 18"/>',
+      refresh: '<path d="M20 7v5h-5M4 17v-5h5m9.5-4.5A7.5 7.5 0 0 0 5 9m.5 7.5A7.5 7.5 0 0 0 19 15"/>',
+      book: '<path d="M3 5h6a3 3 0 0 1 3 3v12a3 3 0 0 0-3-3H3Zm18 0h-6a3 3 0 0 0-3 3v12a3 3 0 0 1 3-3h6Z"/>',
+      eye: '<path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.2"/>',
+      upload: '<path d="M12 15V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
+    };
+
+    const photos = {
+      original: { name: "原始实拍", type: "来源图" },
+      studio: { name: "浅蓝棚拍", type: "候选" },
+      scene: { name: "通勤场景", type: "候选" },
+      ivory: { name: "米白实拍", type: "SKU 图" },
+    };
+
+    const targets = {
+      pdd: {
+        channel: "拼多多", mark: "拼", name: "山岚家居试点店", category: "居家日用 / 水杯",
+        freight: "日用百货包邮｜内地普通区", surcharge: "青海另收 ¥8", exclusions: "新疆、西藏限发",
+        prices: ["¥39.90 / ¥45.90", "¥39.90 / ¥45.90"], stock: [70, 36], priceLabel: "拼团价 / 单买价",
+        titleOptions: ["500mL 透明带刻度随行杯 深蓝与米白两色", "500mL 带刻度水杯 透明杯身 便携提环"],
+        ruleVersion: "PDD-DEMO-v2",
+      },
+      dy: {
+        channel: "抖音", mark: "抖", name: "山岚生活试点店", category: "餐饮具 / 随行杯",
+        freight: "抖音日用品｜普通区包邮", surcharge: "青海另收 ¥10", exclusions: "新疆、西藏限发",
+        prices: ["¥49.90", "¥49.90"], stock: [50, 28], priceLabel: "售价",
+        titleOptions: ["通勤带刻度水杯 500mL 透明杯身 双色可选", "上班通勤随行杯 500mL 带刻度提环杯"],
+        ruleVersion: "DY-DEMO-v3",
+      },
+    };
+    const variants = [
+      { code: "CUP-500-BL", color: "深蓝", photo: "original" },
+      { code: "CUP-500-IV", color: "米白", photo: "ivory" },
+    ];
+    const phases = {
+      submitting: { name: "提交中", tone: "progress", note: "已保存提交版本，正在处理该店的素材和提交请求。" },
+      accepted: { name: "平台已受理", tone: "progress", note: "已取到提审号，等待平台审核。" },
+      approved: { name: "审核通过", tone: "progress", note: "可按目标商品号继续核对是否在售。" },
+      live: { name: "确认在售", tone: "good", note: "已按目标店与商品号查询，并核对在售状态。" },
+      unknown: { name: "结果待核实", tone: "attention", note: "提交响应超时。用原单号查询，确认后再处理。" },
+      failed: { name: "明确失败", tone: "error", note: "素材上传失败。服务商已确认该店未创建商品，可单独重试。" },
+    };
+
+    const app = document.querySelector("#app");
+    const modal = document.querySelector("#modal");
+    const storageKey = "harness-listing-design-v1";
+    const draftName = "500mL 透明带刻度随行杯";
+    const sourceVersion = "ERP v3";
+    const shopIds = Object.keys(targets);
+    const busyJobs = new Set();
+    const previewImages = ["original", "studio", "scene"];
+    let pictureChoice = "ivory";
+    let previewSnapshot = [];
+    let activeReceipt;
+    let toastTimer;
+    let settlementTimer;
+    let state = readState();
+
+    function freshState() {
+      return {
+        active: "pdd", jobs: [], nextBatch: 1,
+        shops: {
+          pdd: { title: targets.pdd.titleOptions[0], image: "studio", bound: true, selected: true },
+          dy: { title: targets.dy.titleOptions[0], image: "scene", bound: false, selected: true },
+        },
+      };
+    }
+
+    function readState() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        if (saved && shopIds.every(id => saved.shops?.[id]) && Array.isArray(saved.jobs) && shopIds.includes(saved.active)) {
+          return saved;
+        }
+      } catch { /* 文件预览中的存储可能不可用。 */ }
+      return freshState();
+    }
+
+    function save() {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(state));
+      } catch { /* 当前窗口的演示状态仍然可用。 */ }
+    }
+
+    function escapeText(value) {
+      return String(value ?? "").replace(/[&<>"']/g, char => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[char]);
+    }
+
+    function icon(name) {
+      return '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + symbols[name] + '</svg>';
+    }
+
+    function button(label, action, options = {}) {
+      const { id = "", style = "", graphic = "", disabled = false } = options;
+      return '<button type="button" class="button ' + style + '" data-action="' + action + '" data-id="' + id + '"' +
+        (disabled ? " disabled" : "") + ">" + (graphic ? icon(graphic) : "") + label + "</button>";
+    }
+
+    function textButton(label, action, id = "", graphic = "chevron") {
+      return '<button type="button" class="text-button" data-action="' + action + '" data-id="' + id + '">' +
+        label + (graphic ? icon(graphic) : "") + "</button>";
+    }
+
+    function imageTile(key, label) {
+      return '<span class="photo ' + key + '" role="img" aria-label="' + escapeText(label || photos[key].name) + '"></span>';
+    }
+
+    function badge(tone, label) {
+      return '<span class="status ' + tone + '">' + label + "</span>";
+    }
+
+    function platformMark(id) {
+      return '<span class="platform-symbol ' + id + '" aria-hidden="true">' + targets[id].mark + "</span>";
+    }
+
+    function shopLabel(id) {
+      const shop = targets[id];
+      return shop.channel + " · " + shop.name;
+    }
+
+    function jobFor(id) {
+      return state.jobs.find(job => job.snapshot.shop === id);
+    }
+
+    function titleIssue(id) {
+      const title = state.shops[id].title.trim();
+      if (!title) return "补充商品标题";
+      if (/保温|防漏|食品级/.test(title)) return "请核实标题里的功效或材质用语";
+      const capacities = Array.from(title.matchAll(/(\d+(?:\.\d+)?)\s*(毫升|ml|升|l)(?![a-z])/gi));
+      const conflicting = capacities.some(([, value, unit]) =>
+        Number(value) * (["升", "l"].includes(unit.toLowerCase()) ? 1000 : 1) !== 500);
+      if (conflicting) return "容量与 ERP 商品规格 500mL 不符";
+      return "";
+    }
+
+    function issuesFor(id) {
+      return [titleIssue(id), state.shops[id].bound ? "" : "米白 SKU 缺图"].filter(Boolean);
+    }
+
+    function submissionSelection() {
+      const selected = shopIds.filter(id => state.shops[id].selected && !jobFor(id));
+      return { selected, ready: selected.filter(id => issuesFor(id).length === 0) };
+    }
+
+    function shopBadge(id) {
+      const job = jobFor(id);
+      if (job) return badge(phases[job.phase].tone, phases[job.phase].name);
+      const count = issuesFor(id).length;
+      return count ? badge("attention", count + " 项待补") : badge("good", "可提交");
+    }
+
+    function shell(view) {
+      const fi = "https://www.figma.com/design/uaeQFdSVI9yyzwCEUJ1o7B?node-id=";
+      return `
+        <aside class="sidebar" aria-label="DeepSeek Harness 工作区">
+          <div class="brand"><span class="brand-name">DeepSeek</span><span class="brand-tag">HARNESS</span></div>
+          <a class="rail rail-home" href="${fi}4-2" target="_blank" rel="noopener">${icon("add")}新会话</a>
+          <div class="rail">${icon("puzzle")}插件</div><div class="rail">${icon("clock")}自动化任务</div>
+          <div class="rail">${icon("more")}更多</div>
+          <nav class="rail-group" aria-label="企业应用">
+            <p class="rail-label">企业应用</p>
+            <a class="rail" href="${fi}24-3072" target="_blank" rel="noopener">${icon("image")}商品图整理</a>
+            <a class="rail active" href="#prepare">${icon("box")}商品上架</a>
+            <a class="rail secondary ${view === "prepare" ? "active" : ""}" href="#prepare" ${view === "prepare" ? 'aria-current="page"' : ""}>上架准备</a>
+            <a class="rail secondary ${view === "records" ? "active" : ""}" href="#records" ${view === "records" ? 'aria-current="page"' : ""}>发布记录</a>
+            <a class="rail" href="${fi}24-3522" target="_blank" rel="noopener">${icon("list")}我的任务</a>
+            <a class="rail" href="${fi}24-3864" target="_blank" rel="noopener">${icon("file")}我的草稿</a>
+            <a class="rail" href="${fi}24-4233" target="_blank" rel="noopener">${icon("shield")}审批中心</a>
+          </nav>
+          <div class="rail-group">
+            <p class="rail-label">工作区</p><div class="rail">${icon("folder")}运营工作区</div>
+          </div>
+          <div class="sidebar-bottom"><div class="profile">
+            <span class="avatar">林</span><div><strong class="small">林禾</strong><div class="fine">商品运营</div></div>
+          </div></div>
+        </aside>
+        <main>
+          <header class="topbar">
+            <div class="crumbs"><span>企业应用</span>${icon("chevron")}<span>商品上架</span>${icon("chevron")}<strong>${view === "prepare" ? "上架准备" : "发布记录"}</strong></div>
+            <span class="demo">${icon("shield")}模拟环境</span>
+          </header>
+          <div class="content">${view === "prepare" ? prepareView() : recordsView()}</div>
+          <footer class="bottombar"><div class="bottom-content" id="footer-content">${footer(view)}</div></footer>
+        </main>`;
+    }
+
+    function pageTitle(title, subtitle, actions) {
+      return '<header class="page-head"><div><h1>' + title + '</h1><p>' + subtitle +
+        '</p></div><div class="page-actions">' + actions + '</div></header>';
+    }
+
+    function prepareView() {
+      return pageTitle("一键上架工作台", "同一款商品，按店准备图文，检查通过后一次提交。",
+        '<a class="button" href="#records">' + icon("list") + "发布记录</a>") + `
+        <section class="product" aria-label="当前商品">
+          ${imageTile("original", "深蓝款来源图")}
+          <div class="product-data">
+            <div class="product-name"><h2>${draftName}</h2>${badge("good", "ERP 已导入")}</div>
+            <div class="sku-legend"><span class="mono">CUP-500-01</span><span><i class="color-dot"></i>深蓝</span>
+              <span><i class="color-dot ivory"></i>米白</span><span>2 个 SKU</span></div>
+          </div>
+          ${button("商品资料", "facts", { graphic: "file" })}
+        </section>
+        <div class="workbench">
+          <section class="card" aria-label="图文和 SKU 草稿">
+            <header class="card-head"><div><h2>店铺草稿</h2><p>各店的主图、标题与 SKU 单独保存</p></div>
+            ${button("预览当前店", "preview", { graphic: "eye" })}</header>
+            <div class="platform-tabs">${shopIds.map(id => `
+              <button type="button" class="platform-tab" aria-pressed="${id === state.active}" data-action="switch" data-id="${id}">
+                ${platformMark(id)} ${targets[id].channel}
+              </button>`).join("")}</div>
+            ${draftEditor(state.active)}
+          </section>
+          <aside class="inspector">
+            <section class="card" id="preflight" tabindex="-1" aria-label="店铺预检">${preflight()}</section>
+            <section class="card memory" aria-label="部门经验">
+              <span class="memory-icon">${icon("book")}</span>
+              <div class="memory-body"><div class="memory-title"><strong>部门经验 · 主图规范 v2</strong>${textButton("查看来源", "memory")}</div>
+                <p class="fine">透明杯使用浅色背景，保留杯盖颜色与刻度。</p></div>
+            </section>
+          </aside>
+        </div>`;
+    }
+
+    function candidate(id, chosen, action, disabled = false) {
+      return `<button type="button" class="candidate" data-action="${action}" data-id="${id}" aria-pressed="${chosen === id}" ${disabled ? "disabled" : ""}>
+        ${imageTile(id)}
+        ${chosen === id ? '<span class="tile-check">' + icon("check") + "</span>" : ""}
+        <span class="tile-title"><span>${photos[id].name}</span><span class="muted">${photos[id].type}</span></span>
+      </button>`;
+    }
+
+    function draftEditor(id) {
+      const draft = state.shops[id];
+      const target = targets[id];
+      const locked = Boolean(jobFor(id));
+      return `
+        <div class="edition">
+          <div class="field-head"><h3>商品主图</h3><span class="fine">${locked ? "已锁定提交版本" : "选用一张 · 4∶3 预览"}</span></div>
+          <div class="gallery">${previewImages.map(key => candidate(key, draft.image, "choose-image", locked)).join("")}</div>
+          <div class="title-field">
+            <div class="field-head"><label for="listing-title">${target.channel}标题</label>
+              ${locked ? "" : textButton("换一个备选", "alternate-title", id, "refresh")}</div>
+            <textarea id="listing-title" aria-describedby="title-help" rows="1" maxlength="120" ${locked ? "readonly" : ""}>${escapeText(draft.title)}</textarea>
+            <div id="title-meta" class="title-meta${titleIssue(id) ? " has-error" : ""}">${titleMeta(id)}</div>
+          </div>
+        </div>
+        <section class="sku-summary">
+          <div class="field-head"><h3>SKU、价格与库存</h3><span class="fine">来自 ERP 与店铺配置</span></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th scope="col">规格与编码</th><th scope="col">${target.priceLabel}</th><th scope="col">分配库存</th><th scope="col">SKU 图</th></tr></thead>
+            <tbody>${variants.map((sku, i) => `<tr>
+              <td><span class="table-sku"><i class="color-dot ${sku.photo === "ivory" ? "ivory" : ""}"></i>${sku.color}
+                <span class="mono muted">${sku.code}</span></span></td>
+              <td class="mono">${target.prices[i]}</td><td>${target.stock[i]} 件</td>
+              <td>${i === 0 || draft.bound ? '<span class="sku-media">已绑定实拍</span>' :
+                textButton("去补图", "fix-image", id)}</td>
+            </tr>`).join("")}</tbody>
+          </table></div>
+        </section>`;
+    }
+
+    function titleMeta(id) {
+      const issue = titleIssue(id);
+      return "<span id=\"title-help\" class=\"fine\">" +
+        (issue || "示例事实 · 500mL、透明杯身、深蓝与米白") + "</span><span class=\"fine\">" +
+        Array.from(state.shops[id].title).length + " 字</span>";
+    }
+
+    function checkLine(label, value, fail = false) {
+      return '<div class="check ' + (fail ? "fail" : "") + '">' + icon(fail ? "warning" : "ok") +
+        '<span>' + label + '</span><div class="check-value">' + value + "</div></div>";
+    }
+
+    function preflight() {
+      const id = state.active;
+      const target = targets[id];
+      const draft = state.shops[id];
+      const otherMissing = shopIds.find(k => state.shops[k].selected && !state.shops[k].bound && !jobFor(k));
+      const titleError = titleIssue(id);
+      return `
+        <header class="card-head"><div><h2>目标店与预检</h2><p>勾选本次要提交的店铺</p></div></header>
+        ${shopIds.map(shopId => `<div class="shop-line ${shopId === id ? "current" : ""}">
+          <input type="checkbox" data-shop="${shopId}" aria-label="选择${shopLabel(shopId)}"
+            ${state.shops[shopId].selected ? "checked" : ""} ${jobFor(shopId) ? "disabled" : ""}>
+          ${platformMark(shopId)}
+          <button type="button" class="shop-link" data-action="switch" data-id="${shopId}" title="${shopLabel(shopId)}">${shopLabel(shopId)}</button>
+          ${shopBadge(shopId)}
+        </div>`).join("")}
+        <div class="checklist"><div class="check-head"><h3>${target.channel}预检</h3><span class="fine">${target.ruleVersion}</span></div>
+          ${checkLine("类目及属性", target.category)}
+          ${checkLine("商品标题", titleError ? textButton("核对标题", "focus-title", id) : "通过", Boolean(titleError))}
+          ${checkLine("素材图规", textButton("查看逐图检查", "check-images", id))}
+          ${checkLine("SKU 与价格库存", draft.bound ? "2 / 2 规格齐全" : textButton("补米白 SKU 图", "fix-image", id), !draft.bound)}
+          ${checkLine("运费模板", target.freight)}
+          <div class="shipping-note"><span>${target.surcharge}</span><span>${target.exclusions}</span></div>
+          ${otherMissing ? '<div class="blocked-detail"><span>' + targets[otherMissing].channel +
+            ' · 米白 SKU 缺图</span>' + textButton("去补图", "fix-image", otherMissing) + "</div>" : ""}
+        </div>`;
+    }
+
+    function footer(view) {
+      if (view === "records") {
+        return '<div class="bottom-meta"><p class="foot-title">发布记录</p><p class="foot-sub">按目标店回查提审、审核和在售状态。</p></div>' +
+          '<div class="bottom-actions"><a href="#prepare" class="button">' + icon("back") + '返回上架准备</a></div>';
+      }
+      const { selected, ready } = submissionSelection();
+      const blocked = selected.length - ready.length;
+      const note = blocked ? "预览会列出可提交店铺和待补项。" : "提交前预览各店的图文、SKU 和运费模板。";
+      return `<div class="bottom-meta"><p class="foot-title">已选 ${selected.length} 家 · ${ready.length} 家可提交${blocked ? " · " + blocked + " 家待补" : ""}</p>
+          <p class="foot-sub">${note}</p></div>
+        <div class="bottom-actions">
+          ${button("查看预检", "focus-check")}
+          ${button("一键上架", "preview-batch", { style: "primary", graphic: "upload", disabled: selected.length === 0 })}
+        </div>`;
+    }
+
+    function recordsView() {
+      const jobs = state.jobs;
+      const current = jobs.find(job => job.id === activeReceipt) || jobs[0];
+      const title = pageTitle("发布记录", "按店查看提交回执、平台审核和确认在售结果。",
+        '<a class="button" href="#prepare">' + icon("back") + "上架准备</a>");
+      if (!current) {
+        return title + '<section class="card record-empty"><h2>暂无提交记录</h2>' +
+          '<p class="muted">确认提交后，每家店都会生成一条记录。</p><a href="#prepare" class="button primary">返回上架准备</a></section>';
+      }
+      const live = jobs.filter(job => job.phase === "live").length;
+      const pending = jobs.filter(job => job.phase === "unknown" || job.phase === "failed").length;
+      return title + `
+        <section class="card record-metrics" aria-label="发布状态总览">
+          <div class="metric"><span class="fine">已发起上架的店铺</span><strong>${jobs.length}</strong></div>
+          <div class="metric"><span class="fine">已确认在售</span><strong>${live}</strong></div>
+          <div class="metric"><span class="fine">待核实或待处理</span><strong>${pending}</strong></div>
+        </section>
+        <div class="record-layout">
+          <section class="card" aria-label="逐店提交记录">
+            <header class="card-head"><div><h2>店铺回执</h2><p>${draftName} · CUP-500-01</p></div></header>
+            ${jobs.map(job => receiptRow(job, current.id)).join("")}
+          </section>
+          <section class="card" aria-label="回执详情">
+            <header class="card-head"><div><h2>提交详情</h2><p>${shopLabel(current.snapshot.shop)}</p></div></header>
+            ${receiptDetails(current)}
+          </section>
+        </div>
+        <div style="margin-top:12px">${textButton("重置演示", "reset-demo", "", "refresh")}</div>`;
+    }
+
+    function receiptRow(job, focusedId) {
+      const id = job.snapshot.shop;
+      const phase = phases[job.phase];
+      const action = statusAction(job);
+      return `
+        <div class="record-row ${job.id === focusedId ? "focused" : ""}">
+          <div class="record-store">${platformMark(id)}<div>
+            <strong>${targets[id].name}</strong><p class="fine">${targets[id].channel} <span class="mono">${job.id}</span></p>
+          </div></div>
+          <div>${badge(phase.tone, phase.name)}<p class="fine" style="margin-top:4px">${job.receipt || (job.phase === "failed" ? "已回查 · 未建单" : "平台回执待回读")}</p></div>
+          <div class="record-actions">${action}${textButton("查看详情", "inspect-job", id)}</div>
+        </div>`;
+    }
+
+    function statusAction(job) {
+      const id = job.snapshot.shop;
+      const options = { id, disabled: busyJobs.has(id) };
+      if (job.phase === "unknown") return button("查询原单", "query", { ...options, style: "subtle" });
+      if (job.phase === "failed") return button("只重试此店", "retry", { ...options, style: "subtle" });
+      if (job.phase === "accepted") return button("查询审核状态", "query", options);
+      if (job.phase === "approved") return button("核对在售状态", "query", options);
+      return "";
+    }
+
+    function receiptDetails(job) {
+      const data = job.snapshot;
+      return `<div class="receipt-info">
+        <p class="note ${job.phase === "unknown" || job.phase === "failed" ? "attention" : ""}">${phases[job.phase].note}</p>
+        <div class="snap-row">${imageTile(data.image)}<div><strong class="wordwrap">${escapeText(data.title)}</strong>
+          <p class="fine">已锁定图文 · ${data.skus.length} 个 SKU</p></div></div>
+        <dl>
+          <dt>工作台提交号</dt><dd class="mono">${job.id}</dd>
+          <dt>提审回执</dt><dd class="mono">${job.receipt || (job.phase === "failed" ? "确认未建单" : "待回查")}</dd>
+          <dt>平台商品号</dt><dd class="mono">${job.productNo || (job.phase === "failed" ? "无" : "待回查")}</dd>
+          <dt>提交尝试</dt><dd>${job.attempt} 次</dd>
+          <dt>资料与规则版本</dt><dd>${data.source} · ${data.rule}</dd>
+          <dt>运费模板</dt><dd>${data.freight}</dd>
+        </dl>
+        <ul class="timeline divider">${job.events.slice().reverse().map(event => '<li>' + event.label +
+          ' <span class="fine mono">' + event.at + "</span></li>").join("")}</ul>
+      </div>`;
+    }
+
+    function render() {
+      app.innerHTML = shell(location.hash === "#records" ? "records" : "prepare");
+    }
+
+    function refreshChecks() {
+      const inspector = document.querySelector("#preflight");
+      const title = document.querySelector("#title-meta");
+      if (inspector) inspector.innerHTML = preflight();
+      if (title) {
+        title.innerHTML = titleMeta(state.active);
+        title.classList.toggle("has-error", Boolean(titleIssue(state.active)));
+      }
+      const bottom = document.querySelector("#footer-content");
+      if (bottom) bottom.innerHTML = footer("prepare");
+    }
+
+    function openModal(title, description, body, controls, sheet = false) {
+      modal.classList.toggle("sheet", sheet);
+      modal.innerHTML = `<div class="modal-frame"><header class="modal-head">
+        <div><h2 id="modal-title">${title}</h2><p class="fine">${description}</p></div>
+        <button type="button" class="icon-btn" data-action="close" aria-label="关闭">${icon("close")}</button>
+      </header><div class="modal-body">${body}</div><footer class="modal-footer">${controls}</footer></div>`;
+      if (!modal.open) modal.showModal();
+      else modal.querySelector(".modal-head button")?.focus();
+    }
+
+    function showFacts() {
+      openModal("商品资料", "CUP-500-01 · ERP v3 · 实拍来源示例",
+        `<dl class="source-list">
+          <dt>商品</dt><dd>${draftName}</dd><dt>已确认事实</dt><dd>500mL、透明杯身、带刻度和提环</dd>
+          <dt>规格映射</dt><dd>深蓝 CUP-500-BL · 米白 CUP-500-IV</dd>
+          <dt>价格与库存</dt><dd>采用每家店的已确认价格与库存分配</dd>
+          <dt>待核实卖点</dt><dd>保温、防漏与材质认证</dd>
+        </dl><div class="evidence-photos">${imageTile("original", "深蓝原图")}${imageTile("ivory", "米白原图")}</div>`,
+        button("完成查看", "close", { style: "primary" }));
+    }
+
+    function showMemory() {
+      openModal("主图规范 v2", "运营部已发布经验 · 示例引用 MEM-OPS-022",
+        '<dl class="source-list"><dt>适用范围</dt><dd>透明杯、当前运营部门</dd>' +
+        '<dt>建议做法</dt><dd>浅色背景有助于展示透明杯身。保留实际杯盖颜色、轮廓与刻度。</dd>' +
+        '<dt>发布来源</dt><dd>主管推荐 → 记忆审批 → 部门版本发布</dd>' +
+        '<dt>规范依据</dt><dd>商品规格读取 ERP，提交条件取自目标店当前类目校验。</dd></dl>',
+        button("完成查看", "close", { style: "primary" }));
+    }
+
+    function showImageChecks(id) {
+      const draft = state.shops[id];
+      const data = [
+        ["主图", photos[draft.image].name, "通过"],
+        ["轮播图", "深蓝实拍", "通过"],
+        ["详情图", "500mL 规格说明 · 资料库示例", "通过"],
+        ["深蓝 SKU 图", "深蓝实拍", "通过"],
+        ["米白 SKU 图", draft.bound ? "米白实拍" : textButton("选择米白实拍", "fix-image", id), draft.bound ? "通过" : "缺图"],
+      ];
+      openModal("逐图检查", shopLabel(id) + " · " + targets[id].ruleVersion,
+        `<div class="table-wrap" style="padding:0"><table>
+          <thead><tr><th scope="col">图组</th><th scope="col">当前素材</th><th scope="col">样例检查结果</th></tr></thead>
+          <tbody>${data.map(([group, photo, verdict]) => `<tr><td>${group}</td><td>${photo}</td>
+            <td>${badge(verdict === "通过" ? "good" : "attention", verdict)}</td></tr>`).join("")}</tbody>
+        </table></div><p class="note" style="margin-top:12px">设计样图按 4∶3 显示。正式素材以目标店类目的图规为准。</p>`,
+        button("完成查看", "close", { style: "primary" }));
+    }
+
+    function showImageFix(id, moveToShop = true) {
+      if (jobFor(id) || state.shops[id].bound) return;
+      if (moveToShop) {
+        state.active = id;
+        pictureChoice = "ivory";
+        save();
+        render();
+      }
+      openModal("绑定米白 SKU 图", shopLabel(id) + " · CUP-500-IV",
+        `<p class="fine">选择与 ERP 规格匹配的来源图。</p><div class="evidence-photos">
+          ${candidate("ivory", pictureChoice, "choose-fix")}${candidate("original", pictureChoice, "choose-fix")}
+        </div><p class="note ${pictureChoice === "ivory" ? "" : "attention"}" style="margin-top:12px">
+        ${pictureChoice === "ivory" ? "米白杯盖与 CUP-500-IV 匹配。" : "这张是深蓝 SKU 的实拍。请切换到米白实拍。"}</p>`,
+        button("返回草稿", "close") +
+        button("保存并重新预检", "save-image-fix", { id, style: "primary", disabled: pictureChoice !== "ivory" }));
+    }
+
+    function snapshotFor(id) {
+      const target = targets[id];
+      const draft = state.shops[id];
+      return {
+        shop: id, title: draft.title.trim(), image: draft.image, source: sourceVersion, rule: target.ruleVersion,
+        freight: target.freight, surcharge: target.surcharge, exclusions: target.exclusions, memory: "MEM-OPS-022:v2",
+        skus: variants.map((sku, i) => ({
+          code: sku.code, color: sku.color, price: target.prices[i], available: target.stock[i],
+          image: i === 1 && !draft.bound ? "" : sku.photo,
+        })),
+      };
+    }
+
+    function reviewItem(id, existing = null) {
+      const data = existing || snapshotFor(id);
+      const label = shopLabel(id);
+      const issues = existing ? [] : issuesFor(id);
+      const summary = issues.length ? '<p class="note attention">待补 · ' + issues.join("、") + "</p>" : "";
+      return `<section class="review-item">
+        <div class="review-head">${platformMark(id)}<strong>${label}</strong>
+          ${existing ? badge("progress", "提交快照") : shopBadge(id)}</div>
+        <div class="snap-row">${imageTile(data.image)}<div><strong class="wordwrap">${escapeText(data.title) || "待补标题"}</strong>
+          <p class="fine">${photos[data.image].name} · 资料 ${data.source}</p></div></div>
+        <div class="review-skus">${data.skus.map(sku => '<p class="fine">' + sku.color + " · " + sku.price +
+          " · " + sku.available + " 件 · " + (sku.image ? "已绑定实拍" : "待补 SKU 图") + "</p>").join("")}</div>
+        <div class="shipping-note"><strong>${data.freight}</strong><span>${data.surcharge}</span><span>${data.exclusions}</span></div>
+        ${summary}
+      </section>`;
+    }
+
+    function showPreview(batch) {
+      const { selected, ready } = submissionSelection();
+      const current = state.active;
+      if (!batch) {
+        const job = jobFor(current);
+        openModal("预览当前店", "核对即将使用的图文、SKU 和运费配置。",
+          reviewItem(current, job?.snapshot),
+          button("返回草稿", "close") + (job ? "" : button("预览所选店铺", "preview-batch", { style: "primary", disabled: !selected.length })), true);
+        return;
+      }
+      if (!selected.length) return;
+      previewSnapshot = ready.map(snapshotFor);
+      const allReady = ready.length === selected.length;
+      const actionLabel = allReady ? "确认上架 " + ready.length + " 家" : "仅上架已通过的 " + ready.length + " 家";
+      openModal("确认本次上架", "确认时锁定每家店的图文、SKU、价格库存和物流版本。",
+        selected.map(id => reviewItem(id)).join(""),
+        button("返回完善草稿", "close") +
+        (ready.length ? button(actionLabel, "submit", { style: "primary", graphic: "upload" }) : ""), true);
+    }
+
+    function addEvent(job, label) {
+      job.events.push({ label, at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) });
+    }
+
+    function submitBatch() {
+      const { ready } = submissionSelection();
+      const current = previewSnapshot.map(entry => entry.shop).filter(id => ready.includes(id));
+      if (!current.length || current.length !== previewSnapshot.length ||
+        JSON.stringify(previewSnapshot) !== JSON.stringify(current.map(snapshotFor))) {
+        announce("草稿或预检结果已变化，请重新核对。");
+        modal.close();
+        render();
+        return;
+      }
+      const batch = "RUN-" + String(state.nextBatch++).padStart(3, "0");
+      for (const data of previewSnapshot) {
+        const job = {
+          id: batch + "-" + data.shop.toUpperCase(), snapshot: data, phase: "submitting",
+          started: Date.now(), attempt: 1, events: [], receipt: "", productNo: "",
+        };
+        addEvent(job, "锁定草稿版本并开始提交");
+        state.jobs.push(job);
+      }
+      previewSnapshot = [];
+      activeReceipt = state.jobs.at(-1).id;
+      save();
+      modal.close();
+      document.querySelector("#toast").textContent = "";
+      location.hash = "records";
+      render();
+      scheduleSettlement();
+    }
+
+    function accept(job) {
+      job.phase = "accepted";
+      job.receipt = "DEMO-" + job.id.replace("RUN-", "");
+      addEvent(job, "平台已受理，已记录提审号");
+    }
+
+    function scheduleSettlement() {
+      clearTimeout(settlementTimer);
+      const jobs = state.jobs.filter(job => job.phase === "submitting");
+      if (!jobs.length) return;
+      settlementTimer = setTimeout(() => {
+        for (const job of jobs) {
+          if (Date.now() - job.started < 850) continue;
+          if (job.snapshot.shop === "dy" && job.attempt === 1) {
+            job.phase = "unknown";
+            addEvent(job, "响应超时，等待按原单号查询");
+          } else {
+            accept(job);
+          }
+        }
+        save();
+        if (location.hash === "#records") render();
+        else refreshChecks();
+        scheduleSettlement();
+      }, Math.max(20, Math.min(...jobs.map(job => 850 - (Date.now() - job.started)))));
+    }
+
+    function queryJob(id) {
+      const job = jobFor(id);
+      if (!job || busyJobs.has(id) || !["unknown", "accepted", "approved"].includes(job.phase)) return;
+      activeReceipt = job.id;
+      busyJobs.add(id);
+      render();
+      setTimeout(() => {
+        if (jobFor(id) !== job) return;
+        busyJobs.delete(id);
+        if (job.phase === "unknown") {
+          job.phase = "failed";
+          addEvent(job, "原单回查确认素材上传失败，未创建商品");
+        } else if (job.phase === "accepted") {
+          job.phase = "approved";
+          job.productNo = "ITEM-" + job.id.replace("RUN-", "");
+          addEvent(job, "按提审号查询，平台审核通过");
+        } else if (job.phase === "approved") {
+          job.phase = "live";
+          addEvent(job, "按目标商品号确认在售");
+        }
+        save();
+        render();
+      }, 350);
+    }
+
+    function retryJob(id) {
+      const job = jobFor(id);
+      if (!job || job.phase !== "failed") return;
+      job.attempt++;
+      job.phase = "submitting";
+      job.started = Date.now();
+      addEvent(job, "沿用已锁定版本单独重试此店");
+      activeReceipt = job.id;
+      save();
+      render();
+      scheduleSettlement();
+    }
+
+    function announce(message) {
+      const toast = document.querySelector("#toast");
+      clearTimeout(toastTimer);
+      toast.textContent = message;
+      toastTimer = setTimeout(() => { toast.textContent = ""; }, 3100);
+    }
+
+    document.addEventListener("input", event => {
+      if (event.target.id !== "listing-title" || jobFor(state.active)) return;
+      state.shops[state.active].title = event.target.value;
+      save();
+      refreshChecks();
+    });
+
+    document.addEventListener("change", event => {
+      const id = event.target.dataset.shop;
+      if (!shopIds.includes(id) || jobFor(id)) return;
+      state.shops[id].selected = event.target.checked;
+      save();
+      refreshChecks();
+      document.querySelector('[data-shop="' + id + '"]')?.focus({ preventScroll: true });
+    });
+
+    const actions = {
+      switch(id) {
+        state.active = id;
+        save();
+        render();
+        document.querySelector('.platform-tab[data-id="' + id + '"]')?.focus({ preventScroll: true });
+      },
+      "choose-image"(key) {
+        if (jobFor(state.active)) return;
+        state.shops[state.active].image = key;
+        save();
+        render();
+        document.querySelector('[data-action="choose-image"][data-id="' + key + '"]')?.focus({ preventScroll: true });
+      },
+      "alternate-title"(id) {
+        if (jobFor(id)) return;
+        const draft = state.shops[id];
+        const [first, second] = targets[id].titleOptions;
+        draft.title = draft.title === first ? second : first;
+        save();
+        render();
+        document.querySelector("#listing-title")?.focus({ preventScroll: true });
+      },
+      "focus-title"() { document.querySelector("#listing-title")?.focus(); },
+      "focus-check"() { document.querySelector("#preflight")?.focus(); },
+      "fix-image": showImageFix,
+      "choose-fix"(key) {
+        pictureChoice = key;
+        showImageFix(state.active, false);
+        modal.querySelector('[data-action="choose-fix"][data-id="' + key + '"]')?.focus();
+      },
+      "save-image-fix"(id) {
+        if (pictureChoice !== "ivory" || jobFor(id)) return;
+        state.shops[id].bound = true;
+        save();
+        modal.close();
+        render();
+        announce(targets[id].channel + " SKU 图已保存并重新预检");
+      },
+      facts: showFacts,
+      memory: showMemory,
+      "check-images": showImageChecks,
+      preview() { showPreview(false); },
+      "preview-batch"() { showPreview(true); },
+      submit: submitBatch,
+      "inspect-job"(id) { activeReceipt = jobFor(id)?.id; render(); },
+      query: queryJob,
+      retry: retryJob,
+      close() { modal.close(); },
+      "reset-demo"() {
+        openModal("重置演示", "清除本地样稿中的改动与模拟回执，恢复两家店的初始资料。",
+          '<p class="note">适合重新体验补图、双店提交和超时回查过程。</p>',
+          button("返回", "close") + button("确认重置", "confirm-reset", { style: "primary" }));
+      },
+      "confirm-reset"() {
+        clearTimeout(settlementTimer);
+        busyJobs.clear();
+        state = freshState();
+        activeReceipt = undefined;
+        save();
+        modal.close();
+        location.hash = "prepare";
+        render();
+      },
+    };
+
+    document.addEventListener("click", event => {
+      const control = event.target.closest("button[data-action]");
+      if (control && Object.hasOwn(actions, control.dataset.action)) {
+        actions[control.dataset.action](control.dataset.id);
+      }
+    });
+
+    window.addEventListener("hashchange", () => {
+      render();
+      window.scrollTo(0, 0);
+    });
+
+    render();
+    scheduleSettlement();
+  </script>
+</body>
+</html>

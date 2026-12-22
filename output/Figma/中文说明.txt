@@ -1,0 +1,26 @@
+﻿DeepSeek Harness  /  企业试点设计图
+
+在 Figma Design 桌面端运行
+
+1. 解压整个文件夹，将 manifest.json 与 code.js 留在同一目录。
+2. 在桌面端打开允许编辑的设计文件。建议选空白页，方便单独查看。
+3. 从菜单选择 Plugins → Development → Import plugin from manifest…，选中此处的 manifest.json。
+4. 回到 Plugins → Development，运行「DeepSeek Harness · 导入企业试点设计图」。等到导入完成提示再切换页面。
+5. 首张画板会居中显示。按 Shift + 1 查看全部内容，或在图层面板展开「DeepSeek Harness · 企业试点设计图」。选择画板进入演示模式，可试用页面之间的跳转。
+
+导入后
+
+• 共 24 张 1600 × 1000 画板，分四列放入当前页的新分区。已有内容保持原位。每次运行都会添加一套，误操作可立即按 Ctrl + Z 或 ⌘ + Z 撤销。
+• 文字是可编辑的文本层。图标、箭头和底图由 SVG 导入。根据原图分组，按钮和配套文字可一起移动。没有设置自动布局。
+• 结束提示中的原型连线为成功数和计划数。仅处理有跨页目标的交互，缺少连线时仍可逐页查看。所有业务界面均为演示，不会登录系统、读取原图或修改业务数据。
+• 中文优先使用微软雅黑，也支持苹方、Noto Sans SC 等字体。英文字标优先使用 Bahnschrift。若中文字体不可用，插件会在写入前停止。请启用字体后重启桌面端再试。替代字体可能引起字宽、基线和字重差异，请对照原图检查。
+• 插件不发起网络请求，不上传文件，也不需要 API 密钥。Figma 客户端自身的字体加载、文件同步与共享权限仍适用。请在公司允许的文件内使用。
+• 若组织禁用开发插件，可直接导入随附的 SVG，文字可编辑性取决于 Figma 的导入效果。若某张导入失败，请记录提示显示的画板名与错误信息。
+
+Figma 官方资料
+
+本地开发插件导入方式  https://github.com/figma/plugin-samples#getting-started
+清单和网络权限  https://developers.figma.com/docs/plugins/manifest/
+分区、SVG 和图层 API  https://developers.figma.com/docs/plugins/api/figma/
+文字与字体  https://developers.figma.com/docs/plugins/working-with-text/
+原型连线  https://developers.figma.com/docs/plugins/api/Reaction/
