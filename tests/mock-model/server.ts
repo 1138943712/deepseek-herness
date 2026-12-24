@@ -85,8 +85,10 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
     }
   }
   if (!hasUser) return { content: plainReply }
-  if (!callId) {
-    const name = canGenerate && tools.some(isImageTool) ? imageToolName : probeName
+  // rc.4 先构造快照、再追加本轮用户消息。插件核实原消息后，生图标记可能到探针返回时才出现。
+  const imageRequested = canGenerate && tools.some(isImageTool)
+  if (!callId || imageRequested && !imageCall) {
+    const name = imageRequested ? imageToolName : probeName
     return { tool_calls: [{ index: 0, id: `call_${randomUUID()}`, type: 'function',
       function: { name, arguments: '{}' } }] }
   }

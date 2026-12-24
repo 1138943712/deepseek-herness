@@ -105,3 +105,27 @@ test('只请求一次无参生图工具，错配回执和旧快照不能重触�
   assert.ok('tool_calls' in next.delta && Array.isArray(next.delta.tool_calls))
   assert.equal(next.delta.tool_calls[0].function.name, 'enterprise_probe')
 })
+
+test('首份快照早于本人消息时，探针返回后的新快照允许且仅允许一次生图请求', async () => {
+  const image = { type: 'function', function: { name: 'enterprise_generate_image' } }
+  const available = [...tools, image]
+  const confirmed = { role: 'user', content: reminder.content[0].text.replace('PILOT_RULE_OK', 'PILOT_RULE_OK PILOT_IMAGE_READY') }
+  const input = { role: 'user', content: '生成一张白色水杯主图' }
+  const initial = [reminder, input]
+  const probe = await chat(initial, available)
+  assert.ok('tool_calls' in probe.delta && Array.isArray(probe.delta.tool_calls))
+  const probeCall = probe.delta.tool_calls[0]
+  assert.equal(probeCall.function.name, 'enterprise_probe')
+  const history = [...initial, probe.delta, { role: 'tool', tool_call_id: probeCall.id, content: result }, confirmed]
+  const generation = await chat(history, available)
+  assert.ok('tool_calls' in generation.delta && Array.isArray(generation.delta.tool_calls))
+  const call = generation.delta.tool_calls[0]
+  assert.equal(call.function.name, image.function.name)
+  const receipt = { role: 'tool', tool_call_id: call.id, content: JSON.stringify({
+    taskId: 'ea0c73e3-9bd4-4ad9-891e-965a8fdb58d9', inputTypeCode: 10, executionModeCode: 10,
+  }) }
+  const answer = await chat([...history, generation.delta, receipt, confirmed], available)
+  assert.equal(answer.reason, 'stop')
+  assert.ok('content' in answer.delta && typeof answer.delta.content === 'string')
+  assert.match(answer.delta.content, /模拟文生图任务已登记/u)
+})
