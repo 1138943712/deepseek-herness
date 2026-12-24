@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { imageReply, imageToolName } from '../../plugins/harness/image.ts'
 import { memoryReply } from '../../plugins/harness/memory.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
@@ -27,6 +28,10 @@ function isProbe(tool: Fields): boolean {
   return tool.type === 'function' && isObject(tool.function) && tool.function.name === probeName
 }
 
+function isImageTool(tool: Fields): boolean {
+  return tool.type === 'function' && isObject(tool.function) && tool.function.name === imageToolName
+}
+
 function imageCount(content: unknown): number | undefined {
   try {
     const result: unknown = JSON.parse(text(content))
@@ -45,6 +50,9 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
   if (!tools.some(isProbe)) return { content: plainReply }
   let hasRule = false
   let hasUser = false
+  let canGenerate = false
+  let imageCall = false
+  let receipt = ''
   let callId: string | undefined
   let count: number | undefined
   for (const message of messages) {
@@ -53,24 +61,36 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
       const body = text(message.content).trim()
       if (body.startsWith('<system-reminder>') && body.endsWith('</system-reminder>')) {
         if (body.includes('The following information describes your current session')
-          || body.includes('Current runtime context: none.')) hasRule = body.includes('PILOT_RULE_OK')
+          || body.includes('Current runtime context: none.')) {
+          hasRule = body.includes('PILOT_RULE_OK')
+          // 标记只决定请求哪个无参工具，真正的身份和指令仍由插件复查。
+          canGenerate = hasRule && body.includes('PILOT_IMAGE_READY')
+        }
         continue
       }
       hasUser = true
+      imageCall = false
+      receipt = ''
       callId = undefined
       count = undefined
     } else if (message.role === 'assistant') {
-      const call = entries(message.tool_calls).find(isProbe)
-      if (call && typeof call.id === 'string') callId = call.id
+      const call = entries(message.tool_calls).find(tool => isProbe(tool) || isImageTool(tool))
+      if (call && typeof call.id === 'string') {
+        callId = call.id
+        imageCall = isImageTool(call)
+      }
     } else if (message.role === 'tool' && callId && message.tool_call_id === callId) {
-      count = imageCount(message.content)
+      if (imageCall) receipt = text(message.content)
+      else count = imageCount(message.content)
     }
   }
   if (!hasUser) return { content: plainReply }
   if (!callId) {
+    const name = canGenerate && tools.some(isImageTool) ? imageToolName : probeName
     return { tool_calls: [{ index: 0, id: `call_${randomUUID()}`, type: 'function',
-      function: { name: probeName, arguments: '{}' } }] }
+      function: { name, arguments: '{}' } }] }
   }
+  if (imageCall) return { content: imageReply(receipt) }
   const rule = hasRule ? '动态上下文检查通过' : '未检测到动态上下文规则'
   const result = count === undefined ? '工具检查未通过，图片数量未知' : `工具检查通过，本轮收到 ${count} 张图片`
   return { content: `本地模拟对话完成。${rule}，${result}。` }
@@ -104,7 +124,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     || body.stream === false) return fail(response, 400)
   const delta = reply(body.messages, entries(body.tools))
   // 仅使用最新的宿主动态上下文。规则不写入系统提示历史，旧消息中相同格式的标记不可重复兑换。
-  if (typeof delta.content==='string' && delta.content!==plainReply) {
+  if (typeof delta.content==='string' && delta.content.startsWith('本地模拟对话完成。')) {
     const snapshot=body.messages.findLast(message=>{
       if(message.role!=='user') return false
       const value=text(message.content).trim()

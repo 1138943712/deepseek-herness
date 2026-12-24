@@ -1,18 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { gateway } from './gateway.ts'
+import { imageTool, imageTurn, type ImageContext, type ImageTurn, type Session } from './image.ts'
 
 export const name='enterprise-memory'
-export const inject=['sessions','systemPrompt','llm']
-interface Session { id:string; header:{origin?:string} }
+export const inject=['sessions','systemPrompt','llm','agents','tools']
 interface Event { type:string; data:unknown; surfaceOp?:string }
-interface Context {
+interface Context extends ImageContext {
   on(event:'session/event', listener:(session:Session,event:Event)=>void):void
   on(event:'llm/stream', listener:(options:{sessionId?:string},next:()=>AsyncIterable<unknown>)=>AsyncIterable<unknown>):void
   sessions:{get(id:string):Session|undefined}
   systemPrompt:{context(item:{name:string;order:number;interpolate:false;text(input:{session?:Session}):string}):void}
 }
-interface Turn { marker:string; input?:{text:string; eventId:string}; ready?:Promise<void> }
+interface Turn { marker:string; input?:{text:string; eventId:string}; ready?:Promise<boolean>; image?:ImageTurn }
 function object(x:unknown):x is Record<string,unknown>{return typeof x==='object' && x!==null && !Array.isArray(x)}
 
 /** 只使用宿主实时追加的本人输入。模型、回放、工具、引用来源和二进制附件不作依据。 */
@@ -31,33 +30,15 @@ export function ownerMessage(message:unknown) {
 }
 
 export async function exchange(path:'/turn'|'/context',body:object):Promise<string> {
-  const secret=readFileSync('/run/secrets/memory_token','utf8').trim()
-  const json=JSON.stringify(body)
-  return new Promise((resolve,reject)=>{
-    const req=request({socketPath:'/run/memory/gateway.sock',path,method:'POST',agent:false,
-      signal:AbortSignal.timeout(3000),
-      headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(json),
-        Authorization:'Bearer '+secret}},res=>{
-      const chunks:Buffer[]=[]
-      let size=0
-      res.on('data',(chunk:Buffer)=>{
-        if((size+=chunk.length)>20000) res.destroy(new Error('响应超限'))
-        else chunks.push(chunk)
-      })
-      res.once('error',reject)
-      res.once('end',()=>{
-        if(res.statusCode!==(path==='/turn'?204:200)) return reject(Error('记忆暂时不可用'))
-        resolve(Buffer.concat(chunks).toString('utf8'))
-      })
-    })
-    req.once('error',reject)
-    req.end(json)
-  })
+  const result=await gateway(path,body)
+  if(result.status!==(path==='/turn'?204:200)) throw Error('记忆暂时不可用')
+  return result.body
 }
 
 /** 持久动态上下文不含规则正文。每轮随机标识只供同一实例的模型适配层在交付前解析。 */
 export function apply(ctx:Context) {
   const turns=new WeakMap<Session,Turn>()
+  ctx.tools.register(imageTool(ctx.agents, session=>turns.get(session)?.image))
   ctx.on('session/event',(session,event)=>{
     if(session.header.origin==='subagent') return
     if(event.type==='turn/start') turns.set(session,{marker:randomUUID()})
@@ -67,16 +48,18 @@ export function apply(ctx:Context) {
     if(object(event.data)&&object(event.data.source)&&event.data.source.kind==='runtime-context') return
     turn.input=ownerMessage(event.data)
     turn.ready=undefined
+    turn.image=undefined
     if(turn.input) {
       // 以已落入实时会话的消息为提交点，不依赖特定模型适配器是否携带 sessionId。
       turn.ready=exchange('/turn',{...turn.input,sessionId:session.id,marker:turn.marker})
-        .then(()=>undefined,()=>console.error('本轮未能确认记忆服务'))
+        .then(()=>true,()=>{ console.error('本轮未能确认记忆服务'); return false })
+      turn.image=imageTurn(session,event.data,turn.input,turn.ready)
     }
   })
   ctx.systemPrompt.context({name:'enterprise-memory',order:810,interpolate:false,
     text:({session})=>{
       const turn=session && turns.get(session)
-      return turn ? 'PILOT_MEMORY_'+turn.marker : ''
+      return turn ? 'PILOT_MEMORY_'+turn.marker+(turn.image?' PILOT_IMAGE_READY':'') : ''
     }})
   ctx.on('llm/stream',(options,next)=>{
     const session=options.sessionId && ctx.sessions.get(options.sessionId)

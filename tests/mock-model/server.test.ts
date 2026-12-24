@@ -82,3 +82,26 @@ test('格式错误及超限请求都被拒绝，错误信息不包含请求正�
   assert.equal(large.status, 413)
   await large.text()
 })
+
+test('只请求一次无参生图工具，错配回执和旧快照不能重触发或泄漏任意链接', async () => {
+  const image = { type: 'function', function: { name: 'enterprise_generate_image' } }
+  const available = [...tools, image]
+  const snapshot = { role: 'user', content: reminder.content[0].text.replace('PILOT_RULE_OK', 'PILOT_RULE_OK PILOT_IMAGE_READY') }
+  const input = { role: 'user', content: '生成一张水杯主图' }
+  const { delta, reason } = await chat([input, snapshot], available)
+  assert.equal(reason, 'tool_calls')
+  assert.ok('tool_calls' in delta && Array.isArray(delta.tool_calls))
+  const call: unknown = delta.tool_calls[0]
+  assert.ok(call && typeof call === 'object' && 'id' in call && typeof call.id === 'string')
+  assert.deepEqual(call, { index: 0, id: call.id, type: 'function', function: { ...image.function, arguments: '{}' } })
+  const receipt = { role: 'tool', tool_call_id: call.id, content: JSON.stringify({ taskId: 'https://example.org' }) }
+  const history = [input, snapshot, delta, receipt, snapshot]
+  const answer = await chat(history, available)
+  assert.equal(answer.reason, 'stop')
+  assert.ok('content' in answer.delta && typeof answer.delta.content === 'string')
+  assert.match(answer.delta.content, /核对原单/u)
+  assert.doesNotMatch(answer.delta.content, /example.org/u)
+  const next = await chat([...history, answer.delta, user, reminder], available)
+  assert.ok('tool_calls' in next.delta && Array.isArray(next.delta.tool_calls))
+  assert.equal(next.delta.tool_calls[0].function.name, 'enterprise_probe')
+})

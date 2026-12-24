@@ -36,6 +36,7 @@ COPY package.json ./
 COPY --from=build /opt/pilot/dist/apps/pilot ./dist/apps/pilot
 COPY --from=build /opt/pilot/dist/tests/mock-model ./dist/tests/mock-model
 COPY --from=build /opt/pilot/dist/plugins ./dist/plugins
+COPY --from=build /opt/pilot/dist/packages/contracts ./dist/packages/contracts
 COPY deploy/pilot/cordis.patch.yml ./deploy/pilot/
 RUN install -d -m 0700 -o node -g node /run/memory /run/relay /home/node/workspace /home/node/.dsh
 # 从只读镜像直接加载原生库，不在 noexec 的 /tmp 中复制和加载二进制文件。
