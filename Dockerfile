@@ -9,7 +9,7 @@ FROM dependencies AS build
 COPY tsconfig.json ./
 COPY apps/ apps/
 COPY plugins/ plugins/
-COPY tests/ tests/
+COPY tests/mock-model/server.ts tests/mock-model/
 RUN npm run build
 
 FROM base AS entry

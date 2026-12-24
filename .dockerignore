@@ -2,16 +2,8 @@
 !package.json
 !package-lock.json
 !tsconfig.json
-!plugins/
-!plugins/harness/
 !plugins/harness/phase-one.ts
-!tests/
-!tests/mock-model/
 !tests/mock-model/server.ts
-!apps/
-!apps/pilot/
 !apps/pilot/*.ts
-!deploy/
-!deploy/pilot/
 !deploy/pilot/cordis.patch.yml
 **/*.test.ts
