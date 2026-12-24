@@ -36,6 +36,16 @@ VALUES (101,812,1,20,20,110,'试点 A',2),(102,814,1,20,20,110,'试点 B',2);
 -- 本次金额上限与上界恰好相同，未知回执保留预占。
 UPDATE app.image_quota SET day_amount=0.5,month_amount=0.5,upper_cost=0.5,version_no=2 WHERE employee_id=101;
 
+-- S06a 只在本事务模拟提交审计已经写入、额度审计随后失败。不能留下名额、尝试或成功审计。
+CREATE FUNCTION app.test_reject_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.audit_action_code=80 AND current_setting('test.reject_audit',true)='1'
+    THEN RAISE EXCEPTION '合成额度审计不可用' USING ERRCODE='P5001'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_reject_settlement BEFORE INSERT ON app.audit_event
+    FOR EACH ROW EXECUTE FUNCTION app.test_reject_settlement();
+
 SET LOCAL ROLE pilot_app;
 DO $$
 DECLARE
@@ -103,6 +113,24 @@ BEGIN
         UPDATE app.image_task SET execution_id=execution,lease_until=clock_timestamp()+interval '30 seconds'
             WHERE employee_id=subject AND task_id=key;
         BEGIN
+            PERFORM 1 FROM app.audit_event;
+            RAISE EXCEPTION '应用角色能访问审计表';
+        EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        BEGIN
+            UPDATE app.audit_event SET audit_outcome_code=10;
+            RAISE EXCEPTION '应用角色能改写审计表';
+        EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        PERFORM set_config('test.reject_audit','1',true);
+        BEGIN
+            PERFORM app.reserve_image(key,execution,attempt,'account-v1','mock',sample_hash,'[]');
+            RAISE EXCEPTION '额度审计失败却仍取得发送权';
+        EXCEPTION WHEN SQLSTATE 'P5001' THEN NULL; END;
+        PERFORM set_config('test.reject_audit','0',true);
+        IF EXISTS (SELECT 1 FROM app.image_attempt) OR app.check_image_quota()<>200
+           OR NOT EXISTS (SELECT 1 FROM app.image_task WHERE task_id=key AND stage_code=10
+               AND result_code IS NULL AND request_text IS NOT NULL)
+        THEN RAISE EXCEPTION '审计失败后存在提交或名额残留'; END IF;
+        BEGIN
             code:=app.reserve_image(key,execution,attempt,'account-v1','mock',sample_hash,
                 jsonb_build_array(jsonb_build_object('memoryId',CASE WHEN subject=101 THEN '814' ELSE '812' END,'versionNo',1)));
             RAISE EXCEPTION '采用他人记忆';
@@ -150,6 +178,19 @@ BEGIN
     THEN RAISE EXCEPTION '无身份能查看任务或费用'; END IF;
 END $$;
 RESET ROLE;
+DO $$ DECLARE
+    subject bigint;
+BEGIN
+    FOREACH subject IN ARRAY ARRAY[101,102] LOOP
+        IF (SELECT count(*) FROM app.image_task t JOIN app.image_attempt a USING (employee_id,task_id)
+              JOIN app.audit_event e ON e.employee_id=t.employee_id AND e.request_id=t.execution_id
+              WHERE t.employee_id=subject AND e.executor='pilot_app' AND e.audit_outcome_code=10 AND
+                 ((e.audit_action_code=60 AND e.object_id=t.task_id::text)
+                 OR (e.audit_action_code=80 AND e.object_id=a.attempt_id::text)))<>2
+        THEN RAISE EXCEPTION '审计关联异常，回滚后残留或缺少提交及额度记录'; END IF;
+    END LOOP;
+END $$;
+\echo 'PASS S06a 双账号额度审计写失败，发送权、尝试和成功审计全部回滚'
 -- 用保存点检查明确免费与费用未知的区别，不影响后续超额测试。
 SAVEPOINT free_check;
 SET LOCAL ROLE pilot_app;
