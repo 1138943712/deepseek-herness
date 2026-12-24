@@ -42,24 +42,42 @@ function config() {
   check(parseEnv(readFileSync('.local/enterprise/deepseek.env','utf8')).DEEPSEEK_MEMORY_ENABLED!==undefined,'缺少复核配置')
   return result
 }
+function databaseVersion(prefix:string[]) {
+  const state=sql(prefix,`SELECT string_agg(version_no::text,',' ORDER BY version_no),
+    to_regclass('app.chat_usage') IS NOT NULL FROM app.schema_migration`)
+  if(state==='1,2,3,4,5|f')return 5
+  check(state==='1,2,3,4,5,6|t','迁移历史或对话用量表不匹配')
+  return 6
+}
+
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
-export function fingerprint(prefix:string[]) {
+export function fingerprint(prefix:string[],compareV5=false) {
+  const version=databaseVersion(prefix)
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
+  if(version===6)tables.push('chat_usage')
+  // v5 副本迁移到 v6 后，迁移时间因库而异。逐行对比前五版且必须确认新表仍为空。
   const statements=tables.map(table=>"SELECT '"+table+"',count(*),encode(sha256(convert_to("+
-    "coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t")
+    "coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t"+
+    (compareV5 && table==='schema_migration'?' WHERE t.version_no<=5':''))
   const lines=sql(prefix,"SET timezone='UTC';"+statements.join(' UNION ALL ')).split('\n').sort()
   check(lines.length===tables.length,'业务表不完整')
-  return Object.fromEntries(lines.map(line=>{
+  const result=Object.fromEntries(lines.map(line=>{
     const [name,count,sha]=line.split('|')
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(compareV5 && version===6) {
+    check(result.chat_usage.count===0,'已有普通对话尝试，禁止用 v5 快照恢复')
+    delete result.chat_usage
+  }
+  return result
 }
 export function idle(prefix:string[]) {
+  const version=databaseVersion(prefix)
   const status=sql(prefix,`SELECT current_setting('server_version_num')::int/10000=18
-    AND (SELECT array_agg(version_no ORDER BY version_no)::int[] FROM app.schema_migration)=ARRAY[1,2,3,4,5]
+    ${version===6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
     AND (SELECT count(*) FROM app.employee_binding WHERE (employee_id,slot_code) IN ((101,10),(102,20)))=2
     AND NOT EXISTS(SELECT FROM app.image_task WHERE stage_code<>50)
     AND NOT EXISTS(SELECT FROM app.memory_review WHERE payload IS NOT NULL)

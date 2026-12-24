@@ -60,7 +60,9 @@ async function drill() {
   check(process.argv.length===4&&mode==='--isolated','需使用 --isolated 和恢复点编号')
   const start=Date.now()
   const point=loadPoint(process.argv[3])
-  const reference=fingerprint(live)
+  const compareV5=!Object.hasOwn(point.tables,'chat_usage')
+  const compare=(target:string[])=>fingerprint(target,compareV5)
+  const reference=compare(live)
   fresh(point.tables,reference)
   const work=mkdtempSync(resolve('.local/restore-'))
   let prefix:string[]=[]
@@ -82,9 +84,9 @@ async function drill() {
     check(JSON.stringify(fingerprint(prefix))===JSON.stringify(point.tables),'还原内容不一致')
     idle(prefix)
     run('run','--rm','-T','--no-deps','migrate')
-    fresh(point.tables,fingerprint(prefix))
+    fresh(point.tables,compare(prefix))
     check(query('SELECT app.prune_memory()')==='0','发现需清理的过期记忆，隔离等待复核')
-    console.log('恢复 16 张表并逐表核对行数和摘要，v5 迁移复入通过')
+    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v6 迁移检查通过')
     for(const name of volumes){
       stage='还原和比对 '+name
       const target=name.startsWith('home')?'/home/node':name.startsWith('assets')?'/opt/private-assets':'/opt/image-ledger'
@@ -111,7 +113,7 @@ async function drill() {
         Object.entries(expected).every(([k,v])=>record[k]===v),'真实任务和独立账本不一致')
     }
     check(query('SELECT count(*) FROM app.employee_binding WHERE status_code=10')==='2','存在已撤销绑定，保持停用')
-    fresh(fingerprint(prefix),fingerprint(live))
+    fresh(compare(prefix),compare(live))
     console.log('6 个卷逐一比对通过，两笔原单与独立限发记录一致')
     stage='启动还原后的 Web 和企业入口'
     up('web-a','web-b')
@@ -141,7 +143,7 @@ async function drill() {
     stage='数据库崩溃恢复'
     up('db')
     for(let i=0;i<30 && !query('SELECT NOT pg_is_in_recovery()').includes('t');i++)await wait(300)
-    fresh(point.tables,fingerprint(prefix))
+    fresh(point.tables,compare(prefix))
     const refreshed={a:probe('a','verify'),b:probe('b','verify')}
     console.log('隔离库异常停止期间双账号拒绝读取，重启后原单、记忆、素材仍一致')
     for(const slot of slots) {
@@ -181,7 +183,8 @@ async function drill() {
     check(query(`SELECT count(DISTINCT employee_id) FROM app.audit_event WHERE reason_code=50301 AND
       object_id IN (SELECT public_id::text FROM app.asset WHERE asset_id=812)`)==='2','文件异常缺少审计')
     console.log('双账号同号文件断开时本人返回 503、另一人仍可用，恢复后摘要一致，双向错误审计和日志脱敏通过')
-    const after=fingerprint(prefix)
+    const after=compare(prefix)
+    if(!compareV5)check(after.chat_usage.sha===reference.chat_usage.sha,'演练改变了对话用量')
     for(const name of ['image_task','image_attempt','image_quota','asset','memory_version','memory_withdrawal']){
       check(after[name].sha===reference[name].sha,'演练改变了受保护内容')
     }

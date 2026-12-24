@@ -69,3 +69,13 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [增量迁移 5](./migrations/005-image-failure.sql) 增加受限函数，不修改已存数据。普通策略对停用账号隐藏所有结束任务。核对进程设置本人身份和事务级 `app.reconcile=1` 后，可在持有有效租约时调用 `app.fail_disabled_image(task_id,execution_id,reason)`。只有在提交前确认因撤权或配置不可用而未发出，或已有原单且服务商明确拒绝时，才记录失败并在同一事务追加审计。回执不明时继续按原单核对。
 
 停止依赖该函数的后台并保留恢复点后，可执行 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-image-failure.sql` 退回 v4。任务、成品、额度与审计原样保留。需回退到更早版本时再按上节的空任务限制执行。
+
+## 普通对话用量
+
+[增量迁移 6](./migrations/006-chat-usage.sql) 在 v5 基础上增加启用行级安全的 `app.chat_usage`，初始为空。保留现有消息收据、记忆、图片和授权，历史模拟对话不回填。升级前停发并核对备份，使用同一迁移入口。锁等待上限 5 秒，语句上限 30 秒。
+
+每次真实普通对话按员工和原事件摘要登记。先在本人的短事务内写入 10（已登记待核实），确认新增一行并提交后才可调用模型。冲突不外发。返回后复核授权，仅可从 10 更新到 20（已完成）或 30（失败或结果不明）一次。不保存正文，输入和输出 token 数分别计量。费用未返回时为 NULL。用量未知、客户端断开和服务重启均不得自动重发。
+
+[备份脚本](../scripts/pilot-backup.ts) 识别 v5 的 16 张表和 v6 的 17 张表，存在待核实登记时暂停切换。[隔离演练](../scripts/pilot-restore-drill.ts) 还原 v5 快照后会执行 v6 迁移，核对前五版及原表摘要，并要求新增用量表为空。已有普通对话登记时应使用最新 v6 恢复点。
+
+停止依赖该表的服务并核对恢复点后，只有空表可通过 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-chat-usage.sql` 回退到 v5。有数据时保留 v6 并向前修复。运行 `node --test tests/database/chat-codes.test.ts` 检查状态字典，运行 `sh scripts/test-image-db.sh` 在独立测试库复查[聊天用量隔离](../tests/database/chat.sql)、v5 升级中断与重入、并发登记和降级保护。

@@ -44,6 +44,7 @@ run_sql /opt/pilot/tests/database/reinstall.sql
 query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
+run_sql /opt/pilot/db/rollback-chat-usage.sql
 run_sql /opt/pilot/db/rollback-image-failure.sql
 run_sql /opt/pilot/db/rollback-image.sql
 query_db <<'SQL'
@@ -102,6 +103,7 @@ second=$!
 wait "$first"
 wait "$second"
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-chat-usage.sql
 run_sql /opt/pilot/db/rollback-image-failure.sql
 if run_sql /opt/pilot/db/rollback-image.sql >/dev/null 2>&1; then
   echo '已有尝试却未阻止降级' >&2
@@ -117,4 +119,56 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION '并发占用或重启后名额状态异常'; END IF;
 END $$;
 SELECT 'PASS PostgreSQL '||current_setting('server_version')||' 迁移中断回滚、双进程争用、重入和回退保护';
+SQL
+
+# 保留 v5 在途图片和旧事件，检验升级既不回填对话，也不能丢失已有调用。
+run_sql /opt/pilot/db/rollback-chat-usage.sql
+query_db <<'SQL'
+INSERT INTO app.memory_event(employee_id,event_key,session_key) VALUES (101,repeat('e',64),repeat('a',64));
+CREATE TABLE app.chat_usage(dummy integer);
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '同名对象未阻止 v6 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>5 OR
+        (SELECT count(*) FROM app.image_attempt)<>1 THEN RAISE EXCEPTION 'v6 中断丢失原业务'; END IF;
+END $$;
+DROP TABLE app.chat_usage;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+test "$(echo 'SELECT count(*) FROM app.chat_usage' | query_db)" = 0
+register_chat() {
+  query_db <<'SQL'
+BEGIN;
+SET LOCAL ROLE pilot_app;
+SET LOCAL app.employee_id='101';
+DO $$ BEGIN
+    INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code)
+        VALUES (101,repeat('e',64),'deepseek-flash',1,10) ON CONFLICT DO NOTHING;
+    IF FOUND THEN PERFORM pg_sleep(0.3); END IF;
+END $$;
+COMMIT;
+SQL
+}
+register_chat &
+first=$!
+register_chat &
+second=$!
+wait "$first"
+wait "$second"
+if run_sql /opt/pilot/db/rollback-chat-usage.sql >/dev/null 2>&1; then
+  echo '已有对话登记仍允许降级' >&2
+  exit 1
+fi
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>6 OR
+       (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
+       (SELECT count(*) FROM app.image_attempt)<>1 THEN RAISE EXCEPTION 'v6 重入或并发去重失败'; END IF;
+END $$;
+SELECT 'PASS 带 v5 数据升级冲突回滚、双进程普通对话去重、已有用量阻止降级';
 SQL
