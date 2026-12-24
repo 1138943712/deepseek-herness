@@ -1,10 +1,11 @@
 import { Reason } from '../../packages/contracts/enums.ts'
+import { pngLimits } from '../../packages/contracts/assets.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel,
   taskIdPattern } from '../../packages/contracts/image.ts'
 
 export const imageCodes = {
   stage: ImageStage, result: ImageResult, input: ImageInputType, mode: ImageMode, model: imageModel,
-  reason: Reason, uuid: taskIdPattern.source,
+  reason: Reason, uuid: taskIdPattern.source, referenceBytes: pngLimits.bytes,
 }
 
 export const imageStyle = `
@@ -14,9 +15,21 @@ export const imageStyle = `
 #imagePanel button:not(.quiet),#imagePreview button:not(.quiet){font-size:13px;padding:7px 12px}
 #imagePanel .quiet{padding:4px 8px}
 #imageRefresh{margin-left:auto;color:var(--blue);border:0}
-#imageHelp{background:#f8faff;border-block:1px solid var(--line);padding-block:14px}
-#imageHelp p{margin-top:4px;color:var(--muted);font-size:13px}
-#imageBody{flex:1;min-height:180px;padding-block:0;overflow:auto}
+#imageHelp{background:#f1f5ff;color:#2446a8;border-block:1px solid #dce5ff;padding-block:12px}
+#imageHelp.live{background:#fff5e5;color:#874109;border-color:#f4deba}
+#imageHelp.error{background:#fff2f1;color:#9d2d35;border-color:#ffd9d9}
+#imageHelp p,#imageExamples p{margin-top:4px;font-size:13px}
+#imageBody{flex:1;min-height:0;padding-block:0;overflow:auto}
+#imageExamples{padding:14px 0;border-bottom:1px solid var(--line)}
+#imageExamples .row{gap:8px}
+#imageExamples .example{background:#f6f8fc;padding:8px 10px;border-radius:10px;margin-top:8px}
+#imageExamples .example span{flex:1;user-select:all;overflow-wrap:anywhere}
+#imageExamples button{flex:none;color:var(--blue)}
+#imageExamples summary{margin-top:10px;width:fit-content;color:var(--blue);cursor:pointer}
+#imageAsset{flex:1;min-width:0;font:inherit;color:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:white}
+#imageReference .row{margin-top:8px}
+#imageFeedback{color:var(--blue)}
+#imageFeedback:empty{display:none}
 #imageList{margin:0}
 #imageList li{display:grid;grid-template-columns:92px 1fr;gap:14px;padding:20px 0;align-items:start}
 #imageList li:last-child{border:0}
@@ -65,12 +78,31 @@ export const imageMarkup = `
     <button id="imageRefresh">刷新</button>
     <button class="quiet" id="imageClose" aria-label="关闭生图面板">×</button>
   </section>
-  <section id="imageHelp">
-    <h3>在对话里发送「生成一张白色水杯主图」</h3>
-    <p>使用参考图时，在「文件」中复制参考编号，粘贴到要求前。只可选一张允许外发的素材。</p>
-    <p>真实生图直接提交并可能产生费用。模拟任务仅用于验证流程。</p>
+  <section id="imageHelp" role="status" aria-atomic="true">
+    <h3 id="imageMode"></h3>
+    <p id="imageCost"></p>
   </section>
   <section id="imageBody">
+    <div id="imageExamples" hidden>
+      <h3>复制例句，粘贴到对话里发送</h3>
+      <div class="row example">
+        <span id="imageTextPrompt">生成一张白色水杯主图</span>
+        <button id="imageTextCopy" aria-label="复制文生图例句">复制</button>
+      </div>
+      <details id="imageReference">
+        <summary>用我的素材作参考图</summary>
+        <p class="muted">只选一张本人上传且获准外发的 PNG，最大 2 MiB。可在「文件」中查看编号或上传。</p>
+        <div class="row">
+          <select id="imageAsset" aria-label="选择参考素材编号" disabled></select>
+          <button id="imageMoreAssets" hidden>更多素材</button>
+        </div>
+        <div id="imageWithAsset" class="row example" hidden>
+          <span id="imageReferencePrompt"></span>
+          <button id="imageReferenceCopy" aria-label="复制参考图生图例句">复制</button>
+        </div>
+      </details>
+      <p id="imageFeedback" role="status"></p>
+    </div>
     <ul id="imageList" aria-label="生图任务"></ul>
     <p id="imageNotice" role="status"></p>
   </section>
@@ -107,6 +139,11 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
   const earlier = button('imageEarlier')
   const all = button('imageAll')
   const refresh = button('imageRefresh')
+  const examples = node('imageExamples')
+  const reference = get('imageReference', HTMLDetailsElement)
+  const asset = get('imageAsset', HTMLSelectElement)
+  const more = button('imageMoreAssets')
+  const feedback = node('imageFeedback')
   const uuid = new RegExp(codes.uuid)
   const invalid = '无法核对任务状态，请刷新原任务，勿重复生成。'
   const { stage, result, mode, input, reason } = codes
@@ -118,6 +155,99 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
   let next: string | null = null
   let cursor: string | null = null
   let target = ''
+  // 模式和素材请求独立于任务进度轮询。注销、关闭或刷新后，迟到的数据不得恢复旧选择。
+  let guide = 0
+
+  function resetGuide() {
+    guide++
+    examples.hidden = true
+    reference.open = false
+    asset.replaceChildren()
+    asset.disabled = true
+    more.hidden = node('imageWithAsset').hidden = true
+    node('imageHelp').className = ''
+    node('imageMode').textContent = node('imageCost').textContent = ''
+    node('imageReferencePrompt').textContent = feedback.textContent = ''
+  }
+  async function loadMode() {
+    resetGuide()
+    const version = guide
+    node('imageMode').textContent = '正在核对生图模式…'
+    try {
+      const data = await request('image-tasks/mode')
+      if (guide !== version) return
+      if (!record(data) || Object.keys(data).length !== 1 ||
+        data.executionModeCode !== mode.Live && data.executionModeCode !== mode.Mock) throw Error(invalid)
+      const live = data.executionModeCode === mode.Live
+      node('imageHelp').className = live ? 'live' : ''
+      node('imageMode').textContent = live ? '真实生图 · GPT Image 2.6' : '模拟生图'
+      node('imageCost').textContent = live
+        ? '发送生图指令后直接提交给 Grsai，按服务商规则计费。请勿重复发送。'
+        : '仅演示流程，不调用生图服务商，不产生生图费用。'
+      examples.hidden = false
+    } catch {
+      if (guide !== version) return
+      node('imageHelp').className = 'error'
+      node('imageMode').textContent = '未能确认生图模式'
+      node('imageCost').textContent = '新指令可能产生费用，请先点「刷新」核对。仍可查看已有任务。'
+    }
+  }
+  async function assets(pageNum: number) {
+    const version = guide
+    const size = 100
+    more.disabled = true
+    if (pageNum === 1) asset.add(new Option('正在读取素材…', ''))
+    try {
+      const data = await request('assets?pageNum=' + pageNum + '&pageSize=' + size)
+      if (guide !== version) return
+      if (!record(data) || data.pageNum !== pageNum || data.pageSize !== size || !integer(data.total) ||
+        data.total < 0 || !Array.isArray(data.list) || data.list.length !== Math.min(size, Math.max(0, data.total - (pageNum - 1) * size))) {
+        throw Error(invalid)
+      }
+      const options: HTMLOptionElement[] = []
+      for (const item of data.list) {
+        if (!record(item) || typeof item.assetId !== 'string' || !/^[1-9]\d{0,11}$/u.test(item.assetId) ||
+          !integer(item.byteSize) || item.byteSize < 1 || !integer(item.width) || !integer(item.height)) throw Error(invalid)
+        if (item.byteSize <= codes.referenceBytes) {
+          options.push(new Option('#' + item.assetId + ' · ' + item.width + ' × ' + item.height, item.assetId))
+        }
+      }
+      asset.append(...options)
+      asset.disabled = asset.options.length === 1
+      asset.options[0].text = asset.disabled ? '暂无符合大小要求的素材' : '选择参考素材编号'
+      more.hidden = pageNum * size >= data.total
+      more.disabled = false
+      more.onclick = () => assets(pageNum + 1)
+    } catch {
+      if (guide !== version) return
+      more.hidden = true
+      if (pageNum === 1) asset.replaceChildren(new Option('素材读取失败', ''))
+      feedback.textContent = '未能读取素材，请点「刷新」后重新选择。'
+    }
+  }
+  reference.ontoggle = () => {
+    if (reference.open && !examples.hidden && !asset.options.length) void assets(1)
+  }
+  asset.onchange = () => {
+    const id = asset.value
+    const chosen = /^[1-9]\d{0,11}$/u.test(id)
+    node('imageWithAsset').hidden = !chosen
+    node('imageReferencePrompt').textContent = chosen ? '【参考图 #' + id + '】用这张图生成一张商品主图' : ''
+    feedback.textContent = ''
+  }
+  async function copy(id: string) {
+    const version = guide
+    const text = node(id).textContent
+    if (examples.hidden || !text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      if (version === guide) feedback.textContent = '已复制，尚未发送。请在对话里粘贴并核对。'
+    } catch {
+      if (version === guide) feedback.textContent = '请手动选中例句复制，再粘贴到对话里。'
+    }
+  }
+  button('imageTextCopy').onclick = () => copy('imageTextPrompt')
+  button('imageReferenceCopy').onclick = () => copy('imageReferencePrompt')
 
   function clearPreview() {
     const file = full.getAttribute('src')
@@ -137,6 +267,7 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
     panel.setAttribute('aria-busy', 'false')
   }
   function close() {
+    resetGuide()
     clearRows()
     clearPreview()
     if (target && location.hash === '#image-' + target) history.replaceState(null, '', '/portal')
@@ -347,7 +478,9 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
     if (!id && target && location.hash === '#image-' + target) history.replaceState(null, '', '/portal')
     target = id
     cursor = null
+    void loadMode()
     panel.showModal()
+    node('imageBody').scrollTop = 0
     void load()
   }
   function fromHash() {
@@ -355,7 +488,10 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
     if (location.hash.startsWith('#image-') && uuid.test(id)) show(id)
   }
   button('images').onclick = () => show()
-  refresh.onclick = () => load()
+  refresh.onclick = () => {
+    void loadMode()
+    void load()
+  }
   earlier.onclick = () => {
     if (!next) return
     cursor = next
