@@ -4,9 +4,9 @@
 
 ## 本机试用
 
-**第三阶段已完成。** 两个账号已接入 PostgreSQL 18 中的个人记忆和生图记忆。登录后点击顶部“记忆”管理本人规则。已在新会话和服务重启后复查两位员工的偏好。请只使用合成数据。
+**第四阶段已在本机验证。** 登录后点“记忆”管理本人规则，点“生图”查看任务、预览或下载成品。A 文生图和 B 参考图换背景均用 Grsai GPT Image 2.6 各完成一次。交叉访问和重启复查通过。详见[第四阶段运行与验收](./第四阶段本机运行与验收.md)。
 
-本机已启用 DeepSeek 对筛选后的偏好片段进行复核。新安装默认关闭外发。普通对话仍使用本机模拟服务，尚未接入付费生图。配置、用量和验证方法详见[第三阶段运行与验收](./第三阶段本机运行与验收.md)。
+两次真实验收名额均已使用，付费提交已关闭。现在发送新生图指令会走模拟流程，既有真实图片仍可访问。普通聊天使用本机模拟服务。DeepSeek 对筛选后的偏好片段进行复核，见[第三阶段运行与验收](./第三阶段本机运行与验收.md)。新安装默认关闭外发。试点只使用合成数据。
 
 服务启动后，在 Mac 上双击[查看测试账号.command](./查看测试账号.command)查看本机密码，双击[打开工作区.command](./打开工作区.command)打开两套入口。A 使用 `pilot-a` 访问 `http://127.0.0.1:18681/portal`，B 使用 `pilot-b` 访问 `http://localhost:18682/portal`。请保留各自的主机名。详见[第二阶段运行与验收](./第二阶段本机运行与验收.md)。
 
@@ -33,6 +33,7 @@ git -C upstream/deepseek-harness rev-parse HEAD
 | 命令行、宿主和工具 | `upstream/deepseek-harness/apps/cli`、`upstream/deepseek-harness/packages` |
 | 企业插件 | [本人输入与附件检查](./plugins/harness/phase-one.ts) |
 | 个人与生图记忆 | [会话插件](./plugins/harness/memory.ts)、[提取与召回](./packages/contracts/memory-rules.ts)、[版本与依据](./apps/gateway/memory-store.ts)、[整理队列](./apps/gateway/memory-review.ts) |
+| 生图与归档 | [生图工具](./plugins/harness/image.ts)、[请求构造器](./apps/gateway/image-builder.ts)、[Grsai 适配器](./apps/gateway/grsai.ts)、[异步执行](./apps/gateway/image-runner.ts)、[私有归档](./apps/gateway/image-archive.ts) |
 | 登录、素材和作业 | [企业入口](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |
 | 部署和验收 | [实施计划](./DeepSeek-Harness-企业版本地部署计划.md)、[第一阶段记录](./第一阶段本机运行与验收.md) |
 
