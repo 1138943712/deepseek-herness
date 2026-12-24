@@ -9,11 +9,24 @@ DO $$ BEGIN
 END $$;
 \ir ../../db/migrate.sql
 SELECT set_config('test.first_install', 'app.asset'::regclass::oid::text, false);
+SELECT set_config('test.first_memory', 'app.memory_version'::regclass::oid::text, false);
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF current_setting('test.first_install') <> 'app.asset'::regclass::oid::text
+       OR current_setting('test.first_memory') <> 'app.memory_version'::regclass::oid::text
        OR (SELECT count(*) FROM app.employee_binding) <> 2
     THEN RAISE EXCEPTION '重入重建了表或重复登记员工'; END IF;
+END $$;
+\ir rls.sql
+\ir memory.sql
+\ir ../../db/rollback-memory.sql
+\ir ../../db/rollback-memory.sql
+DO $$ BEGIN
+    IF current_setting('test.first_install') <> 'app.asset'::regclass::oid::text
+       OR to_regclass('app.memory_version') IS NOT NULL
+       OR to_regprocedure('app.prune_memory()') IS NOT NULL
+       OR (SELECT count(*) FROM app.schema_migration) <> 1
+    THEN RAISE EXCEPTION '记忆回退未保留 v1 或残留 v2 对象'; END IF;
 END $$;
 \ir rls.sql
 \ir ../../db/rollback.sql
@@ -25,4 +38,21 @@ DO $$ BEGIN
 END $$;
 \ir ../../db/migrate.sql
 \ir rls.sql
-\echo 'PASS 安装、重入、回退、重复回退、重装和两轮隔离测试'
+\ir memory.sql
+-- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-memory.sql
+INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,byte_size,width,height)
+VALUES (101,801,gen_random_uuid(),repeat('a',64),80,2,2);
+UPDATE app.employee_binding SET status_code=20 WHERE employee_id=101;
+\ir ../../db/migrate.sql
+\ir ../../db/migrate.sql
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.asset WHERE employee_id=101 AND asset_id=801)
+       OR NOT EXISTS (SELECT 1 FROM app.asset_check WHERE employee_id=101 AND asset_id=801 AND frozen_at IS NOT NULL)
+       OR NOT EXISTS (SELECT 1 FROM app.employee_binding WHERE employee_id=101 AND status_code=20
+                      AND disabled_at IS NOT NULL AND auth_version=2)
+    THEN RAISE EXCEPTION '升级丢失 v1 业务记录、绑定或授权状态'; END IF;
+END $$;
+UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
+\ir memory.sql
+\echo 'PASS 安装、重入、v2 和 v1 独立回退、重装、带数据升级和记忆隔离测试'

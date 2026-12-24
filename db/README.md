@@ -35,3 +35,11 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 ## 空库回退
 
 先停止业务写入并确认恢复点。在尚无业务记录也未改变初始授权的试点空库，使用 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback.sql`。回退删除本版本的表、函数、模式和专用角色，恢复新建库默认的临时建表权限。已经有素材或审计记录时脚本会拒绝回退。此时保留数据并采用兼容版本或新迁移修正。
+
+## 第三阶段的记忆迁移
+
+[增量迁移 2](./migrations/002-memory.sql) 由 `migrate.sql` 自动应用，空库和已有 v1 数据使用相同入口。首版账号停用日期根据授权审计补齐。只在员工授权事务内读写记忆，版本改写使用新行。遗忘时删除该员工该编号的全部版本，数据库同步清理使用记录、证据及共享摘录，永久保留无正文的去重收据和逐条撤回标记。
+
+受限作业以 `pilot_worker` 身份定时调用 `SELECT app.prune_memory()`。函数返回直接删除的版本与清空的过期摘录数量，级联处理不重复计数。检查 30 天未确认的待观察记录、30 天的原话摘录和连续停用 7 天的账号。重新启用前补处理超期项。
+
+在无记忆数据且两名员工启用的独立测试库执行 [memory.sql](../tests/database/memory.sql) 验证双账号同号、历史撤回与清理期限，所有写入回滚。[reinstall.sql](../tests/database/reinstall.sql) 另含重装、带 v1 业务记录升级和重入。停止相关服务后，只有五张记忆表全部为空时，才可通过 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-memory.sql` 撤回 v2，保留 v1。若需要继续撤回 v1，再按上节空库条件执行。

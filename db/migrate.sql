@@ -35,7 +35,7 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM app.schema_migration) <> 1
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2))
        OR NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no = 1)
        OR (SELECT count(*) FROM app.employee_binding
            WHERE (employee_id, slot_code) IN ((101, 10), (102, 20))) <> 2
@@ -54,6 +54,29 @@ BEGIN
        OR NOT has_function_privilege('pilot_worker','app.check_next(integer,uuid)','EXECUTE')
     THEN RAISE EXCEPTION '迁移版本、对象或授权不匹配，请核查后再启动';
     END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=2) AS add_memory \gset
+\if :add_memory
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/002-memory.sql
+    RESET ROLE;
+\endif
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=2)
+       OR (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
+           WHERE c.relnamespace='app'::regnamespace AND c.relowner='pilot_owner'::regrole
+           AND c.relname IN ('memory_event','memory_version','memory_evidence','memory_use','memory_withdrawal')
+           AND c.relrowsecurity AND p.polname='memory_owner' AND p.polqual IS NOT NULL
+           AND p.polwithcheck IS NOT NULL AND 'pilot_app'::regrole=ANY(p.polroles)) <> 5
+       OR has_table_privilege('pilot_worker','app.memory_version','SELECT,INSERT,UPDATE,DELETE')
+       OR has_table_privilege('pilot_app','app.memory_event','UPDATE,DELETE,TRUNCATE')
+       OR has_table_privilege('pilot_app','app.memory_withdrawal','UPDATE,DELETE,TRUNCATE')
+       OR has_function_privilege('pilot_app','app.prune_memory()','EXECUTE')
+       OR NOT has_function_privilege('pilot_worker','app.prune_memory()','EXECUTE')
+       OR has_function_privilege('pilot_worker','app.prune_employee_memory(bigint,timestamptz)','EXECUTE')
+    THEN RAISE EXCEPTION '记忆表、隔离策略或清理权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`
