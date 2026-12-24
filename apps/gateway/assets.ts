@@ -100,7 +100,7 @@ async function writePrivate(file: FileHandle, bytes: Buffer) {
 }
 
 /** 同卷硬链接只发布完整文件，目标已存在时绝不覆盖。提交结果不明时保留文件供按索引核对。 */
-async function publish(root: string, asset: Asset, bytes: Buffer, auditSuccess: () => Promise<void>) {
+export async function publish(root: string, asset: Asset, bytes: Buffer, auditSuccess: () => Promise<void>) {
   const destination = await privatePath(root, asset)
   const temporary = join(root, randomUUID() + '.part')
   const file = await open(temporary, 'wx', 0o600)
@@ -122,7 +122,7 @@ async function publish(root: string, asset: Asset, bytes: Buffer, auditSuccess: 
   }
 }
 
-async function image(root: string, asset: Asset, use: FileUse) {
+export async function image(root: string, asset: Asset, use: FileUse) {
   const path = await privatePath(root, asset)
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   const data = Buffer.alloc(asset.byteSize)
@@ -148,7 +148,7 @@ async function image(root: string, asset: Asset, use: FileUse) {
 const assetFields = `json_build_object('assetId', asset_id::text, 'publicId', public_id::text,
   'width', width, 'height', height, 'byteSize', byte_size, 'sha256', sha256)`
 
-async function find(client: PoolClient, employeeId: string, column: 'asset_id' | 'public_id', id: string) {
+export async function find(client: PoolClient, employeeId: string, column: 'asset_id' | 'public_id', id: string) {
   const { rows } = await client.query<{ asset: unknown }>(
     `SELECT ${assetFields} AS asset FROM app.asset WHERE employee_id = $1 AND ${column} = $2`, [employeeId, id],
   )

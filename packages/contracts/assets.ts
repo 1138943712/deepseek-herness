@@ -1,5 +1,7 @@
 /** 本地 PNG 的字节、解码像素及单边上限。原图不可覆盖，预览不改变原图摘要。 */
 export const pngLimits = { bytes: 2 * 1024 * 1024, pixels: 16_777_216, side: 8192 } as const
+/** 云端成品可能超过手动上传限制。入口的手动上传仍严格限于 2 MiB。 */
+export const archiveBytes = 8 * 1024 * 1024
 
 export interface Asset {
   assetId: string
@@ -39,7 +41,7 @@ export function isAsset(value: unknown): value is Asset {
     && 'width' in value && typeof value.width === 'number' && 'height' in value && typeof value.height === 'number'
     && validDimensions(value.width, value.height)
     && 'byteSize' in value && typeof value.byteSize === 'number' && Number.isInteger(value.byteSize)
-    && value.byteSize > 0 && value.byteSize <= pngLimits.bytes
+    && value.byteSize > 0 && value.byteSize <= archiveBytes
     && 'sha256' in value && typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(value.sha256)
 }
 
