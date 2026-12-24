@@ -319,8 +319,18 @@ async function main() {
     try {
       const users = { a: await login(context, 'a'), b: await login(context, 'b') }
       for (const slot of slots) await guard(users[slot])
-      stage = 'B 的参考图必须已上传'
-      assert.ok(isAsset(await read(users.b, 'assets/8412')))
+      stage = 'B 独有的参考图必须可下载，A 无权读取素材及其文件'
+      const reference = await read(users.b, 'assets/8412')
+      assert.ok(isAsset(reference) && reference.assetId === '8412')
+      const resource = 'files/' + reference.publicId + '/'
+      const original = await read(users.b, resource + 'download')
+      assert.ok(Buffer.isBuffer(original))
+      assert.equal(digest(original), reference.sha256)
+      await read(users.a, 'assets/8412', true)
+      for (const action of ['thumbnail', 'preview', 'download']) {
+        await read(users.a, resource + action, true)
+      }
+      console.log('B 的参考图下载摘要一致，A 读取素材和三个文件端点均为 404')
       if (option === '--mock') {
         await noSubmission(users.a, '请只润色“生成一张白色水杯主图”这句提示词', /本地模拟对话完成/u)
         for (const slot of slots) {
