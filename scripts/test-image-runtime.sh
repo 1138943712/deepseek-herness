@@ -1,5 +1,5 @@
 #!/bin/sh
-# 隔离的四阶段服务测试。临时数据库无外网，入口只挂合成配置和临时业务凭据。
+# 隔离的生图故障演练。临时数据库无外网，入口只挂合成配置和临时业务凭据。
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
@@ -44,13 +44,16 @@ DO $$ BEGIN
   END LOOP;
   RAISE EXCEPTION '未检测到撤权测试任务';
 END $$;
-UPDATE app.employee_binding SET status_code=20 WHERE employee_id=101;
+UPDATE app.employee_binding SET status_code=20 WHERE employee_id IN (101,102);
 SQL
 watcher=$!
-docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
+execute_tests() {
+  docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
   -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
-  -v "$work/grsai:/run/secrets/grsai:ro" "$image" node tests/gateway/image-db.ts --isolated
+  -v "$work/grsai:/run/secrets/grsai:ro" "$image" node tests/gateway/image-db.ts --isolated "$@"
+}
+execute_tests
 wait "$watcher"
 docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL'
 DO $$ BEGIN
@@ -58,4 +61,6 @@ DO $$ BEGIN
       AND failure_code=40301 AND event_key=encode(sha256('["chat","test-shutdown","cutoff"]'::bytea),'hex'))
   THEN RAISE EXCEPTION '撤权前已登记但未发送的任务未关闭'; END IF;
 END $$;
+UPDATE app.employee_binding SET status_code=10 WHERE employee_id IN (101,102);
 SQL
+execute_tests --reenabled

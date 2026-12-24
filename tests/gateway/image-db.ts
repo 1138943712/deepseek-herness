@@ -142,7 +142,7 @@ async function success(a: Account, id: string, service: Provider) {
 }
 
 // 仅进程内回环。用实际 JSON 请求检查本人原事件、HTTP 与业务码、只读找回与越权。
-async function serve(a: Account) {
+async function serve(a: Pick<Account,'store'>) {
   let wakes = 0
   const api = imageApi(a.store,()=>{wakes++})
   const server = createServer((req,res)=>{
@@ -217,6 +217,15 @@ async function textFlow(a: Account, b: Account) {
   assert.match(mock.submitted[0].prompt,/浅灰背景/u)
   assert.doesNotMatch(mock.submitted[0].prompt,/暖白/u)
   stage = 'J02 查单异常不能重画，恢复只查原单'
+  mock.script.query = async()=>{throw new Error('模拟查询超时')}
+  await a.due(id)
+  await step(a,mock)
+  const pending = await serve(a)
+  try {
+    const current = await pending.call('/'+id,200,200)
+    assert.ok(isImageTask(current) && current.resultCode===ImageResult.Unknown && current.isReconciling)
+    assert.equal(current.assetId,null)
+  } finally {pending.close()}
   mock.script.query = async()=>receipt(null,'unknown')
   await a.due(id)
   await step(a,mock)
@@ -225,6 +234,8 @@ async function textFlow(a: Account, b: Account) {
   await a.due(id)
   await step(a,mock)
   const asset = await success(a,id,mock)
+  assert.deepEqual(mock.queried,[mock.id,mock.id,mock.id])
+  assert.equal(mock.downloaded.length,1)
   await assert.rejects(b.store.transaction(b.binding,db=>find(db,b.binding.employeeId,'public_id',asset.publicId)),
     {code:Reason.NotFound})
   assert.equal((await a.register(request)).task.assetId,asset.assetId)
@@ -448,7 +459,22 @@ async function changedAccount(a: Account) {
 }
 
 // 外部测试脚本在预占事务提交后停用账号。应用进程不接触管理员账号，仍只能走自己的授权事务。
-async function disableBeforeSending(a: Account) {
+const scenario = (event:string) => ({...input(),sessionId:'test-shutdown',sourceMessageId:event})
+const byEvent = (request:ImageInput) => '/lookup?'+new URLSearchParams({
+  sessionId:request.sessionId,sourceMessageId:request.sourceMessageId,outputIndex:'1',
+})
+
+async function disableBeforeSending(a: Account,b: Account) {
+  stage = 'S05 B 的第一笔已发，第二笔排队'
+  const sent = (await b.register(scenario('sent'))).task.taskId
+  const saved = provider('preserved-b',await png('#afddee'))
+  await step(b,saved)
+  assert.equal((await b.ledger(sent)).original,saved.id)
+  const queued = (await b.register(scenario('queued'))).task.taskId
+  const claimed = await claim(b.store)
+  assert.equal(claimed?.task_id,sent)
+  assert.equal((await claim(b.store))?.task_id,queued)
+  await b.due(sent,true)
   stage = 'S05a 提交权登记后、模拟发送前撤权'
   const request = {...input(),sessionId:'test-shutdown',sourceMessageId:'cutoff'}
   await a.register(request)
@@ -465,6 +491,104 @@ async function disableBeforeSending(a: Account) {
   await step(a,mock,race)
   assert.ok(disabled)
   assert.equal(mock.submitted.length+mock.queried.length+mock.downloaded.length,0)
+  stage = 'S05 停用后只保全已发原单，排队任务冻结'
+  assert.equal(await b.store.current(),undefined)
+  await assert.rejects(b.ledger(queued),{code:Reason.Unauthenticated})
+  const denied = await serve(b)
+  try {await denied.call('/'+sent,401,Reason.Unauthenticated)} finally {denied.close()}
+  assert.equal(await step(b,saved),true)
+  assert.equal(await step(b,saved),false)
+  assert.equal(saved.submitted.length,1)
+  assert.deepEqual(saved.queried,[saved.id])
+  assert.equal(saved.downloaded.length,1)
+  const file = await existingImage(b.root,sent)
+  assert.equal(file?.sha256,saved.file.sha256)
+  await assert.rejects(b.ledger(sent),{code:Reason.Unauthenticated})
+}
+
+// 真实退出独立工作进程，断点在预占提交后、首次发包前。父进程只接管原单。
+async function stopAfterReservation(store:Store) {
+  const mock = provider('unexpected',await png('#aaaaaa'))
+  const interrupted: Store = {...store,transaction:async (who,run)=>{
+    await store.transaction(who,run)
+    process.exit(71)
+  }}
+  await runNext(interrupted,{root:'/tmp',policy,mock:mock.mock})
+  assert.fail('工作进程未到预期中断点')
+}
+
+async function interruption(a:Account) {
+  stage = 'J02 预占完成即退出，取得租约后只核对'
+  const request = scenario('terminated')
+  const id = (await a.register(request)).task.taskId
+  await assert.rejects(promisify(execFile)(process.execPath,[process.argv[1],'--isolated','--interrupt'],
+    {timeout:10000}),{code:71})
+  assert.equal((await a.ledger(id)).stage,ImageStage.Submitting)
+  await a.due(id,true)
+  const mock = provider('unexpected',await png('#aaaaaa'))
+  assert.ok(await step(a,mock))
+  assert.equal(await step(a,mock),false)
+  const check = await serve(a)
+  try {
+    const task = await check.call(byEvent(request),200,200)
+    assert.ok(isImageTask(task) && task.taskId===id && task.resultCode===ImageResult.Unknown)
+    assert.equal(task.isReconciling,false)
+    assert.deepEqual(await check.call('',200,200,request),task)
+    assert.equal(check.wakes(),0)
+  } finally {check.close()}
+  assert.equal(mock.submitted.length+mock.queried.length+mock.downloaded.length,0)
+}
+
+async function checkIsolated(store:Store) {
+  const who = await store.current()
+  assert.ok(who)
+  await store.transaction(who,async db=>{
+    const check = await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AND "+
+      "current_user='pilot_app' AND current_database()='pilot' AS guarded")
+    assert.deepEqual(check.rows,[{guarded:true}])
+  })
+  return who
+}
+
+async function checkReenabled(store:Store) {
+  stage = 'S05a 新进程、重新授权、冻结重放和原单保全'
+  const who = await checkIsolated(store)
+  assert.ok(who.version>1)
+  await assert.rejects(store.transaction({...who,version:1},db=>db.query('SELECT 1')),
+    {code:Reason.Unauthenticated})
+  const endpoint = await serve({store})
+  const mock = provider('after-enable',await png('#aaaaff'))
+  const root = await mkdtemp('/tmp/image-after-')
+  try {
+    const request = scenario('queued')
+    const old = await endpoint.call(byEvent(request),200,200)
+    assert.ok(isImageTask(old) && old.stageCode===ImageStage.Registered && old.frozenAt)
+    assert.deepEqual(await endpoint.call('/'+old.taskId,200,200),old)
+    assert.deepEqual(await endpoint.call('',200,200,request),old)
+    assert.equal(endpoint.wakes(),0)
+    const sent = await endpoint.call(byEvent(scenario('sent')),200,200)
+    assert.ok(isImageTask(sent) && sent.resultCode===ImageResult.Success && sent.assetId)
+    const {assetId} = sent
+    const asset = await store.transaction(who,db=>find(db,who.employeeId,'asset_id',assetId))
+    assert.equal(asset.sha256,(await png('#afddee')).sha256)
+    assert.equal(await runNext(store,{root,policy,mock:mock.mock}),false)
+    assert.equal(mock.submitted.length,0)
+    const fresh = scenario('fresh')
+    await store.transaction(who,db=>memoryStore(db,who.employeeId,randomUUID()).claim({
+      sessionKey:digest('chat',fresh.sessionId),eventKey:digest('chat',fresh.sessionId,fresh.sourceMessageId),
+    }))
+    endpoint.api.authorize(who,fresh.sessionId,fresh.sourceMessageId,fresh.instruction)
+    const task = await endpoint.call('',202,200,fresh)
+    assert.ok(isImageTask(task) && task.taskId!==old.taskId && task.frozenAt===null)
+    assert.equal(endpoint.wakes(),1)
+    assert.ok(await runNext(store,{root,policy,mock:mock.mock}))
+    assert.ok(await runNext(store,{root,policy,mock:mock.mock}))
+    assert.equal(mock.submitted.length,1)
+    assert.deepEqual(await endpoint.call(byEvent(request),200,200),old)
+    const current = await endpoint.call('/'+task.taskId,200,200)
+    assert.ok(isImageTask(current) && current.resultCode===ImageResult.Success)
+  } finally {endpoint.close()}
+  console.info('PASS S05/S05a 失效凭据拒绝、停用后保全、重启后冻结标记一致、新消息仅发一次')
 }
 
 async function main() {
@@ -472,6 +596,11 @@ async function main() {
   if(process.argv[3]==='--recover') return restore(process.argv[4])
   const first = createStore(BindingSlot.A), second = createStore(BindingSlot.B)
   try {
+    if(process.argv[3]==='--interrupt') {
+      await checkIsolated(first)
+      return await stopAfterReservation(first)
+    }
+    if(process.argv[3]==='--reenabled') return await checkReenabled(second)
     const a = await account(first,'以后水杯主图都用浅灰背景')
     const b = await account(second,'以后水杯主图都用暖白背景')
     const original = await textFlow(a,b)
@@ -481,7 +610,8 @@ async function main() {
     await recovery(a)
     await unknownAndConflict(a,b,original)
     await changedAccount(a)
-    await disableBeforeSending(a)
+    await interruption(a)
+    await disableBeforeSending(a,b)
   } finally {
     await Promise.all([first.close(),second.close()])
   }
