@@ -95,6 +95,37 @@ ROLLBACK;
 
 自查 SQL 只能发现空注释。还要比对允许值与注释映射，逐个写入合法码，再验证非法码 99、必填列的 NULL、同员工同规则的第二个生效版本均被拒绝。另一员工可用相同记忆编号。版本替换时，在同一事务中先锁定规则并校验旧版本，再将旧版设为已被替代，写入新版。
 
+### 生图阶段与结果一起校验
+
+正式任务表必须同时约束 `stage_code` 和 `result_code`。以[生图任务表](./异步任务与生图适配规范.md)的 7 种组合为准。下面的临时表只演示两个字段的关系，省略员工等业务列。最外层的 `IS TRUE` 很重要，[PostgreSQL 的 CHECK](https://www.postgresql.org/docs/18/ddl-constraints.html) 也允许表达式结果为 NULL，直接写相等判断可能放过“已结束但结果为空”。
+
+```sql
+BEGIN;
+
+CREATE TEMP TABLE demo_image_state (
+    id bigint GENERATED ALWAYS AS IDENTITY,
+    stage_code smallint NOT NULL,
+    result_code smallint,
+    CONSTRAINT pk_demo_image_state PRIMARY KEY (id),
+    CONSTRAINT ck_demo_image_state_stage CHECK (stage_code IN (10, 20, 30, 40, 50)),
+    CONSTRAINT ck_demo_image_state_result CHECK (result_code IN (10, 20, 30)),
+    CONSTRAINT ck_demo_image_state_pair CHECK ((
+        (stage_code IN (10, 20, 30, 40) AND result_code IS NULL)
+        OR (stage_code = 30 AND result_code = 30)
+        OR (stage_code = 50 AND result_code IN (10, 20))
+    ) IS TRUE)
+);
+COMMENT ON TABLE demo_image_state IS '生图任务阶段与结果示例，每行表示一个任务的当前状态。';
+COMMENT ON COLUMN demo_image_state.id IS '示例任务编号，由数据库生成。';
+COMMENT ON COLUMN demo_image_state.stage_code IS '执行阶段。10=已登记，20=提交中，30=核对中，40=归档中，50=已结束。无默认值，不能为空。';
+COMMENT ON COLUMN demo_image_state.result_code IS '执行结果。10=成功，20=明确失败，30=结果未知。默认 NULL 表示尚无结果。';
+COMMENT ON CONSTRAINT ck_demo_image_state_pair ON demo_image_state IS '结果未知仅可处于核对中，已结束必须有明确结果，其余组合见约束。';
+
+ROLLBACK;
+```
+
+迁移前先按两列分组核对历史数据，非法组合逐单查证，不得推测为失败或重新提交。联合约束只校验当前行。阶段变更还须在更新条件中核对原状态、版本、执行权和业务证据，例如缺少有效素材时禁止直接写成功。
+
 ## 4. 员工隔离和关联完整性
 
 1. 员工私有表都要有非空 `employee_id`。查询、更新、删除、连接、计数、导出和异步处理都按可信身份限定范围。不能用页面传来的员工编号切换身份。
