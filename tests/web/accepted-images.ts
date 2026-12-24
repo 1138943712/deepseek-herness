@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { buildImage, inputDigest, sha256 } from '../../apps/gateway/image-builder.ts'
-import { docker, execute, fingerprint, idle, live, sql } from '../../scripts/pilot-backup.ts'
+import { docker, execute, fingerprint, idle, live, pilotBatch, sql } from '../../scripts/pilot-backup.ts'
 import { ImageMode, ImageStage, ImageResult, imageModel, type ImageInput } from '../../packages/contracts/image.ts'
 
 const cases = [
@@ -37,7 +37,7 @@ const query = `
        FROM app.memory_version v WHERE v.employee_id=t.employee_id AND v.status_code=20 AND v.kind_code=20) AS rules
     FROM app.image_task t LEFT JOIN app.image_attempt a USING(employee_id,task_id)
     LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)
-    WHERE t.execution_mode_code=20
+    WHERE t.execution_mode_code=20 AND a.batch_id='${pilotBatch}'
   ) r`
 
 let stage = '运行环境'

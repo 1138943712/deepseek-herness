@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import sharp from 'sharp'
 import { credentials } from '../../scripts/enterprise.ts'
+import { live, pilotBatch, sql } from '../../scripts/pilot-backup.ts'
 import { isAsset } from '../../packages/contracts/assets.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel, isImageTask, type ImageTask } from '../../packages/contracts/image.ts'
@@ -206,7 +207,13 @@ async function run(user: User) {
   if (verifyOnly) {
     stage = slot + ' 只读查找此前任务'
     assert.ok(existing.length)
-    if (expected === ImageMode.Live) assert.equal(existing.length, 1)
+    if (expected === ImageMode.Live) {
+      // 允许后续自助生图存在。只取原验收批次，避免下载或覆盖成最新任务的文件。
+      const id = sql(live, `SELECT task_id FROM app.image_attempt
+        WHERE employee_id=${slot === 'a' ? 101 : 102} AND batch_id='${pilotBatch}'`)
+      assert.ok(existing.some(task => task.taskId === id))
+      return waitForTask(user, id)
+    }
     return waitForTask(user, existing[0].taskId)
   }
   if (invokeLive) {

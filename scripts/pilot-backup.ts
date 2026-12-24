@@ -6,6 +6,9 @@ import { parseEnv } from 'node:util'
 import { readPolicy } from '../apps/gateway/image-policy.ts'
 
 export const primary = 'dsh-enterprise-pilot'
+// 恢复与复查使用受控的固定批次，不随运行时开关或当前额度版本改变。
+export const pilotBatch = 'b74e82d1-358d-48ec-918e-923b7e246a70'
+export const selfBatch = '87c432dc-4b70-48e3-8c1b-39fdf8fe229d'
 export const volumes = ['home-a','home-b','assets-a','assets-b','ledger-a','ledger-b'] as const
 const services = ['entry-a','entry-b','worker','web-a','web-b']
 const secrets = ['db_admin','db_app','db_worker','test-account-root','memory_a','memory_b','login_a','login_b','deepseek.env','grsai.env']
@@ -42,25 +45,36 @@ function config() {
   check(parseEnv(readFileSync('.local/enterprise/deepseek.env','utf8')).DEEPSEEK_MEMORY_ENABLED!==undefined,'缺少复核配置')
   return result
 }
-function databaseVersion(prefix:string[]) {
+export function databaseVersion(prefix:string[]) {
   const state=sql(prefix,`SELECT string_agg(version_no::text,',' ORDER BY version_no),
-    to_regclass('app.chat_usage') IS NOT NULL FROM app.schema_migration`)
-  if(state==='1,2,3,4,5|f')return 5
-  check(state==='1,2,3,4,5,6|t','迁移历史或对话用量表不匹配')
-  return 6
+    to_regclass('app.chat_usage') IS NOT NULL,
+    EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+      AND attname='request_scope_code' AND NOT attisdropped)
+    FROM app.schema_migration`)
+  if(state==='1,2,3,4,5|f|f')return 5
+  if(state==='1,2,3,4,5,6|t|f')return 6
+  check(state==='1,2,3,4,5,6,7|t|t','迁移历史、对话用量表或生图范围列不匹配')
+  return 7
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
-export function fingerprint(prefix:string[],compareV5=false) {
+export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
+  const target=snapshotVersion??version
+  check([5,6,7].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
-  if(version===6)tables.push('chat_usage')
-  // v5 副本迁移到 v6 后，迁移时间因库而异。逐行对比前五版且必须确认新表仍为空。
-  const statements=tables.map(table=>"SELECT '"+table+"',count(*),encode(sha256(convert_to("+
-    "coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t"+
-    (compareV5 && table==='schema_migration'?' WHERE t.version_no<=5':''))
+  if(version>=6)tables.push('chat_usage')
+  // 旧恢复点只忽略新增的迁移行和旧任务的 NULL 列。已有自助请求必须保留，不能裁掉新字段让旧快照通过。
+  const statements=tables.map(table=>{
+    const row=table==='image_task' && version===7 && target<7
+      ? "CASE WHEN t.request_scope_code IS NULL THEN to_jsonb(t)-'request_scope_code' ELSE to_jsonb(t) END"
+      : 'to_jsonb(t)'
+    return "SELECT '"+table+"',count(*),encode(sha256(convert_to("+
+      "coalesce(jsonb_agg("+row+" ORDER BY "+row+"),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t"+
+      (table==='schema_migration'?' WHERE t.version_no<='+target:'')
+  })
   const lines=sql(prefix,"SET timezone='UTC';"+statements.join(' UNION ALL ')).split('\n').sort()
   check(lines.length===tables.length,'业务表不完整')
   const result=Object.fromEntries(lines.map(line=>{
@@ -68,7 +82,7 @@ export function fingerprint(prefix:string[],compareV5=false) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
-  if(compareV5 && version===6) {
+  if(target===5 && version>=6) {
     check(result.chat_usage.count===0,'已有普通对话尝试，禁止用 v5 快照恢复')
     delete result.chat_usage
   }
@@ -77,7 +91,7 @@ export function fingerprint(prefix:string[],compareV5=false) {
 export function idle(prefix:string[]) {
   const version=databaseVersion(prefix)
   const status=sql(prefix,`SELECT current_setting('server_version_num')::int/10000=18
-    ${version===6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
+    ${version>=6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
     AND (SELECT count(*) FROM app.employee_binding WHERE (employee_id,slot_code) IN ((101,10),(102,20)))=2
     AND NOT EXISTS(SELECT FROM app.image_task WHERE stage_code<>50)
     AND NOT EXISTS(SELECT FROM app.memory_review WHERE payload IS NOT NULL)

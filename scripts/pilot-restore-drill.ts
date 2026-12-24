@@ -3,8 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
+import { imageModel, ImageMode, ImageResult, taskIdPattern } from '../packages/contracts/image.ts'
+import { ImageScope } from '../packages/contracts/image-scope.ts'
+import { fields } from '../packages/contracts/memory.ts'
 import { credentials } from './enterprise.ts'
-import { check, docker, execute, fingerprint, idle, live, loadPoint, readPart, sql, volumes } from './pilot-backup.ts'
+import { check, databaseVersion, docker, execute, fingerprint, idle, live, loadPoint, pilotBatch, readPart, selfBatch, sql, volumes } from './pilot-backup.ts'
 
 type Slot='a'|'b'
 const slots=['a','b'] as const
@@ -18,6 +22,58 @@ const fresh=(a:ReturnType<typeof fingerprint>,b:ReturnType<typeof fingerprint>)=
     // 登录、读操作可以追加审计。其余变化均要求运维核对差异，脚本无权自行回放或抹掉它们。
     if(key!=='audit_event')check(a[key].sha===b[key]?.sha,'存在更新的 '+key+' 记录，禁止使用旧恢复点开放业务')
   }
+}
+
+// 一次读取一个账号的完整独立账本。只读常规小文件，拒绝链接和多余文件，避免按任务启动容器。
+const readLedger=`
+  import { lstatSync, readdirSync, readFileSync } from 'node:fs'
+  const dir='/opt/image-ledger/'
+  const records=readdirSync(dir).sort().map(name=>{
+    const file=dir+name
+    const stat=lstatSync(file)
+    if(!stat.isFile() || stat.nlink!==1 || stat.size>4096) throw Error()
+    return [name,readFileSync(file,'utf8')]
+  })
+  process.stdout.write(JSON.stringify(records))
+`
+
+/** 逐单比对卷外凭据、还原卷和库内登记。明确失败的自助单也会有已占用的尝试，不能跳过。 */
+export function verifyLedger(slot:Slot,attempts:unknown,restored:string,current:string) {
+  check(restored===current,'恢复点之后的独立生图记录不一致')
+  let files:unknown
+  try {files=JSON.parse(restored)} catch {throw Error('独立生图记录格式异常')}
+  check(Array.isArray(attempts)&&Array.isArray(files),'缺少独立生图记录')
+  const expected=new Map<string,object>()
+  let original:string|undefined
+  for(const item of attempts) {
+    check(fields(item,['owner','mode','scope','result','received','task','event','model','batch','attempt','request']),
+      '真实尝试记录异常')
+    const {owner,mode,scope,result,received,task,event,model,batch,attempt,request}=item
+    check(owner===employee.a||owner===employee.b,'真实尝试不属于预期员工')
+    if(owner!==employee[slot])continue
+    const success=result===ImageResult.Success && received===true
+    const acceptance=batch===pilotBatch && scope===null && success
+    const self=batch===selfBatch && scope===ImageScope.SelfService && (success || result===ImageResult.Failed)
+    check(mode===ImageMode.Live && (acceptance||self) && model===imageModel &&
+      typeof task==='string' && taskIdPattern.test(task) && typeof attempt==='string' && taskIdPattern.test(attempt) &&
+      typeof event==='string' && /^[a-f0-9]{64}$/.test(event) && typeof request==='string' && /^[a-f0-9]{64}$/.test(request),
+      '生图用途、批次、任务或原单证据异常')
+    const name=acceptance ? (slot==='a'?'R01':'R02') : 'self-'+task
+    check(!expected.has(name),'重复的真实生图记录')
+    if(acceptance)original=task
+    expected.set(name,{batch,name,task,event,attempt,request,model})
+  }
+  check(original && expected.size===files.length,'验收或自助生图凭据数量不符')
+  for(const pair of files) {
+    check(Array.isArray(pair) && pair.length===2 && typeof pair[0]==='string' && typeof pair[1]==='string',
+      '独立生图凭据格式异常')
+    const [name,data]=pair
+    let record:unknown
+    try {record=JSON.parse(data)} catch {throw Error('独立生图凭据内容异常')}
+    check(isDeepStrictEqual(record,expected.get(name)) && expected.delete(name),'真实任务和独立账本不一致')
+  }
+  check(expected.size===0,'缺失独立生图凭据')
+  return original
 }
 function isolatedConfig(work:string) {
   const config=JSON.parse(docker(...live,'config','--format','json'))
@@ -60,8 +116,8 @@ async function drill() {
   check(process.argv.length===4&&mode==='--isolated','需使用 --isolated 和恢复点编号')
   const start=Date.now()
   const point=loadPoint(process.argv[3])
-  const compareV5=!Object.hasOwn(point.tables,'chat_usage')
-  const compare=(target:string[])=>fingerprint(target,compareV5)
+  const snapshotVersion=point.tables.schema_migration.count
+  const compare=(target:string[])=>fingerprint(target,snapshotVersion)
   const reference=compare(live)
   fresh(point.tables,reference)
   const work=mkdtempSync(resolve('.local/restore-'))
@@ -84,9 +140,10 @@ async function drill() {
     check(JSON.stringify(fingerprint(prefix))===JSON.stringify(point.tables),'还原内容不一致')
     idle(prefix)
     run('run','--rm','-T','--no-deps','migrate')
+    check(databaseVersion(prefix)===7,'未完成 v7 迁移')
     fresh(point.tables,compare(prefix))
     check(query('SELECT app.prune_memory()')==='0','发现需清理的过期记忆，隔离等待复核')
-    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v6 迁移检查通过')
+    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v7 迁移检查通过')
     for(const name of volumes){
       stage='还原和比对 '+name
       const target=name.startsWith('home')?'/home/node':name.startsWith('assets')?'/opt/private-assets':'/opt/image-ledger'
@@ -96,25 +153,24 @@ async function drill() {
       }
     }
     stage='独立账本与绑定核对'
-    const attempts=JSON.parse(query(`SELECT json_agg(q) FROM (
+    const attempts:unknown=JSON.parse(query(`SELECT coalesce(json_agg(q),'[]'::json) FROM (
       SELECT t.employee_id AS owner,t.task_id AS task,t.event_key AS event,t.model_id AS model,
+      t.execution_mode_code AS mode,t.request_scope_code AS scope,t.result_code AS result,
+      a.provider_task_id IS NOT NULL AS received,
       a.batch_id AS batch,a.attempt_id AS attempt,a.request_digest AS request
       FROM app.image_attempt a JOIN app.image_task t USING(employee_id,task_id)
-      WHERE a.batch_id IS NOT NULL AND a.provider_task_id IS NOT NULL AND t.execution_mode_code=20
-      AND t.stage_code=50 AND t.result_code=10 ORDER BY 1) q`))
-    check(attempts?.length===2,'本演练依赖已经完成的两个真实样例')
-    for(const [index,slot] of slots.entries()){
-      const file='/opt/image-ledger/R0'+(index+1)
-      const actual=run('run','--rm','--no-deps','-T','--entrypoint','cat','entry-'+slot,file)
-      check(actual===docker(...live,'exec','-T','entry-'+slot,'cat',file),'恢复点之后的限发记录不一致')
-      const record=JSON.parse(actual)
-      const {owner,...expected}=attempts[index]
-      check(owner===employee[slot] && record.name==='R0'+(index+1) &&
-        Object.entries(expected).every(([k,v])=>record[k]===v),'真实任务和独立账本不一致')
+      WHERE a.batch_id IS NOT NULL OR t.execution_mode_code=20) q`))
+    const original=(slot:Slot)=>{
+      const args=['--input-type=module','-e',readLedger]
+      const restored=run('run','--rm','--no-deps','-T','--entrypoint','node','entry-'+slot,...args)
+      const current=docker(...live,'exec','-T','entry-'+slot,'node',...args)
+      return verifyLedger(slot,attempts,restored,current)
     }
+    const task={a:original('a'),b:original('b')}
+    check(Array.isArray(attempts),'真实尝试列表异常')
     check(query('SELECT count(*) FROM app.employee_binding WHERE status_code=10')==='2','存在已撤销绑定，保持停用')
     fresh(compare(prefix),compare(live))
-    console.log('6 个卷逐一比对通过，两笔原单与独立限发记录一致')
+    console.log('6 个卷逐一比对通过，两笔原验收及',attempts.length-2,'笔自助尝试与独立账本一致')
     stage='启动还原后的 Web 和企业入口'
     up('web-a','web-b')
     up('entry-a','entry-b')
@@ -129,9 +185,8 @@ async function drill() {
     const probe=(slot:Slot,action:string,cookie='')=>{
       stage='复查 '+slot+' '+action
       const other=slot==='a'?'b':'a'
-      const task=(key:Slot)=>attempts.find((a:{owner:number})=>a.owner===employee[key]).task
       const data={login:account(slot),action,cookie,marker,mine:files[slot],foreign:files[other].map(row=>row.publicId),
-        task:task(slot),otherTask:task(other),foreignAsset:slot==='a'?'814':'813',memory:slot==='a'?'浅灰背景':'暖白背景'}
+        task:task[slot],otherTask:task[other],foreignAsset:slot==='a'?'814':'813',memory:slot==='a'?'浅灰背景':'暖白背景'}
       return execute('docker',[...prefix,'exec','-T','entry-'+slot,'node','--input-type=module-typescript','-e',source],
         JSON.stringify(data)).toString()
     }
@@ -184,7 +239,7 @@ async function drill() {
       object_id IN (SELECT public_id::text FROM app.asset WHERE asset_id=812)`)==='2','文件异常缺少审计')
     console.log('双账号同号文件断开时本人返回 503、另一人仍可用，恢复后摘要一致，双向错误审计和日志脱敏通过')
     const after=compare(prefix)
-    if(!compareV5)check(after.chat_usage.sha===reference.chat_usage.sha,'演练改变了对话用量')
+    if(snapshotVersion>=6)check(after.chat_usage.sha===reference.chat_usage.sha,'演练改变了对话用量')
     for(const name of ['image_task','image_attempt','image_quota','asset','memory_version','memory_withdrawal']){
       check(after[name].sha===reference[name].sha,'演练改变了受保护内容')
     }
@@ -194,7 +249,7 @@ async function drill() {
     rmSync(work,{recursive:true,force:true})
   }
 }
-drill().catch(e=>{
+if(import.meta.main)drill().catch(e=>{
   console.error('未通过，阶段',stage,e instanceof Error?e.message:'未知错误')
   process.exitCode=1
 })
