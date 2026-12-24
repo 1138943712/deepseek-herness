@@ -72,6 +72,9 @@ execute_tests --reenabled
 execute_tests --queue
 docker exec "$cluster" pg_dump -U postgres -d pilot -Fc -f /tmp/before-attempts.dump
 execute_tests --reserve
+docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
+  -c 'UPDATE app.image_quota SET day_count=NULL,month_count=NULL,version_no=version_no+1 WHERE employee_id IN (101,102)'
+execute_tests --self
 docker exec "$cluster" createdb -U postgres -T template0 pilot_restore
 docker exec "$cluster" pg_restore -U postgres -d pilot_restore --single-transaction /tmp/before-attempts.dump
 docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'

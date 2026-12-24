@@ -36,7 +36,7 @@ function prepare() {
   const config = secrets + '/deepseek.env'
   if (!existsSync(config)) create(config, 'DEEPSEEK_API_KEY=\nDEEPSEEK_MEMORY_ENABLED=false\nDEEPSEEK_CHAT_ENABLED=false\n')
   const images = secrets + '/grsai.env'
-  if (!existsSync(images)) create(images, 'GRSAI_API_KEY=\nGRSAI_MODEL=gpt-image-2.6\nGRSAI_SUBMIT_ENABLED=false\n')
+  if (!existsSync(images)) create(images, 'GRSAI_API_KEY=\nGRSAI_MODEL=gpt-image-2.6\nGRSAI_SUBMIT_ENABLED=false\nGRSAI_SELF_SERVICE_ENABLED=false\n')
   for (const path of [config,images]) {
     const info=lstatSync(path)
     if (!info.isFile() || info.uid !== process.getuid?.()) throw Error('请检查本机服务商配置归属')

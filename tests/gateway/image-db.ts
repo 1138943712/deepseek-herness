@@ -703,11 +703,66 @@ async function quotaDrill(first:Store,second:Store,phase:string) {
   if(phase==='--restored') console.info('PASS J04 已从旧快照恢复，双账号库内名额显示可用，独立卷拦截旧单与新单，零外发')
 }
 
+// 只在一次性断网库运行，真实配置不挂载，拦截 HTTPS 入口模拟无回执，不允许发出任何网络包。
+async function selfService(stores: Store[]) {
+  const config=readPolicy()
+  assert.ok(config.mode===ImageMode.Mock && !config.key)
+  const intercepted=mock.method(https,'request',()=>{throw Error('合成断线')})
+  syncBuiltinESMExports()
+  try {
+    for(const store of stores) {
+      const binding=await checkIsolated(store)
+      const employee=binding.employeeId
+      assert.ok(consumed(employee))
+      const file=await png('#0078ac')
+      const root=await mkdtemp('/tmp/test-self-')
+      const bytes=await png(employee==='101'?'#ffffff':'#0078ac')
+      const opts={root,policy:()=>({mode:ImageMode.Live,key:'test-only',selfService:true}),mock:provider('never',file).mock}
+      const privateId=employee==='101'?'9111':'9222'
+      const own={assetId:privateId,publicId:randomUUID(),byteSize:bytes.bytes.length,
+        width:bytes.width,height:bytes.height,sha256:bytes.sha256}
+      await publish(root,own,bytes.bytes,async()=>{})
+      await store.transaction(binding,db=>db.query(
+        'INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,width,height,byte_size) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [employee,privateId,own.publicId,own.sha256,own.width,own.height,own.byteSize]))
+      const register=(req:ImageInput,verified=true)=>store.transaction(binding,db=>registerImage(db,binding,req,opts.policy(),verified))
+      await assert.rejects(register(input(),false),{code:Reason.Forbidden})
+      await assert.rejects(register(input(employee==='101'?'9222':'9111')),{code:Reason.NotFound})
+      const requests=[{...input(),instruction:'生成一张红色雨伞商品图'},
+        {...input(privateId),instruction:'用这张图生成一张商品图'}]
+      for(const req of requests) {
+        stage='自助生图 '+employee+' 输入方式 '+req.inputTypeCode
+        await store.transaction(binding,db=>memoryStore(db,employee,randomUUID()).claim({
+          sessionKey:digest('chat',req.sessionId),eventKey:digest('chat',req.sessionId,req.sourceMessageId)}))
+        const original=await register(req)
+        assert.ok(original.created)
+        assert.equal((await register(req)).created,false)
+        const calls=intercepted.mock.callCount()
+        assert.ok(await runNext(store,opts))
+        assert.equal(intercepted.mock.callCount(),calls+1)
+        const current=await register(req)
+        assert.equal(current.created,false)
+        assert.equal(current.task.taskId,original.task.taskId)
+        assert.equal(current.task.resultCode,ImageResult.Unknown)
+        assert.ok((await readdir('/opt/image-ledger')).includes('self-'+original.task.taskId))
+        assert.equal(await runNext(store,opts),false)
+        assert.equal(intercepted.mock.callCount(),calls+1)
+      }
+    }
+    assert.equal(intercepted.mock.callCount(),4)
+    console.log('PASS 两人原验收名额已用完仍各可自助提交文生图和本人参考图，拦截 4 次合成请求，断线与旧消息不重发，实际外发 0 次')
+  } finally {
+    intercepted.mock.restore()
+    syncBuiltinESMExports()
+  }
+}
+
 async function main() {
   if(!process.argv.includes('--isolated')) throw Error('仅允许在专用隔离库运行')
   if(process.argv[3]==='--recover') return restore(process.argv[4])
   const first = createStore(BindingSlot.A), second = createStore(BindingSlot.B)
   try {
+    if(process.argv[3]==='--self') return await selfService([first,second])
     if(process.argv[3]==='--contender') {
       stage = 'J01 第二进程只能查回同一任务，不得再次领取'
       const who = await checkIsolated(first)

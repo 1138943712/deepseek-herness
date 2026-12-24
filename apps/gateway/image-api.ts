@@ -4,6 +4,7 @@ import type {PoolClient} from 'pg'
 import {AuditAction,AuditOutcome,Reason} from '../../packages/contracts/enums.ts'
 import {imageModel,imagePath,ImageMode,isImageInput,isImageTask,lookupKey,taskIdPattern,
   type ImageInput,type ImageTask,type MessageKey} from '../../packages/contracts/image.ts'
+import {ImageScope} from '../../packages/contracts/image-scope.ts'
 import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import {readInput} from './memory-api.ts'
 import {digest} from './memory-store.ts'
@@ -61,15 +62,17 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   if(!verified) throw new Rejected(Reason.Forbidden)
   if(policy.mode===ImageMode.Live) {
     if(!permitted(id,input,version,policy)) throw new Rejected(Reason.Forbidden)
-    if(consumed(id)) throw new Rejected(Reason.OverLimit)
-    const decision=(await db.query('SELECT app.check_image_quota() AS code')).rows[0]?.code
+    if(!policy.selfService && consumed(id)) throw new Rejected(Reason.OverLimit)
+    const decision=(await db.query(policy.selfService ?
+      'SELECT app.check_self_image_quota() AS code':'SELECT app.check_image_quota() AS code')).rows[0]?.code
     if(decision!==200) throw new Rejected(decision===42940?Reason.OverLimit:Reason.LimitUnavailable)
   }
   const task=randomUUID()
+  const scope=policy.mode===ImageMode.Live && policy.selfService ? ImageScope.SelfService : null
   await db.query('INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,'+
-    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code) '+
-    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10)',
-    [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version])
+    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code) '+
+    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13)',
+    [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version,scope])
   return {task:await get(db,id,task),created:true}
 }
 

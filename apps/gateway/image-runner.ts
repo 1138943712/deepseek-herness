@@ -1,12 +1,13 @@
 import {randomUUID} from 'node:crypto'
 import sharp from 'sharp'
 import {ImageMode, type ImageInput, type ImageRequest} from '../../packages/contracts/image.ts'
+import {ImageScope} from '../../packages/contracts/image-scope.ts'
 import {Reason} from '../../packages/contracts/enums.ts'
 import {MemoryKind} from '../../packages/contracts/memory-codes.ts'
 import {createGrsai,type GrsaiReceipt} from './grsai.ts'
 import {downloadImage} from './image-download.ts'
 import {archive,existingImage,type ResultFile} from './image-archive.ts'
-import {account,assetContext,consumed,node,permitted,readPolicy,seal,type ImagePolicy} from './image-policy.ts'
+import {account,assetContext,consumed,node,permitted,readPolicy,seal,sealSelf,type ImagePolicy} from './image-policy.ts'
 import {buildImage,imageScope,inputDigest,sha256} from './image-builder.ts'
 import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
 import {find,image} from './assets.ts'
@@ -62,9 +63,10 @@ async function prepare(store:Store,job:Job,options:Options) {
   const policy=options.policy()
   const channel=provider(job,options)
   const live=job.execution_mode_code===ImageMode.Live
-  if(live && (!policy.key || channel.owner!==account(policy.key) ||
+  const selfService=job.request_scope_code===ImageScope.SelfService
+  if(live && (selfService!==!!policy.selfService || !policy.key || channel.owner!==account(policy.key) ||
     !permitted(id,input,job.reference_sha256,policy))) throw new Rejected(Reason.Forbidden)
-  if(live && consumed(id)) throw new Rejected(Reason.OverLimit)
+  if(live && !selfService && consumed(id)) throw new Rejected(Reason.OverLimit)
   const context=assetContext(id,job.reference_sha256,policy)
   const scope=imageScope(input.instruction,context)
   const attempt=randomUUID()
@@ -74,7 +76,7 @@ async function prepare(store:Store,job:Job,options:Options) {
     await memory.lock()
     const rules=await memory.recall({sessionKey:job.session_key,eventKey:job.event_key},input.instruction,scope,true)
     const plan=buildImage(input,rules,bytes,context)
-    if(live && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
+    if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
     const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb) AS code',
       [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs)])
     const code=decision.rows[0]?.code
@@ -82,7 +84,7 @@ async function prepare(store:Store,job:Job,options:Options) {
       await endFailure(db,job,code===42940?Reason.OverLimit:Reason.LimitUnavailable)
       return
     }
-    return {channel,attempt,plan,live}
+    return {channel,attempt,plan,live,selfService}
   })
 }
 
@@ -91,13 +93,14 @@ async function submit(store:Store,job:Job,options:Options) {
     await store.reconcile(db=>endFailure(db,job,e instanceof Rejected?e.code:Reason.Unavailable))
   })
   if(!ready) return
-  const {channel,attempt,plan,live}=ready
+  const {channel,attempt,plan,live,selfService}=ready
   // 此点之后即使没有收到回执，接管者也永远不能再次进入 submit。
   if(live) {
     try {
-      await seal(job.employee_id,job.task_id,job.event_key,attempt,plan.digest)
+      if(selfService) await sealSelf(job.task_id,job.event_key,attempt,plan.digest)
+      else await seal(job.employee_id,job.task_id,job.event_key,attempt,plan.digest)
       const check=options.policy()
-      if(check.mode!==ImageMode.Live||!check.key||account(check.key)!==channel.owner) throw new Error()
+      if(check.mode!==ImageMode.Live||!!check.selfService!==selfService||!check.key||account(check.key)!==channel.owner) throw new Error()
     } catch {
       await store.reconcile(db=>endFailure(db,job,Reason.LimitUnavailable))
       return

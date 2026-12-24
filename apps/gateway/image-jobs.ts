@@ -7,6 +7,7 @@ import {sha256} from './image-builder.ts'
 
 export interface Job {
   employee_id:string; task_id:string; execution_id:string; auth_version:number; version_no:number
+  request_scope_code: number|null
   stage_code:10|20|30|40; execution_mode_code:10|20; input_type_code:10|20
   reference_asset_id:string|null; reference_sha256:string|null; request_text:string|null
   event_key:string; session_key:string; fingerprint:string; poll_count:number; archive_count:number
