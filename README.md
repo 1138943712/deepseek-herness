@@ -2,6 +2,12 @@
 
 本仓库包含企业扩展和部署配置。官方核心及 Web 前端在 Git 子模块 [upstream/deepseek-harness](./upstream/deepseek-harness/README.zh.md)，固定为 [dsh-v0.3.0-rc.4 · 22a53e1](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3)。GitHub 目录旁的提交号指向该版本。下载父仓库 ZIP 不会包含子模块文件。
 
+## 本机试用
+
+**第二阶段已完成。** 两套 Web 已通过企业登录、PostgreSQL 18 行级隔离和私有文件测试。对话使用本机模拟服务。请只使用合成数据。记忆与真实生图按后续阶段接入。
+
+服务启动后，在 Mac 上双击[查看测试账号.command](./查看测试账号.command)查看本机密码，双击[打开工作区.command](./打开工作区.command)打开两套入口。A 使用 `pilot-a` 访问 `http://127.0.0.1:18681/portal`，B 使用 `pilot-b` 访问 `http://localhost:18682/portal`。请保留各自的主机名。详见[第二阶段运行与验收](./第二阶段本机运行与验收.md)。
+
 ## 获取完整源码
 
 全新克隆时执行以下命令。
@@ -24,13 +30,14 @@ git -C upstream/deepseek-harness rev-parse HEAD
 | Web 前端与对话组件 | `upstream/deepseek-harness/apps/web`、`upstream/deepseek-harness/packages/client` |
 | 命令行、宿主和工具 | `upstream/deepseek-harness/apps/cli`、`upstream/deepseek-harness/packages` |
 | 企业插件 | [本人输入与附件检查](./plugins/harness/phase-one.ts) |
+| 登录、素材和作业 | [企业入口](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |
 | 部署和验收 | [实施计划](./DeepSeek-Harness-企业版本地部署计划.md)、[第一阶段记录](./第一阶段本机运行与验收.md) |
 
 上游目录独立保留 [MIT 许可](./upstream/deepseek-harness/LICENSE)、[第三方声明](./upstream/deepseek-harness/THIRD_PARTY_NOTICES.md)、原始锁文件和补丁。企业改动优先在父仓库的插件及服务中维护。需要修改核心时，在父仓库保存可复现的补丁或引用可访问的修改版提交，不能只在本机子模块留下未提交改动。升级时同步核对提交号、构建和浏览器回归。
 
 ## 在 Docker 里编译与运行
 
-先启动 Docker Desktop，在父仓库根目录执行 `npm run pilot:up`。构建脚本检查子模块与 Dockerfile 的提交号一致，工作区必须干净。安装和生成文件留在容器里。父仓库不再安装 npm 发布版的 Harness。
+准备 Git、Node.js 24.22.3 和 Docker Desktop，启动 Docker 后在父仓库根目录执行 `npm run pilot:up`。构建脚本检查子模块与 Dockerfile 的提交号一致，上游目录必须干净。安装和生成文件留在容器里。父仓库不再安装 npm 发布版的 Harness。
 
 构建阶段使用固定摘要的 Node.js 24.22.3、pnpm 11.28.5 和上游锁文件。依赖安装完成后断网串行编译原生模块、宿主、客户端和 Web，运行容器从 `/opt/dsh/apps/cli/lib/bin.js` 加载同一份源码生成的前端。首次运行需联网获取镜像和依赖，建议 Docker 分配至少 8 GiB 内存。后续源文件和锁文件不变时可复用 Docker 缓存。
 
