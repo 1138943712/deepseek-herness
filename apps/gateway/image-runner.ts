@@ -129,7 +129,7 @@ async function associate(store:Store,job:Job,channel:ReturnType<typeof provider>
   })
 }
 
-async function recover(store:Store,job:Job,options:Options) {
+async function recover(store:Store,job:Job,options:Options,manual=false) {
   let channel:ReturnType<typeof provider>
   try {channel=provider(job,options)} catch {
     await store.reconcile(db=>schedule(db,job,job.stage_code===40?40:30,job.stage_code!==40,null,job.progress))
@@ -140,9 +140,9 @@ async function recover(store:Store,job:Job,options:Options) {
   if(!id) return
   const queryStage=job.stage_code===30
   const expired=Date.now()-job.created_at.getTime()>limitMs
-  const more=!expired && (queryStage?job.poll_count<360:job.archive_count<6)
+  const more=!expired && (queryStage?job.poll_count<360:manual||job.archive_count<6)
   const retry=()=>store.reconcile(db=>schedule(db,job,queryStage?30:40,queryStage,
-    more?backoff(queryStage?job.poll_count+1:job.archive_count+1):null,job.progress))
+    more&&!manual?backoff(queryStage?job.poll_count+1:job.archive_count+1):null,job.progress))
   if(!more) return retry()
   try {
     if(!queryStage) {
@@ -171,7 +171,7 @@ async function recover(store:Store,job:Job,options:Options) {
         return true
       }
       await schedule(db,job,queryStage?30:40,queryStage&&result.status!=='running',
-        backoff(queryStage?job.poll_count:job.archive_count),result.progress??job.progress)
+        manual?null:backoff(queryStage?job.poll_count:job.archive_count),result.progress??job.progress)
       return false
     })
     if(!download||!result.url) return
@@ -184,9 +184,24 @@ async function recover(store:Store,job:Job,options:Options) {
     if(asset) await complete(store,job,asset)
   } catch {
     if(job.stage_code===40) {
-      await store.reconcile(db=>schedule(db,job,40,false,job.archive_count>=5?null:backoff(job.archive_count+1),99))
+      await store.reconcile(db=>schedule(db,job,40,false,manual||job.archive_count>=5?null:backoff(job.archive_count+1),99))
     } else await retry()
   }
+}
+/** 明确修复下载条件后，运维只能对已暂停的原单补一次归档。只走查询和下载，不重置计数。 */
+export async function resumeArchive(store:Store,taskId:string,options:Options=defaults) {
+  const job=await store.reconcile(async(db,who)=>{
+    const result=await db.query<Job>(`UPDATE app.image_task SET execution_id=$3,
+      lease_until=clock_timestamp()+interval '90 seconds'
+      WHERE employee_id=$1 AND task_id=$2 AND stage_code=40 AND next_at IS NULL
+        AND created_at>clock_timestamp()-interval '90 minutes'
+        AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING *`,
+    [who.employeeId,taskId,randomUUID()])
+    return result.rows[0]
+  })
+  if(!job || job.stage_code!==40) return false
+  await recover(store,job,options,true)
+  return true
 }
 export async function runNext(store:Store,options:Options=defaults) {
   const job=await claim(store)

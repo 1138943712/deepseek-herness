@@ -14,7 +14,7 @@ import { imageApi, registerImage } from '../../apps/gateway/image-api.ts'
 import { existingImage, type ResultFile } from '../../apps/gateway/image-archive.ts'
 import { sha256 } from '../../apps/gateway/image-builder.ts'
 import { claim, schedule } from '../../apps/gateway/image-jobs.ts'
-import { runNext } from '../../apps/gateway/image-runner.ts'
+import { resumeArchive, runNext } from '../../apps/gateway/image-runner.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
@@ -261,8 +261,16 @@ async function referenceFlow(a: Account,b: Account) {
   assert.equal((await b.ledger(id)).asset,null)
   assert.equal(await existingImage(b.root,id),undefined)
   mock.script.download = async()=>mock.file
-  await b.due(id)
-  await step(b,mock)
+  const recovery={root:b.root,policy,mock:mock.mock}
+  assert.equal(await resumeArchive(b.store,id,recovery),false)
+  await b.store.transaction(b.binding,db=>db.query(
+    'UPDATE app.image_task SET archive_count=6,next_at=NULL WHERE employee_id=$1 AND task_id=$2',
+    [b.binding.employeeId,id]))
+  assert.equal(await resumeArchive(a.store,id,recovery),false)
+  const attempts=await Promise.all([resumeArchive(b.store,id,recovery),resumeArchive(b.store,id,recovery)])
+  assert.equal(attempts.filter(Boolean).length,1)
+  assert.equal(await resumeArchive(b.store,id,recovery),false)
+  assert.equal(mock.submitted.length,1)
   const asset = await success(b,id,mock)
   assert.equal(mock.downloaded.length,3)
   await assert.rejects(a.store.transaction(a.binding,db=>find(db,a.binding.employeeId,'asset_id',asset.assetId)),
