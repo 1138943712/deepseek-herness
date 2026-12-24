@@ -1,0 +1,71 @@
+\set ON_ERROR_STOP on
+\set ECHO none
+-- 使用 PostgreSQL 18 的 psql -X -d pilot -U postgres -f /opt/pilot/db/migrate.sql。
+-- 凭据仅由 psql 客户端从只读挂载读取，禁止把它们放到命令行或生成文件中。
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+SET LOCAL search_path = pg_catalog;
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_error_statement = 'panic';
+SET LOCAL log_min_duration_statement = -1;
+SET LOCAL password_encryption = 'scram-sha-256';
+SELECT pg_advisory_xact_lock(746218, 1);
+
+DO $$
+BEGIN
+    IF current_database() <> 'pilot' OR current_setting('server_version_num')::int / 10000 <> 18 THEN
+        RAISE EXCEPTION '仅支持指定的 PostgreSQL 18 pilot 数据库';
+    END IF;
+END $$;
+
+SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
+\if :install
+    -- 存在同名角色或模式时失败回滚，不接管未受本迁移管理的对象。
+    CREATE ROLE pilot_owner NOLOGIN;
+    CREATE ROLE pilot_app LOGIN;
+    CREATE ROLE pilot_worker LOGIN;
+    CREATE SCHEMA app AUTHORIZATION pilot_owner;
+    REVOKE TEMPORARY ON DATABASE pilot FROM PUBLIC;
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/001-isolation.sql
+    RESET ROLE;
+\endif
+
+-- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM app.schema_migration) <> 1
+       OR NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no = 1)
+       OR (SELECT count(*) FROM app.employee_binding
+           WHERE (employee_id, slot_code) IN ((101, 10), (102, 20))) <> 2
+       OR (SELECT count(*) FROM pg_roles
+           WHERE rolname IN ('pilot_owner','pilot_app','pilot_worker')
+             AND rolcanlogin = (rolname <> 'pilot_owner')
+             AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)) <> 3
+       OR EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+                  WHERE r.rolname IN ('pilot_app','pilot_worker','pilot_owner'))
+       OR (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'app' AND c.relname IN ('asset','asset_check','audit_event')
+             AND c.relowner = 'pilot_owner'::regrole AND c.relrowsecurity) <> 3
+       OR has_table_privilege('pilot_worker','app.asset','SELECT')
+       OR has_table_privilege('pilot_app','app.audit_event','SELECT,UPDATE,DELETE,TRUNCATE')
+       OR NOT has_function_privilege('pilot_app','app.binding_active(integer)','EXECUTE')
+       OR NOT has_function_privilege('pilot_worker','app.check_next(integer,uuid)','EXECUTE')
+    THEN RAISE EXCEPTION '迁移版本、对象或授权不匹配，请核查后再启动';
+    END IF;
+END $$;
+
+\set app_secret `cat /run/secrets/db_app`
+\set worker_secret `cat /run/secrets/db_worker`
+SELECT length(btrim(:'app_secret')) > 0 AND length(btrim(:'worker_secret')) > 0
+       AND :'app_secret' <> :'worker_secret' AS secrets_valid \gset
+\if :secrets_valid
+    ALTER ROLE pilot_app PASSWORD :'app_secret';
+    ALTER ROLE pilot_worker PASSWORD :'worker_secret';
+\else
+    DO $$ BEGIN RAISE EXCEPTION '应用和作业凭据不能为空或相同'; END $$;
+\endif
+\unset app_secret
+\unset worker_secret
+COMMIT;
