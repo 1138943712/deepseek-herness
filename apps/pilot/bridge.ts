@@ -16,9 +16,3 @@ function pipe(client: Socket, upstream: Socket) {
 export function localWebRelay() {
   return createServer(client => pipe(client, createConnection(3080, '127.0.0.1')))
 }
-
-if (import.meta.main) {
-  // 每个入口仅挂接自己的中继卷。端口仅发布到宿主机回环地址。
-  createServer(client => pipe(client, createConnection('/run/relay/web.sock')))
-    .listen(8080, '0.0.0.0')
-}

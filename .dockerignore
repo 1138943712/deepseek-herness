@@ -5,6 +5,9 @@
 !plugins/harness/phase-one.ts
 !tests/mock-model/server.ts
 !apps/pilot/*.ts
+!apps/gateway/*.ts
+!apps/worker/*.ts
+!packages/contracts/*.ts
 !deploy/pilot/cordis.patch.yml
 **/*.test.ts
 !upstream/deepseek-harness/**

@@ -9,7 +9,7 @@ if (slot !== 'a' && slot !== 'b') throw Error('工作区标识有误')
 const authority = slot === 'a' ? '127.0.0.1:18681' : 'localhost:18682'
 const origin = 'http://' + authority
 const socket = '/run/relay/web.sock'
-const linkFile = '/tmp/launch.url'
+const linkFile = '/run/relay/launch.url'
 process.umask(0o077)
 rmSync(linkFile, { force: true })
 rmSync(socket, { force: true })

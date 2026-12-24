@@ -19,7 +19,7 @@ x-health: &health
 
 x-web: &web
   <<: *isolation
-  image: dsh-enterprise-pilot-web:0.1.0
+  image: dsh-enterprise-pilot-web:0.2.0
   network_mode: none
   healthcheck:
     <<: *health
@@ -27,12 +27,43 @@ x-web: &web
 
 x-entry: &entry
   <<: *isolation
-  image: dsh-enterprise-pilot-entry:0.1.0
+  image: dsh-enterprise-pilot-entry:0.2.0
   healthcheck:
     <<: *health
-    test: ["CMD", "node", "health.js", "entry"]
+    test: ["CMD", "node", "dist/apps/pilot/health.js", "entry"]
 
 services:
+  db:
+    image: &pg postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    environment:
+      POSTGRES_DB: pilot
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin
+    secrets: [db_admin]
+    networks: [control, data-a, data-b]
+    volumes: ["database:/var/lib/postgresql"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "pilot", "-U", "postgres"]
+  migrate:
+    image: *pg
+    <<: *isolation
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [control]
+    environment: {PGHOST: db, PGDATABASE: pilot, PGUSER: postgres}
+    secrets: [db_admin, db_app, db_worker]
+    volumes: ["./db:/opt/pilot/db:ro", "./tests/database:/opt/pilot/tests/database:ro"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ['export PGPASSWORD="$$(cat /run/secrets/db_admin)" && exec psql -X -q -v ON_ERROR_STOP=1 -f /opt/pilot/db/migrate.sql']
+  worker:
+    <<: *isolation
+    image: dsh-enterprise-pilot-entry:0.2.0
+    pull_policy: never
+    networks: [control]
+    secrets: [db_worker]
+    command: ["node", "dist/apps/worker/main.js"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
   web-a:
     <<: *web
     build:
@@ -57,24 +88,41 @@ services:
       target: entry
     depends_on:
       web-a: {condition: service_healthy}
-    networks: [entry-a]
+      migrate: {condition: service_completed_successfully}
+    networks: [entry-a, data-a]
+    secrets: [db_app, login_a]
     ports: ["127.0.0.1:18681:8080"]
-    volumes: ["relay-a:/run/relay:ro"]
+    volumes: ["relay-a:/run/relay:ro", "assets-a:/opt/private-assets"]
   entry-b:
     <<: *entry
     environment: {PILOT_SLOT: b}
     pull_policy: never
     depends_on:
       web-b: {condition: service_healthy}
-    networks: [entry-b]
+      migrate: {condition: service_completed_successfully}
+    networks: [entry-b, data-b]
+    secrets: [db_app, login_b]
     ports: ["127.0.0.1:18682:8080"]
-    volumes: ["relay-b:/run/relay:ro"]
+    volumes: ["relay-b:/run/relay:ro", "assets-b:/opt/private-assets"]
 
 networks:
+  data-a: {internal: true}
+  data-b: {internal: true}
+  control: {internal: true}
   entry-a:
   entry-b:
 
+secrets:
+  login_a: {file: ./.local/enterprise/login_a}
+  login_b: {file: ./.local/enterprise/login_b}
+  db_admin: {file: ./.local/enterprise/db_admin}
+  db_app: {file: ./.local/enterprise/db_app}
+  db_worker: {file: ./.local/enterprise/db_worker}
+
 volumes:
+  assets-a:
+  assets-b:
+  database:
   home-a:
   home-b:
   relay-a:

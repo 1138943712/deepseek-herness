@@ -9,9 +9,10 @@
   "scripts": {
     "source:check": "node scripts/check-source.ts",
     "source:verify": "npm run source:check && node scripts/verify-source.ts",
-    "pilot:up": "npm run source:check && docker compose build && docker compose up -d --wait --wait-timeout 90",
-    "pilot:open": "node scripts/launch.ts",
-    "pilot:verify": "node tests/web/pilot.ts",
+    "pilot:up": "npm run source:check && node scripts/enterprise.ts prepare && docker compose build && docker compose up -d --wait --wait-timeout 120",
+    "pilot:open": "node scripts/enterprise.ts open",
+    "pilot:accounts": "node scripts/enterprise.ts accounts",
+    "pilot:verify": "node tests/web/authorization.ts && node tests/web/enterprise.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
     "test": "node --test \"tests/**/*.test.ts\" \"plugins/**/*.test.ts\""

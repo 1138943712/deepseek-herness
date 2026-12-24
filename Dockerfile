@@ -9,26 +9,32 @@ RUN test -f apps/cli/lib/bin.js && test -f apps/web/dist/index.html && test -f .
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS base
 WORKDIR /opt/pilot
-COPY package.json package-lock.json ./
 
 FROM base AS dependencies
+COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-fund --no-audit --fetch-retries=2 --fetch-retry-mintimeout=2000
 
 FROM dependencies AS build
 COPY tsconfig.json ./
 COPY apps/ apps/
+COPY packages/contracts/ packages/contracts/
 COPY plugins/ plugins/
 COPY tests/mock-model/server.ts tests/mock-model/
 RUN npm run build
 
 FROM base AS entry
-COPY --from=build /opt/pilot/dist/apps/pilot/bridge.js /opt/pilot/dist/apps/pilot/health.js ./
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts --no-fund --no-audit && install -d -m 0700 -o node -g node /opt/private-assets
+COPY --from=build /opt/pilot/dist ./dist
 USER node
-CMD ["node", "bridge.js"]
+CMD ["node", "dist/apps/gateway/main.js"]
 
 FROM base AS workspace
 COPY --from=harness-source /opt/dsh /opt/dsh
-COPY --from=build /opt/pilot/dist ./dist
+COPY package.json ./
+COPY --from=build /opt/pilot/dist/apps/pilot ./dist/apps/pilot
+COPY --from=build /opt/pilot/dist/tests/mock-model ./dist/tests/mock-model
+COPY --from=build /opt/pilot/dist/plugins ./dist/plugins
 COPY deploy/pilot/cordis.patch.yml ./deploy/pilot/
 RUN mkdir -p /run/relay /home/node/workspace /home/node/.dsh && chown node:node /run/relay /home/node/workspace /home/node/.dsh
 # 从只读镜像直接加载原生库，不在 noexec 的 /tmp 中复制和加载二进制文件。

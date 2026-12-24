@@ -1,4 +1,6 @@
 # 仅用于未接入真实模型的本机验证。禁用会话贡献和自动标题请求。
+- id: remote-connection
+  disabled: true
 - id: workspace-controller
   config:
     documentsDirectory: /home/node/workspace

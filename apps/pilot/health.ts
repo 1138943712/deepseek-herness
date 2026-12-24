@@ -6,8 +6,8 @@ const web = process.argv[2] === 'web'
 if (slot !== 'a' && slot !== 'b') process.exit(1)
 const authority = slot === 'a' ? '127.0.0.1:18681' : 'localhost:18682'
 const signal = AbortSignal.timeout(3000)
+accessSync('/run/relay/launch.url')
 if (web) {
-  accessSync('/tmp/launch.url')
   const model = await fetch('http://127.0.0.1:19090/healthz', { signal })
   if (!model.ok) process.exit(1)
 }
