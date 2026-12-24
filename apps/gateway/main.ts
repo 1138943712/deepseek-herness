@@ -5,6 +5,8 @@ import { authPaths } from '../../packages/contracts/session.ts'
 import { handleAssets } from './assets.ts'
 import { memoryRequest } from './memory-api.ts'
 import { serveMemory } from './memory-bridge.ts'
+import { imageApi } from './image-api.ts'
+import { startImages } from './image-runner.ts'
 import { createAuth } from './auth.ts'
 import { portal } from './portal.ts'
 import { createRelay } from './relay.ts'
@@ -19,6 +21,7 @@ const relay = createRelay(origin)
 const auth = createAuth(slot, db, relay.revoke)
 const page = portal(slot)
 const prefix = '/api/v1/'
+const images = imageApi(db,startImages(db))
 
 function location(req: IncomingMessage) {
   const path = req.url ?? ''
@@ -68,6 +71,10 @@ async function serve(req: IncomingMessage, res: ServerResponse, requestId: strin
     return relay.http(req,res,session)
   }
   if (req.method !== 'GET') auth.requireCsrf(req,session)
+  if (/^\/api\/v1\/image-tasks(?:\/|$)/.test(path)) {
+    if (!await session.valid()) throw new Rejected()
+    return images.handle(req,res,url,session)
+  }
   if (/^\/api\/v1\/memories(?:\/|$)/.test(path)) {
     const result=await memoryRequest(req,url,db,session,requestId)
     return reply(res,result.data,result.message)
@@ -119,5 +126,5 @@ server.on('upgrade',(req,socket,head) => {
   })().catch(() => socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'))
 })
 await db.current()
-serveMemory(db)
+serveMemory(db,images)
 server.listen(8080,'0.0.0.0',()=>console.log('本机企业入口已就绪',slot))

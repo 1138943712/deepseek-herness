@@ -5,6 +5,9 @@ import {setTimeout as delay} from 'node:timers/promises'
 import type {PoolClient} from 'pg'
 import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
 import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
+import {imagePath} from '../../packages/contracts/image.ts'
+import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
+import type {ImageApi} from './image-api.ts'
 import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
 import {readReviewKey} from './deepseek-memory.ts'
 import {changeMemory,readInput} from './memory-api.ts'
@@ -26,7 +29,7 @@ async function focus(db:PoolClient,employee:string,key:string) {
   return rows.length===1 ? rows[0] : undefined
 }
 
-function controller(store:Store) {
+function controller(store:Store,images:ImageApi) {
   const queue=reviews(store,readReviewKey())
   const recent=new Map<string,Last>()
   const tickets=new Map<string,Receipt>()
@@ -50,12 +53,16 @@ function controller(store:Store) {
     const manage=/^(?:忘掉这条|删除这条|以后不用这条|停用这条|这条规则是错的|你没照做|你没有照做)(?:记忆)?$/u.test(command)
     await queue.settle()
     const requestId=randomUUID()
+    let authorized=false
     const result=await store.transaction(binding,async db=>{
       const memory=memoryStore(db,employee,requestId)
       await memory.lock()
       const ticket:Receipt={binding,notice:'',inspect,refs:[],expires:Date.now()+60000}
       if(!await memory.claim(event)) return ticket
-      if(manage) {
+      if(parseImageIntent(text)) {
+        // 请求在取得提交权之前才按本人最新有效版本召回，避免模拟对话提前记使用次数。
+        authorized=true
+      } else if(manage) {
         const target=previous && await focus(db,employee,previous.eventKey)
         const current=target && (await memory.current(target.memoryId)).find(x=>x.versionNo===target.versionNo)
         if(!current || !target) ticket.notice='无法唯一确定这条记忆，请在“记忆”中选择具体条目。'
@@ -87,6 +94,7 @@ function controller(store:Store) {
       }
       return ticket
     })
+    if(authorized) images.authorize(binding,sessionId,eventId,text)
     if(queue.enabled && items.length) void queue.wake()
     // 不缓存原话、规则或模型答案。账号授权版本变化时不能再取用旧会话范围。
     recent.set(recentKey,{scope:analysis.scope,eventKey:event.eventKey,expires:Date.now()+1800000})
@@ -120,17 +128,21 @@ function controller(store:Store) {
 }
 
 /** 插件和入口一对一共享私有套接字。此接口无 TCP 监听、无员工字段、无通用 SQL 或代理能力。 */
-export function serveMemory(store:Store) {
+export function serveMemory(store:Store,images:ImageApi) {
   const token=readFileSync('/run/secrets/memory_token','utf8').trim()
   if(!/^[a-f0-9]{64}$/.test(token)) throw Error('无效实例绑定')
   const expected=Buffer.from('Bearer '+token)
   const socket='/run/memory/gateway.sock'
-  const service=controller(store)
+  const service=controller(store,images)
   rmSync(socket,{force:true})
   return createServer({requestTimeout:5000},(req,res)=>{
     void (async()=>{
       const presented=Buffer.from(req.headers.authorization??'')
-      if(req.method!=='POST'||presented.length!==expected.length||!timingSafeEqual(expected,presented)) throw Error()
+      if(presented.length!==expected.length||!timingSafeEqual(expected,presented)) throw Error()
+      if(req.url===imagePath || req.url?.startsWith(imagePath+'/lookup?')) {
+        return images.handle(req,res,new URL(req.url,'http://plugin.local'))
+      }
+      if(req.method!=='POST') throw Error()
       const input=await readInput(req)
       if(req.url==='/turn' && fields(input,['sessionId','eventId','text','marker']) &&
         identifier(input.marker) && identifier(input.sessionId) && identifier(input.eventId) &&

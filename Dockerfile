@@ -23,7 +23,7 @@ COPY tests/mock-model/server.ts tests/mock-model/
 RUN npm run build
 
 FROM base AS entry
-RUN install -d -m 0700 -o node -g node /run/memory
+RUN install -d -m 0700 -o node -g node /run/memory /opt/image-ledger
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts --no-fund --no-audit && install -d -m 0700 -o node -g node /opt/private-assets
 COPY --from=build /opt/pilot/dist ./dist

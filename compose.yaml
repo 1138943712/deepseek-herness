@@ -96,9 +96,9 @@ services:
       web-a: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
     networks: [entry-a, data-a]
-    secrets: [db_app, login_a, deepseek, {source: memory_a, target: memory_token}]
+    secrets: [db_app, login_a, deepseek, grsai, {source: memory_a, target: memory_token}]
     ports: ["127.0.0.1:18681:8080"]
-    volumes: ["relay-a:/run/relay:ro", "assets-a:/opt/private-assets", "memory-a:/run/memory"]
+    volumes: ["relay-a:/run/relay:ro", "assets-a:/opt/private-assets", "memory-a:/run/memory", "ledger-a:/opt/image-ledger"]
   entry-b:
     <<: *entry
     environment: {PILOT_SLOT: b}
@@ -107,9 +107,9 @@ services:
       web-b: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
     networks: [entry-b, data-b]
-    secrets: [db_app, login_b, deepseek, {source: memory_b, target: memory_token}]
+    secrets: [db_app, login_b, deepseek, grsai, {source: memory_b, target: memory_token}]
     ports: ["127.0.0.1:18682:8080"]
-    volumes: ["relay-b:/run/relay:ro", "assets-b:/opt/private-assets", "memory-b:/run/memory"]
+    volumes: ["relay-b:/run/relay:ro", "assets-b:/opt/private-assets", "memory-b:/run/memory", "ledger-b:/opt/image-ledger"]
 
 networks:
   data-a: {internal: true}
@@ -119,6 +119,7 @@ networks:
   entry-b:
 
 secrets:
+  grsai: {file: ./.local/enterprise/grsai.env}
   deepseek: {file: ./.local/enterprise/deepseek.env}
   memory_a: {file: ./.local/enterprise/memory_a}
   memory_b: {file: ./.local/enterprise/memory_b}
@@ -129,6 +130,8 @@ secrets:
   db_worker: {file: ./.local/enterprise/db_worker}
 
 volumes:
+  ledger-a:
+  ledger-b:
   memory-a:
   memory-b:
   assets-a:
