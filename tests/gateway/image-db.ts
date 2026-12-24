@@ -5,6 +5,9 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import https from 'node:https'
+import { syncBuiltinESMExports } from 'node:module'
+import { mock } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
@@ -13,7 +16,8 @@ import type { GrsaiReceipt } from '../../apps/gateway/grsai.ts'
 import { imageApi, registerImage } from '../../apps/gateway/image-api.ts'
 import { existingImage, type ResultFile } from '../../apps/gateway/image-archive.ts'
 import { sha256 } from '../../apps/gateway/image-builder.ts'
-import { claim, schedule } from '../../apps/gateway/image-jobs.ts'
+import { claim, endFailure, schedule } from '../../apps/gateway/image-jobs.ts'
+import { consumed, readPolicy, seal } from '../../apps/gateway/image-policy.ts'
 import { resumeArchive, runNext } from '../../apps/gateway/image-runner.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
@@ -591,6 +595,96 @@ async function checkReenabled(store:Store) {
   console.info('PASS S05/S05a 失效凭据拒绝、停用后保全、重启后冻结标记一致、新消息仅发一次')
 }
 
+// 用测试名额和合成配置走实际的预占与限额逻辑。所有容器仅有内部网络，额外拦截 HTTPS 并核对零请求。
+async function quota(store:Store,phase:string) {
+  const who = await checkIsolated(store)
+  const employee = who.employeeId
+  const useReference = employee==='102'
+  const file = await png('#0078ac')
+  const settings = {mode:ImageMode.Live,key:'test-only',reference:file.sha256}
+  const trial = (event:string) => ({...input(useReference?'8412':undefined),sessionId:'quota',sourceMessageId:event})
+  const register = (event:string) => store.transaction(who,db=>registerImage(db,who,trial(event),settings,true))
+  const attempts = async () => (await store.transaction(who,db=>db.query(
+    'SELECT count(*)::int AS n FROM app.image_attempt WHERE employee_id=$1 AND batch_id IS NOT NULL',[employee]))).rows[0].n
+  const check = async () => (await store.transaction(who,db=>db.query('SELECT app.check_image_quota() AS code'))).rows[0].code
+  assert.equal(await attempts(),0)
+  assert.equal(await check(),200)
+  if(phase==='--queue') {
+    stage = 'J04a 两笔均通过预检，尚未取得提交权'
+    assert.equal(consumed(employee),false)
+    for(const event of ['first','second']) {
+      const req = trial(event)
+      await store.transaction(who,db=>memoryStore(db,employee,randomUUID()).claim({
+        sessionKey:digest('chat',req.sessionId),eventKey:digest('chat',req.sessionId,req.sourceMessageId),
+      }))
+      assert.ok((await register(event)).created)
+    }
+    return
+  }
+  const root = await mkdtemp('/tmp/test-quota-')
+  if(useReference) {
+    const asset = await store.transaction(who,db=>find(db,employee,'asset_id','8412'))
+    assert.equal(asset.sha256,file.sha256)
+    await publish(root,asset,file.bytes,async()=>{})
+  }
+  const client = provider('never',file)
+  const execute = () => runNext(store,{root,policy:()=>settings,mock:client.mock})
+  const restored = phase==='--restored'
+  if(!restored) {
+    stage = 'J04a 第一笔取得最后名额，模拟提交失败后名额不退回'
+    assert.equal(consumed(employee),false)
+    const job = await claim(store)
+    assert.ok(job && job.event_key===digest('chat','quota','first'))
+    const attempt = randomUUID()
+    const summary = sha256('synthetic-quota')
+    await store.transaction(who,async db=>{
+      const response = await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7) AS code',
+        [job.task_id,job.execution_id,attempt,'mock','offline',summary,'[]'])
+      assert.equal(response.rows[0].code,200)
+    })
+    await seal(employee,job.task_id,job.event_key,attempt,summary)
+    await store.transaction(who,db=>endFailure(db,job,Reason.Unavailable))
+    assert.equal(await check(),Reason.OverLimit)
+    assert.equal((await register('first')).created,false)
+  }
+  stage = restored?'J04 旧快照中的排队任务和新请求都不能重用库外名额':'J04a 后到的排队任务应可查回 42940'
+  assert.ok(consumed(employee))
+  await assert.rejects(register('fresh'),{code:Reason.OverLimit})
+  await assert.rejects(seal(employee,randomUUID(),'different',randomUUID(),sha256('new')),{code:'EEXIST'})
+  const api = await serve({store})
+  try {
+    for(const event of restored?['first','second']:['second']) {
+      assert.equal(await execute(),true)
+      const task = await api.call(byEvent(trial(event)),200,200)
+      assert.ok(isImageTask(task) && task.stageCode===ImageStage.Finished && task.resultCode===ImageResult.Failed)
+      assert.equal(task.failureCode,Reason.OverLimit)
+      assert.deepEqual(await api.call('/'+task.taskId,200,200),task)
+      assert.deepEqual(await api.call('',200,200,trial(event)),task)
+      assert.equal(api.wakes(),0)
+    }
+  } finally {api.close()}
+  assert.equal(await execute(),false)
+  assert.equal(client.submitted.length+client.queried.length+client.downloaded.length,0)
+  assert.equal(await attempts(),restored?0:1)
+}
+
+async function quotaDrill(first:Store,second:Store,phase:string) {
+  const config = readPolicy()
+  assert.ok(config.mode===ImageMode.Mock && !config.key)
+  const forbidden = mock.method(https,'request',()=>{throw Error('禁止外部请求')})
+  syncBuiltinESMExports()
+  try {
+    await quota(first,phase)
+    await quota(second,phase)
+    assert.equal(forbidden.mock.callCount(),0)
+  } finally {
+    forbidden.mock.restore()
+    syncBuiltinESMExports()
+  }
+  if(phase==='--reserve') console.info('PASS J04a 各占一次，失败不退，后续查询 HTTP 200、业务码 200、任务失败码 42940')
+  if(phase==='--restored') console.info('PASS J04 已从旧快照恢复，双账号库内名额显示可用，独立卷拦截旧单与新单，零外发')
+}
+
 async function main() {
   if(!process.argv.includes('--isolated')) throw Error('仅允许在专用隔离库运行')
   if(process.argv[3]==='--recover') return restore(process.argv[4])
@@ -601,6 +695,9 @@ async function main() {
       return await stopAfterReservation(first)
     }
     if(process.argv[3]==='--reenabled') return await checkReenabled(second)
+    if(['--queue','--reserve','--restored'].includes(process.argv[3])) {
+      return await quotaDrill(first,second,process.argv[3])
+    }
     const a = await account(first,'以后水杯主图都用浅灰背景')
     const b = await account(second,'以后水杯主图都用暖白背景')
     const original = await textFlow(a,b)

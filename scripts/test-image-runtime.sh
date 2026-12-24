@@ -7,8 +7,10 @@ mkdir -p .local
 work=$(mktemp -d "$PWD/.local/test-runtime.XXXXXXXX")
 network=
 cluster=
+ledger=
 cleanup() {
   if [ -n "$cluster" ]; then docker stop -t 3 "$cluster" >/dev/null || true; fi
+  if [ -n "$ledger" ]; then docker volume rm "$ledger" >/dev/null || true; fi
   if [ -n "$network" ]; then docker network rm "$network" >/dev/null || true; fi
   for file in db_admin db_app db_worker grsai; do
     if [ -f "$work/$file" ]; then unlink "$work/$file"; fi
@@ -24,6 +26,7 @@ printf '%s\n' 'GRSAI_SUBMIT_ENABLED=false' 'GRSAI_MODEL=gpt-image-2.6' > "$work/
 pg=$(docker compose config --images db)
 image=$(docker compose config --images entry-a | grep '^dsh-enterprise-pilot-entry:')
 network=$(docker network create --internal "pilot-$(basename "$work")")
+ledger=$(docker volume create)
 cluster=$(docker run --rm -d --network "$network" --network-alias db \
   --tmpfs /var/lib/postgresql:rw,size=300m -e POSTGRES_DB=pilot -e POSTGRES_PASSWORD_FILE=/run/secrets/db_admin \
   -v "$work:/run/secrets:ro" -v "$PWD/db:/opt/pilot/db:ro" "$pg")
@@ -51,7 +54,8 @@ execute_tests() {
   docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
   -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
-  -v "$work/grsai:/run/secrets/grsai:ro" "$image" node tests/gateway/image-db.ts --isolated "$@"
+  -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \
+  "$image" node tests/gateway/image-db.ts --isolated "$@"
 }
 execute_tests
 wait "$watcher"
@@ -64,3 +68,15 @@ END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id IN (101,102);
 SQL
 execute_tests --reenabled
+# J04 只在一次性集群中重放旧快照。保留更新的原库和独立计数卷，测试端始终无外网和真实密钥。
+execute_tests --queue
+docker exec "$cluster" pg_dump -U postgres -d pilot -Fc -f /tmp/before-attempts.dump
+execute_tests --reserve
+docker exec "$cluster" createdb -U postgres -T template0 pilot_restore
+docker exec "$cluster" pg_restore -U postgres -d pilot_restore --single-transaction /tmp/before-attempts.dump
+docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+ALTER DATABASE pilot RENAME TO pilot_newer;
+ALTER DATABASE pilot_restore RENAME TO pilot;
+ALTER DATABASE pilot SET pilot.image_runtime_test='isolated';
+SQL
+execute_tests --restored
