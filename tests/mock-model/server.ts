@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { memoryReply } from '../../plugins/harness/memory.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
 const bodyLimitBytes = 8 * 1024 * 1024
@@ -102,6 +103,18 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   if (!isObject(body) || !Array.isArray(body.messages) || !body.messages.every(isObject)
     || body.stream === false) return fail(response, 400)
   const delta = reply(body.messages, entries(body.tools))
+  // 仅使用最新的宿主动态上下文。规则不写入系统提示历史，旧消息中相同格式的标记不可重复兑换。
+  if (typeof delta.content==='string' && delta.content!==plainReply) {
+    const snapshot=body.messages.findLast(message=>{
+      if(message.role!=='user') return false
+      const value=text(message.content).trim()
+      return value.startsWith('<system-reminder>') && value.endsWith('</system-reminder>') &&
+        (value.includes('The following information describes your current session') ||
+         value.includes('Current runtime context: none.'))
+    })
+    const marker=/PILOT_MEMORY_([0-9a-f-]{36})/.exec(text(snapshot?.content))?.[1]
+    if(marker) delta.content+=await memoryReply(marker)
+  }
   const id = `chatcmpl-${randomUUID()}`
   const meta = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'local-chat' }
   response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })

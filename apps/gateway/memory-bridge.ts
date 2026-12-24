@@ -1,0 +1,150 @@
+import {randomUUID,timingSafeEqual} from 'node:crypto'
+import {readFileSync,rmSync} from 'node:fs'
+import {createServer} from 'node:http'
+import {setTimeout as delay} from 'node:timers/promises'
+import type {PoolClient} from 'pg'
+import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
+import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
+import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
+import {readReviewKey} from './deepseek-memory.ts'
+import {changeMemory,readInput} from './memory-api.ts'
+import {queueReview,reviews} from './memory-review.ts'
+import {digest,memoryStore} from './memory-store.ts'
+import type {Binding,Store} from './store.ts'
+
+interface Receipt { binding:Binding; expires:number; notice:string; inspect:boolean; refs:Reference[] }
+interface Last { scope:Scope; eventKey:string; expires:number }
+function ref(x:Reference):Reference {return {memoryId:x.memoryId,versionNo:x.versionNo}}
+function identifier(x:unknown):x is string {
+  return typeof x==='string' && x.length>0 && x.length<=256 && !/[\p{Cc}]/u.test(x)
+}
+
+async function focus(db:PoolClient,employee:string,key:string) {
+  const {rows}=await db.query<Reference>(`SELECT memory_id::text AS "memoryId",version_no AS "versionNo"
+    FROM app.memory_evidence WHERE employee_id=$1 AND event_key=$2 UNION
+    SELECT memory_id::text,version_no FROM app.memory_use WHERE employee_id=$1 AND event_key=$2`,[employee,key])
+  return rows.length===1 ? rows[0] : undefined
+}
+
+function controller(store:Store) {
+  const queue=reviews(store,readReviewKey())
+  const recent=new Map<string,Last>()
+  const tickets=new Map<string,Receipt>()
+  setInterval(()=>{
+    for(const map of [recent,tickets]) for(const [k,v] of map) if(v.expires<=Date.now()) map.delete(k)
+  },30000).unref()
+
+  async function record(marker:string,input:Input) {
+    const binding=await store.current()
+    if(!binding) throw Error('绑定不可用')
+    const {text,sessionId,eventId}=input
+    const employee=binding.employeeId
+    const event={sessionKey:digest('chat',sessionId),eventKey:digest('chat',sessionId,eventId)}
+    const recentKey=digest(employee,String(binding.version),event.sessionKey)
+    const last=recent.get(recentKey)
+    const previous=last && last.expires>Date.now() ? last : undefined
+    const analysis=analyze(text,previous?.scope)
+    const items=analysis.candidates.filter(x=>text.includes(x.excerpt))
+    const command=text.trim().replace(/[。！!？?]$/u,'')
+    const inspect=/^(?:你记住了什么|查看(?:我的)?记忆|我的记忆)$/u.test(command)
+    const manage=/^(?:忘掉这条|删除这条|以后不用这条|停用这条|这条规则是错的|你没照做|你没有照做)(?:记忆)?$/u.test(command)
+    await queue.settle()
+    const requestId=randomUUID()
+    const result=await store.transaction(binding,async db=>{
+      const memory=memoryStore(db,employee,requestId)
+      await memory.lock()
+      const ticket:Receipt={binding,notice:'',inspect,refs:[],expires:Date.now()+60000}
+      if(!await memory.claim(event)) return ticket
+      if(manage) {
+        const target=previous && await focus(db,employee,previous.eventKey)
+        const current=target && (await memory.current(target.memoryId)).find(x=>x.versionNo===target.versionNo)
+        if(!current || !target) ticket.notice='无法唯一确定这条记忆，请在“记忆”中选择具体条目。'
+        else if(command.startsWith('你')) {
+          await db.query(`UPDATE app.memory_version SET miss_count=miss_count+1 WHERE employee_id=$1
+            AND memory_id=$2 AND version_no=$3`,[employee,target.memoryId,target.versionNo])
+          await memory.audit(target.memoryId)
+          ticket.notice='已记录一次未遵守偏好，原规则保留。'
+        } else {
+          const remove=/忘掉|删除/.test(command)
+          await changeMemory(db,employee,requestId,remove ? {...target,action:'remove'} :
+            {...target,action:'status',statusCode:Status.Disabled})
+          ticket.notice=remove ? '已删除这条记忆及其全部版本。':'已停用这条记忆。'
+        }
+      } else if(inspect) {
+        const page=await memory.list({pageSize:20,pageNum:1})
+        ticket.refs=page.list.map(ref)
+        ticket.notice=page.total ? '完整记录和使用次数可在“记忆”中查看。':'暂无记忆。'
+      } else if(items.length) {
+        if(queue.enabled) {
+          await queueReview(db,binding,event,items)
+          ticket.notice='正在整理 '+items.length+' 项记忆，请稍后查看。'
+        } else {
+          for(const item of items) await memory.learn(event,item)
+          ticket.notice='已保存 '+items.length+' 项记忆。'
+        }
+      } else {
+        ticket.refs=(await memory.recall(event,text,analysis)).map(ref)
+      }
+      return ticket
+    })
+    if(queue.enabled && items.length) void queue.wake()
+    // 不缓存原话、规则或模型答案。账号授权版本变化时不能再取用旧会话范围。
+    recent.set(recentKey,{scope:analysis.scope,eventKey:event.eventKey,expires:Date.now()+1800000})
+    tickets.set(marker,result)
+  }
+
+  async function context(marker:string) {
+    // 个别适配器未提供 sessionId，先于异步登记结束返回工具结果。
+    const deadline=Date.now()+2700
+    while(!tickets.has(marker) && Date.now()<deadline) await delay(30)
+    const ticket=tickets.get(marker)
+    tickets.delete(marker)
+    if(!ticket || ticket.expires<=Date.now()) throw Error('本轮已失效')
+    return store.transaction(ticket.binding,async db=>{
+      const memory=memoryStore(db,ticket.binding.employeeId,randomUUID())
+      await memory.lock()
+      const rules:string[]=[]
+      for(const target of ticket.refs) {
+        const match=(await memory.current(target.memoryId)).find(x=>x.versionNo===target.versionNo)
+        if(!match) continue
+        if(ticket.inspect) {
+          const status=match.statusCode===Status.Active?'生效':match.statusCode===Status.Disabled?'停用':'待观察'
+          const scope=[match.platform,match.shop,match.category,match.purpose,match.product].filter(Boolean).join(' ')||'通用'
+          rules.push(scope+' '+match.ruleText+'（'+status+'，版本 '+match.versionNo+'，使用 '+match.useCount+' 次）')
+        } else if(match.statusCode===Status.Active) rules.push(match.ruleText)
+      }
+      return {notice:ticket.notice,label:ticket.inspect?'已记录':'本轮采用',rules}
+    })
+  }
+  return {record,context}
+}
+
+/** 插件和入口一对一共享私有套接字。此接口无 TCP 监听、无员工字段、无通用 SQL 或代理能力。 */
+export function serveMemory(store:Store) {
+  const token=readFileSync('/run/secrets/memory_token','utf8').trim()
+  if(!/^[a-f0-9]{64}$/.test(token)) throw Error('无效实例绑定')
+  const expected=Buffer.from('Bearer '+token)
+  const socket='/run/memory/gateway.sock'
+  const service=controller(store)
+  rmSync(socket,{force:true})
+  return createServer({requestTimeout:5000},(req,res)=>{
+    void (async()=>{
+      const presented=Buffer.from(req.headers.authorization??'')
+      if(req.method!=='POST'||presented.length!==expected.length||!timingSafeEqual(expected,presented)) throw Error()
+      const input=await readInput(req)
+      if(req.url==='/turn' && fields(input,['sessionId','eventId','text','marker']) &&
+        identifier(input.marker) && identifier(input.sessionId) && identifier(input.eventId) &&
+        typeof input.text==='string' && Array.from(input.text).length<=2000) {
+        const {sessionId,eventId,text}=input
+        await service.record(input.marker,{sessionId,eventId,text})
+        res.writeHead(204).end()
+      } else if(req.url==='/context' && fields(input,['marker']) && identifier(input.marker)) {
+        const data=await service.context(input.marker)
+        res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(data))
+      } else throw Error()
+    })().catch(()=>{
+      req.resume()
+      res.writeHead(403).end()
+    })
+  }).listen(socket)
+}

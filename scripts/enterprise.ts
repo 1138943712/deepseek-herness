@@ -33,7 +33,18 @@ function prepare() {
     const path = secrets + '/' + db
     if (!existsSync(path)) create(path, randomBytes(32).toString('base64url'))
   }
+  const config = secrets + '/deepseek.env'
+  if (!existsSync(config)) create(config, 'DEEPSEEK_API_KEY=\nDEEPSEEK_MEMORY_ENABLED=false\n')
+  const images = secrets + '/grsai.env'
+  if (!existsSync(images)) create(images, 'GRSAI_API_KEY=\nGRSAI_MODEL=gpt-image-2.6\nGRSAI_SUBMIT_ENABLED=false\n')
+  for (const path of [config,images]) {
+    const info=lstatSync(path)
+    if (!info.isFile() || info.uid !== process.getuid?.()) throw Error('请检查本机服务商配置归属')
+    chmodSync(path,0o600)
+  }
   for (const slot of slots) {
+    const token = secrets + '/memory_' + slot
+    if (!existsSync(token)) create(token, randomBytes(32).toString('hex'))
     const path = secrets + '/login_' + slot
     if (existsSync(path)) continue
     const salt = randomBytes(16).toString('hex')

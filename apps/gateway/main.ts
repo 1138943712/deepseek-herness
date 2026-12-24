@@ -4,6 +4,7 @@ import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths } from '../../packages/contracts/session.ts'
 import { handleAssets } from './assets.ts'
 import { memoryRequest } from './memory-api.ts'
+import { serveMemory } from './memory-bridge.ts'
 import { createAuth } from './auth.ts'
 import { portal } from './portal.ts'
 import { createRelay } from './relay.ts'
@@ -118,4 +119,5 @@ server.on('upgrade',(req,socket,head) => {
   })().catch(() => socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'))
 })
 await db.current()
+serveMemory(db)
 server.listen(8080,'0.0.0.0',()=>console.log('本机企业入口已就绪',slot))

@@ -3,6 +3,7 @@
 !package-lock.json
 !tsconfig.json
 !plugins/harness/phase-one.ts
+!plugins/harness/memory.ts
 !tests/mock-model/server.ts
 !apps/pilot/*.ts
 !apps/gateway/*.ts

@@ -23,6 +23,7 @@ COPY tests/mock-model/server.ts tests/mock-model/
 RUN npm run build
 
 FROM base AS entry
+RUN install -d -m 0700 -o node -g node /run/memory
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts --no-fund --no-audit && install -d -m 0700 -o node -g node /opt/private-assets
 COPY --from=build /opt/pilot/dist ./dist
@@ -36,7 +37,7 @@ COPY --from=build /opt/pilot/dist/apps/pilot ./dist/apps/pilot
 COPY --from=build /opt/pilot/dist/tests/mock-model ./dist/tests/mock-model
 COPY --from=build /opt/pilot/dist/plugins ./dist/plugins
 COPY deploy/pilot/cordis.patch.yml ./deploy/pilot/
-RUN mkdir -p /run/relay /home/node/workspace /home/node/.dsh && chown node:node /run/relay /home/node/workspace /home/node/.dsh
+RUN install -d -m 0700 -o node -g node /run/memory /run/relay /home/node/workspace /home/node/.dsh
 # 从只读镜像直接加载原生库，不在 noexec 的 /tmp 中复制和加载二进制文件。
 ENV NARB_DISABLE_NATIVE_CACHE=1 HOME=/home/node DSH_HOME=/home/node/.dsh DSH_TELEMETRY_DISABLED=1 DSH_TELEMETRY_MODE=DISABLED PILOT_MOCK_PLACEHOLDER=offline-only
 USER node

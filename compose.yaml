@@ -19,7 +19,7 @@ x-health: &health
 
 x-web: &web
   <<: *isolation
-  image: dsh-enterprise-pilot-web:0.2.0
+  image: dsh-enterprise-pilot-web:0.3.0
   network_mode: none
   healthcheck:
     <<: *health
@@ -27,7 +27,7 @@ x-web: &web
 
 x-entry: &entry
   <<: *isolation
-  image: dsh-enterprise-pilot-entry:0.2.0
+  image: dsh-enterprise-pilot-entry:0.3.0
   healthcheck:
     <<: *health
     test: ["CMD", "node", "dist/apps/pilot/health.js", "entry"]
@@ -57,7 +57,7 @@ services:
     command: ['export PGPASSWORD="$$(cat /run/secrets/db_admin)" && exec psql -X -q -v ON_ERROR_STOP=1 -f /opt/pilot/db/migrate.sql']
   worker:
     <<: *isolation
-    image: dsh-enterprise-pilot-entry:0.2.0
+    image: dsh-enterprise-pilot-entry:0.3.0
     pull_policy: never
     networks: [control]
     secrets: [db_worker]
@@ -70,15 +70,21 @@ services:
       context: .
       target: workspace
     environment: {PILOT_SLOT: a}
+    secrets:
+      - {source: memory_a, target: memory_token}
     volumes:
       - home-a:/home/node
+      - memory-a:/run/memory:ro
       - relay-a:/run/relay
   web-b:
     <<: *web
     pull_policy: never
     environment: {PILOT_SLOT: b}
+    secrets:
+      - {source: memory_b, target: memory_token}
     volumes:
       - home-b:/home/node
+      - memory-b:/run/memory:ro
       - relay-b:/run/relay
   entry-a:
     <<: *entry
@@ -90,9 +96,9 @@ services:
       web-a: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
     networks: [entry-a, data-a]
-    secrets: [db_app, login_a]
+    secrets: [db_app, login_a, deepseek, {source: memory_a, target: memory_token}]
     ports: ["127.0.0.1:18681:8080"]
-    volumes: ["relay-a:/run/relay:ro", "assets-a:/opt/private-assets"]
+    volumes: ["relay-a:/run/relay:ro", "assets-a:/opt/private-assets", "memory-a:/run/memory"]
   entry-b:
     <<: *entry
     environment: {PILOT_SLOT: b}
@@ -101,9 +107,9 @@ services:
       web-b: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
     networks: [entry-b, data-b]
-    secrets: [db_app, login_b]
+    secrets: [db_app, login_b, deepseek, {source: memory_b, target: memory_token}]
     ports: ["127.0.0.1:18682:8080"]
-    volumes: ["relay-b:/run/relay:ro", "assets-b:/opt/private-assets"]
+    volumes: ["relay-b:/run/relay:ro", "assets-b:/opt/private-assets", "memory-b:/run/memory"]
 
 networks:
   data-a: {internal: true}
@@ -113,6 +119,9 @@ networks:
   entry-b:
 
 secrets:
+  deepseek: {file: ./.local/enterprise/deepseek.env}
+  memory_a: {file: ./.local/enterprise/memory_a}
+  memory_b: {file: ./.local/enterprise/memory_b}
   login_a: {file: ./.local/enterprise/login_a}
   login_b: {file: ./.local/enterprise/login_b}
   db_admin: {file: ./.local/enterprise/db_admin}
@@ -120,6 +129,8 @@ secrets:
   db_worker: {file: ./.local/enterprise/db_worker}
 
 volumes:
+  memory-a:
+  memory-b:
   assets-a:
   assets-b:
   database:

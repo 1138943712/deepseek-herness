@@ -29,3 +29,5 @@
 - insert:
     - id: enterprise-phase-one
       name: /opt/pilot/dist/plugins/harness/phase-one.js
+    - id: enterprise-memory
+      name: /opt/pilot/dist/plugins/harness/memory.js
