@@ -18,7 +18,7 @@ rmSync(socket, { force: true })
 const mock = createMockModelServer()
 mock.listen(19090, '127.0.0.1', () => {
   const web = spawn(process.execPath, [
-    '/opt/pilot/node_modules/@deepseek-ai/dsh/lib/bin.js', 'web',
+    '/opt/dsh/apps/cli/lib/bin.js', 'web',
     '--patch', '/opt/pilot/deploy/pilot/cordis.patch.yml', '--no-open',
     '--host', '127.0.0.1', '--port', '3080', '--trusted-host', authority,
     '--public-url', origin + '/',

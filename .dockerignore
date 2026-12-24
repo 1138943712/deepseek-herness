@@ -7,3 +7,7 @@
 !apps/pilot/*.ts
 !deploy/pilot/cordis.patch.yml
 **/*.test.ts
+!upstream/deepseek-harness/**
+upstream/deepseek-harness/.git
+upstream/deepseek-harness/**/node_modules
+upstream/deepseek-harness/**/.env

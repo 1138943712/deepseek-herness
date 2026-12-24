@@ -1,3 +1,12 @@
+FROM node:24.22.3-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 AS harness-source
+WORKDIR /opt/dsh
+RUN --mount=type=cache,target=/root/.npm npm install --global --ignore-scripts --no-fund --no-audit pnpm@11.28.5
+ENV CI=true DSH_CLIENT_COMMIT_HASH=22a53e17f6b4c38096bfa655da76c46f2f9887b3 DSH_TYPESCRIPT_COMPILER=tsrs
+COPY upstream/deepseek-harness/ ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
+RUN --network=none pnpm run build:artifacts --serial
+RUN test -f apps/cli/lib/bin.js && test -f apps/web/dist/index.html && test -f .dsh-build/client-build-environment.json
+
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS base
 WORKDIR /opt/pilot
 COPY package.json package-lock.json ./
@@ -17,7 +26,8 @@ COPY --from=build /opt/pilot/dist/apps/pilot/bridge.js /opt/pilot/dist/apps/pilo
 USER node
 CMD ["node", "bridge.js"]
 
-FROM dependencies AS workspace
+FROM base AS workspace
+COPY --from=harness-source /opt/dsh /opt/dsh
 COPY --from=build /opt/pilot/dist ./dist
 COPY deploy/pilot/cordis.patch.yml ./deploy/pilot/
 RUN mkdir -p /run/relay /home/node/workspace /home/node/.dsh && chown node:node /run/relay /home/node/workspace /home/node/.dsh

@@ -28,4 +28,12 @@ git -C upstream/deepseek-harness rev-parse HEAD
 
 上游目录独立保留 [MIT 许可](./upstream/deepseek-harness/LICENSE)、[第三方声明](./upstream/deepseek-harness/THIRD_PARTY_NOTICES.md)、原始锁文件和补丁。企业改动优先在父仓库的插件及服务中维护。需要修改核心时，在父仓库保存可复现的补丁或引用可访问的修改版提交，不能只在本机子模块留下未提交改动。升级时同步核对提交号、构建和浏览器回归。
 
+## 在 Docker 里编译与运行
+
+先启动 Docker Desktop，在父仓库根目录执行 `npm run pilot:up`。构建脚本检查子模块与 Dockerfile 的提交号一致，工作区必须干净。安装和生成文件留在容器里。父仓库不再安装 npm 发布版的 Harness。
+
+构建阶段使用固定摘要的 Node.js 24.22.3、pnpm 11.28.5 和上游锁文件。依赖安装完成后断网串行编译原生模块、宿主、客户端和 Web，运行容器从 `/opt/dsh/apps/cli/lib/bin.js` 加载同一份源码生成的前端。首次运行需联网获取镜像和依赖，建议 Docker 分配至少 8 GiB 内存。后续源文件和锁文件不变时可复用 Docker 缓存。
+
+运行 `npm run source:verify` 核对两套实例中实际运行的 CLI、前端解析路径和官方构建摘要。运行 `docker compose stop` 会保留现有数据卷。第一阶段文档中的镜像 ID、npm 审计结果仅适用于当时的预编译包版本。
+
 开发前参阅 [AGENTS.md](./AGENTS.md)、[八份规范](./规范索引.md) 和[修改记录](./CHANGELOG.md)。
