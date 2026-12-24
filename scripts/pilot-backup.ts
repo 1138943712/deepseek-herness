@@ -1,6 +1,6 @@
 /** 只为本机双账号试点创建离线恢复点。无覆盖或原地恢复入口。 */
 import { spawnSync } from 'node:child_process'
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { readPolicy } from '../apps/gateway/image-policy.ts'
@@ -10,7 +10,7 @@ export const volumes = ['home-a','home-b','assets-a','assets-b','ledger-a','ledg
 const services = ['entry-a','entry-b','worker','web-a','web-b']
 const secrets = ['db_admin','db_app','db_worker','test-account-root','memory_a','memory_b','login_a','login_b','deepseek.env','grsai.env']
 const storage = '.local/checkpoints'
-const keyring = '.local/checkpoint-keys'
+const receipts = '.local/checkpoint-receipts'
 const digest = (data:Buffer|string) => createHash('sha256').update(data).digest('hex')
 export function check(ok:unknown, about:string):asserts ok {
   if (!ok) throw Error(about)
@@ -25,19 +25,6 @@ export const docker=(...args:string[])=>execute('docker',args).toString().trim()
 export const live=['compose','-p',primary,'-f','compose.yaml']
 const query=['exec','-T','db','psql','-X','-qAt','-U','postgres','-d','pilot','-v','ON_ERROR_STOP=1','-c']
 export const sql=(prefix:string[],statement:string)=>docker(...prefix,...query,statement)
-export function seal(plain:Buffer,key:Buffer,id:string) {
-  const iv=randomBytes(12)
-  const cipher=createCipheriv('aes-256-gcm',key,iv)
-  cipher.setAAD(Buffer.from('pilot-v1/'+id))
-  const data=Buffer.concat([cipher.update(plain),cipher.final()])
-  return Buffer.concat([iv,cipher.getAuthTag(),data])
-}
-export function unseal(sealed:Buffer,key:Buffer,id:string) {
-  const decipher=createDecipheriv('aes-256-gcm',key,sealed.subarray(0,12))
-  decipher.setAAD(Buffer.from('pilot-v1/'+id))
-  decipher.setAuthTag(sealed.subarray(12,28))
-  return Buffer.concat([decipher.update(sealed.subarray(28)),decipher.final()])
-}
 function secure(path:string,dir=false) {
   const stat=lstatSync(path)
   check((dir ? stat.isDirectory() : stat.isFile() && stat.nlink===1) && stat.uid===process.getuid?.() &&
@@ -49,10 +36,10 @@ function config() {
   for(const name of secrets) {
     const path='.local/enterprise/'+name
     secure(path)
-    result[name]=readFileSync(path).toString('base64')
+    result[name]=digest(readFileSync(path))
   }
   check(readPolicy('.local/enterprise/grsai.env').mode===10,'必须先关闭真实生图')
-  check(parseEnv(Buffer.from(result['deepseek.env'],'base64').toString()).DEEPSEEK_MEMORY_ENABLED!==undefined,'缺少复核配置')
+  check(parseEnv(readFileSync('.local/enterprise/deepseek.env','utf8')).DEEPSEEK_MEMORY_ENABLED!==undefined,'缺少复核配置')
   return result
 }
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
@@ -79,34 +66,43 @@ export function idle(prefix:string[]) {
     AND NOT EXISTS(SELECT FROM app.asset_check WHERE checked_at IS NULL AND frozen_at IS NULL)`)
   check(status==='t','核对数据库版本、绑定或在途业务，禁止带着未决任务切换')
 }
-type Entry = {body:string;sha:string}
+type Entry = {bytes:number;sha:string}
+function partPath(id:string,name:string) {
+  check(name==='db'||volumes.some(v=>v===name),'未知恢复文件')
+  return storage+'/'+id+'/'+(name==='db'?'pilot.dump':name+'.tar')
+}
+export function verifyPart(data:Buffer,entry:Entry) {
+  check(data.length>0 && data.length===entry.bytes && digest(data)===entry.sha,'恢复文件摘要异常')
+  return data
+}
 interface Bundle {
   id:string; created:string; expires:string; revision:string; platform:string; config:ReturnType<typeof config>
   tables:ReturnType<typeof fingerprint>; parts:Record<string,Entry>; images:Record<string,string>
 }
 export function readPart(bundle:Bundle,name:string) {
-  const part=bundle.parts[name]
-  const bytes=Buffer.from(part.body,'base64')
-  check(bytes.length>0 && digest(bytes)===part.sha,'恢复文件摘要异常')
-  return bytes
+  const path=partPath(bundle.id,name)
+  secure(path)
+  return verifyPart(readFileSync(path),bundle.parts[name])
 }
 export function loadPoint(id:string) {
   check(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id),'恢复点格式错误')
-  const file=storage+'/'+id+'.sealed'
-  const key=keyring+'/'+id+'.key'
-  for(const path of ['.local',storage,keyring])secure(path,true)
+  const file=storage+'/'+id+'/manifest.json'
+  const receipt=receipts+'/'+id+'.sha256'
+  for(const path of ['.local',storage,receipts,storage+'/'+id])secure(path,true)
   secure(file)
-  secure(key)
-  const bundle:Bundle=JSON.parse(unseal(readFileSync(file),readFileSync(key),id).toString())
+  secure(receipt)
+  const raw=readFileSync(file)
+  check(digest(raw)===readFileSync(receipt,'utf8').trim(),'备份清单异常')
+  const bundle:Bundle=JSON.parse(raw.toString())
   check(bundle.id===id && Date.parse(bundle.expires)>Date.now(),'恢复点过期或编号不符')
   for(const part of ['db',...volumes])readPart(bundle,part)
-  for(const name of secrets)check(bundle.config[name],'配置缺失')
+  for(const name of secrets)check(/^[a-f0-9]{64}$/.test(bundle.config[name]??''),'配置版本缺失')
   return bundle
 }
 function snapshot() {
   process.umask(0o077)
   secure('.local',true)
-  for(const dir of [storage,keyring]){
+  for(const dir of [storage,receipts]){
     mkdirSync(dir,{mode:0o700,recursive:true})
     secure(dir,true)
   }
@@ -135,10 +131,14 @@ function snapshot() {
     idle(live)
     const created=new Date()
     const tables=fingerprint(live)
+    const dir=storage+'/'+id
+    mkdirSync(dir,{mode:0o700})
+    const options={mode:0o600,flag:'wx',flush:true}
     const parts:Record<string,Entry>={}
     const add=(name:string,data:Buffer)=>{
       check(data.length>0,'快照为空')
-      parts[name]={body:data.toString('base64'),sha:digest(data)}
+      writeFileSync(partPath(id,name),data,options)
+      parts[name]={bytes:data.length,sha:digest(data)}
     }
     add('db',execute('docker',[...live,'exec','-T','db','pg_dump','-U','postgres','-Fc','-d','pilot']))
     for(const name of volumes) {
@@ -148,10 +148,10 @@ function snapshot() {
     check(JSON.stringify(tables)===JSON.stringify(fingerprint(live)) && JSON.stringify(cfg)===JSON.stringify(config()),'备份期间数据变化')
     const bundle:Bundle={id,created:created.toISOString(),expires:new Date(+created+7*86400000).toISOString(),
       revision:execute('git',['rev-parse','HEAD']).toString().trim(),platform:process.arch,images,config:cfg,tables,parts}
-    const key=randomBytes(32)
-    const options={mode:0o600,flag:'wx',flush:true}
-    writeFileSync(keyring+'/'+id+'.key',key,options)
-    writeFileSync(storage+'/'+id+'.sealed',seal(Buffer.from(JSON.stringify(bundle)),key,id),options)
+    // 清单最后写入。备份只记录配置文件摘要，凭据留在受限配置目录。
+    const manifest=JSON.stringify(bundle,null,2)+'\n'
+    writeFileSync(dir+'/manifest.json',manifest,options)
+    writeFileSync(receipts+'/'+id+'.sha256',digest(manifest)+'\n',options)
     loadPoint(id)
     console.log('恢复点',id,bundle.created,'到期',bundle.expires,'业务表',Object.keys(tables).length,'卷',volumes.length)
   } finally {
