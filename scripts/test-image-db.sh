@@ -44,6 +44,7 @@ run_sql /opt/pilot/tests/database/reinstall.sql
 query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
+run_sql /opt/pilot/db/rollback-image-scope.sql
 run_sql /opt/pilot/db/rollback-chat-usage.sql
 run_sql /opt/pilot/db/rollback-image-failure.sql
 run_sql /opt/pilot/db/rollback-image.sql
@@ -80,7 +81,7 @@ compete() {
   query_db <<SQL
 BEGIN;
 SET LOCAL ROLE pilot_app;
-SELECT set_config('app.employee_id','101',true);
+SELECT set_config('app.employee_id','${2:-101}',true);
 DO \$\$ DECLARE
     id uuid:=md5('$1')::uuid;
     decision integer;
@@ -90,7 +91,7 @@ BEGIN
         PERFORM pg_sleep(0.3);
     ELSIF decision=42940 THEN
         UPDATE app.image_task SET stage_code=50,result_code=20,failure_code=decision
-            WHERE employee_id=101 AND task_id=id AND stage_code=10 AND execution_id=id;
+            WHERE employee_id=app.employee_id() AND task_id=id AND stage_code=10 AND execution_id=id;
     ELSE RAISE EXCEPTION '预期外决策 %',decision; END IF;
 END \$\$;
 COMMIT;
@@ -103,6 +104,7 @@ second=$!
 wait "$first"
 wait "$second"
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-image-scope.sql
 run_sql /opt/pilot/db/rollback-chat-usage.sql
 run_sql /opt/pilot/db/rollback-image-failure.sql
 if run_sql /opt/pilot/db/rollback-image.sql >/dev/null 2>&1; then
@@ -122,6 +124,7 @@ SELECT 'PASS PostgreSQL '||current_setting('server_version')||' 迁移中断回�
 SQL
 
 # 保留 v5 在途图片和旧事件，检验升级既不回填对话，也不能丢失已有调用。
+run_sql /opt/pilot/db/rollback-image-scope.sql
 run_sql /opt/pilot/db/rollback-chat-usage.sql
 query_db <<'SQL'
 INSERT INTO app.memory_event(employee_id,event_key,session_key) VALUES (101,repeat('e',64),repeat('a',64));
@@ -159,11 +162,13 @@ register_chat &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-image-scope.sql
 if run_sql /opt/pilot/db/rollback-chat-usage.sql >/dev/null 2>&1; then
   echo '已有对话登记仍允许降级' >&2
   exit 1
 fi
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-image-scope.sql
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.schema_migration)<>6 OR
@@ -171,4 +176,63 @@ DO $$ BEGIN
        (SELECT count(*) FROM app.image_attempt)<>1 THEN RAISE EXCEPTION 'v6 重入或并发去重失败'; END IF;
 END $$;
 SELECT 'PASS 带 v5 数据升级冲突回滚、双进程普通对话去重、已有用量阻止降级';
+SQL
+
+# 在 v6 已有原验收单、聊天用量的库制造函数重名，核对整笔迁移回滚。
+query_db <<'SQL'
+CREATE FUNCTION app.check_self_image_quota() RETURNS integer LANGUAGE sql AS 'SELECT 0';
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '同名函数未阻止 v7 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>6 OR
+       EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+           AND attname='request_scope_code' AND NOT attisdropped)
+    THEN RAISE EXCEPTION 'v7 中断未回滚'; END IF;
+END $$;
+DROP FUNCTION app.check_self_image_quota();
+SQL
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM app.image_task WHERE request_scope_code IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM app.image_quota WHERE version_no<>1)
+    THEN RAISE EXCEPTION 'v7 改写旧任务或额度'; END IF;
+END $$;
+BEGIN;
+UPDATE app.image_quota SET version_no=2,day_count=1,month_count=NULL WHERE employee_id=102;
+SET LOCAL ROLE pilot_app;
+SET LOCAL app.employee_id='102';
+INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,
+    model_id,execution_mode_code,input_type_code,request_text,stage_code,request_scope_code)
+SELECT employee_id,md5(seq::text)::uuid,auth_version,repeat('d',64),repeat(seq::text,64),repeat('a',64),
+    'gpt-image-2.6',20,10,'合成自助指令',10,20 FROM app.employee_binding CROSS JOIN generate_series(3,4) seq
+    WHERE employee_id=102;
+UPDATE app.image_task SET execution_id=task_id,lease_until=clock_timestamp()+interval '30 seconds'
+    WHERE employee_id=102;
+COMMIT;
+SQL
+compete 3 102 &
+first=$!
+compete 4 102 &
+second=$!
+wait "$first"
+wait "$second"
+if run_sql /opt/pilot/db/rollback-image-scope.sql >/dev/null 2>&1; then
+  echo '已有自助任务仍允许降级' >&2
+  exit 1
+fi
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>7 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+       (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1)<>1 OR
+       (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2)<>1 OR
+       (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
+    THEN RAISE EXCEPTION 'v7 自助并发或重入后发现差异'; END IF;
+END $$;
+SELECT 'PASS v7 中断回滚、双进程自助额度复核、旧任务保留和降级保护';
 SQL

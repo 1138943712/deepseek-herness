@@ -57,7 +57,7 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 - `app.image_task` 按员工、原会话摘要、原消息摘要和序号唯一。登记时明确指定阶段 10，模式、指纹和素材版本不可修改。后台按本人领取任务，更新条件须同时限定任务、阶段、执行编号及有效租约。数据库递增版本。停用同事务冻结阶段 10 的任务，释放领取信息，清除待发指令。旧单永不解冻，需由本人重新发起新消息。
 - `app.check_image_quota()` 只读预检真实额度。登记提交前调用 `app.reserve_image(task_id,execution_id,attempt_id,account_ref,node_ref,request_digest,memory_refs)`。预检和预占均以 200 表示通过，42940 表示上限或名额不足，50340 表示无法核算。只有预占事务成功提交后才允许一次网络提交。预占核验本人的有效记忆编号、版本及租约，成功会清除指令并进入阶段 20。拒绝时调用方应将任务转为 50 / 20 并登记错误和审计。
 - `app.image_attempt` 按任务只保留一笔尝试及单项费用。只可追加 `app.image_evidence` 后再绑定账号内唯一原单号。尝试和证据均按员工隔离，缺少原单号只能待核对，不能取得新的付费提交权。已绑定原单和已确认费用不能覆盖。实付和预占按原业务日期归集，统计有效金额用 `COALESCE(cost,reserved_cost)`，两者均空时另计未知笔数。
-- `app.image_quota` 只允许运维修改。每名员工锁同一行，按上海自然日和自然月核算。两个账号各限日 1 次、月 1 次。按试点约定，两项人民币金额限制显式关闭，费用未知时记 NULL。调整要递增版本，任一上限为 0 表示禁止，启用金额限制前须设置可靠单次上界，超出预占时保留实付并暂停。试点另以固定批次和每名员工全期 1 次的唯一索引限制真实模式，A 仅文生图、B 仅参考图。具体请求和参考图授权由受信后台校验。模拟单不占用真实名额。恢复旧快照前仍需在库外核对已付费记录，不允许凭旧库剩余量开放真实提交。
+- `app.image_quota` 只允许运维修改。每名员工锁同一行，按上海自然日和自然月核算。两个账号初始各限日 1 次、月 1 次。按试点约定，两项人民币金额限制显式关闭，费用未知时记 NULL。调整要递增版本，任一上限为 0 表示禁止，启用金额限制前须设置可靠单次上界，超出预占时保留实付并暂停。原验收批次另以每名员工全期 1 次的唯一索引限制 R01、R02，A 仅文生图、B 仅参考图。具体请求和参考图授权由受信后台校验。模拟单不占用真实名额。恢复旧快照前仍需在库外核对已付费记录，不允许凭旧库剩余量开放真实提交。
 - 停用后只有受信后台的原单核对事务同时设置本人身份和 `set_config('app.reconcile','1',true)` 时才能读取阶段 20、30、40 的任务、尝试和回执。已保存私有文件后，在该事务调用 `app.archive_disabled_image(task_id,execution_id,asset_id,public_id,sha256,byte_size,width,height)`。函数只对本人归档中的确证原单生效，检查有效租约、登记素材及成功状态，不开放素材读取。普通访问继续执行既有启用和授权版本检查。
 
 运行 `node --test tests/database/image-codes.test.ts` 核对共享字典、列约束和中文注释。运行 `sh scripts/test-image-db.sh` 验证[状态、隔离和计费](../tests/database/image.sql)、重新安装、带数据升级、迁移中断、双进程名额争用和回退保护。脚本只创建并清理无外网的临时数据库，使用合成数据、临时凭据，全程无服务商调用。
@@ -79,3 +79,13 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [备份脚本](../scripts/pilot-backup.ts) 识别 v5 的 16 张表和 v6 的 17 张表，存在待核实登记时暂停切换。[隔离演练](../scripts/pilot-restore-drill.ts) 还原 v5 快照后会执行 v6 迁移，核对前五版及原表摘要，并要求新增用量表为空。已有普通对话登记时应使用最新 v6 恢复点。
 
 停止依赖该表的服务并核对恢复点后，只有空表可通过 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-chat-usage.sql` 回退到 v5。有数据时保留 v6 并向前修复。运行 `node --test tests/database/chat-codes.test.ts` 检查状态字典，运行 `sh scripts/test-image-db.sh` 在独立测试库复查[聊天用量隔离](../tests/database/chat.sql)、v5 升级中断与重入、并发登记和降级保护。
+
+## 本人自助真实生图
+
+[增量迁移 7](./migrations/007-image-scope.sql) 引入 `app.image_task.request_scope_code`。原记录和未传该字段的任务均为 NULL，继续按原模拟或验收规则处理。只有新建真实任务可登记 20（本人自助真实生图），登记后用途不可修改。员工、原会话、原消息与输出序号仍使用原唯一键，切换用途不能重复提交。
+
+升级前停发、确认无在途任务并备份。迁移会重建原验收批次的唯一索引，锁等待上限 5 秒，单条语句上限 30 秒。已有未知批次会阻止升级。迁移无额度变更或任务回填。新安装仍为初始额度版本 1，自助预检拒绝。部署兼容的受理端和作业后，再为已授权员工分别显式升版并设置四项限制。本人自助不限次数和金额时，日、月次数与日、月金额均为 NULL，保持逐单用量与实付记录，未知费用为 NULL。原验收名额不会恢复。
+
+`app.check_self_image_quota()` 要求当前员工启用、额度版本大于 1 且额度核算通过。返回 200 表示可登记，42940 表示达到上限，50340 表示没有有效配置或无法核算。`app.reserve_image(...)` 沿用七参数，按已登记用途决定批次。在同一事务中核对本人授权、租约、素材和记忆版本，锁定本人的额度，登记唯一尝试和审计。A、B 都可文生图或使用自己的参考图。已有原验收记录不消耗自助名额，日月核算仍包含全部真实尝试。
+
+运行 `node --test tests/database/image-scope.test.ts` 核对字典，运行 `sh scripts/test-image-db.sh` 验证[双账号隔离和用量](../tests/database/image-scope.sql)、v6 升级冲突回滚、并发额度和降级保护。停写并确认恢复点后，未登记任何自助任务时可运行 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-image-scope.sql` 回退到 v6，额度及历史任务不变。已有自助记录时保留 v7 并向前修复。
