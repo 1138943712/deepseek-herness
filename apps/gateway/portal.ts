@@ -1,4 +1,5 @@
 import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
+import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
 
 /** 两个入口使用相同的模板。工作区字母只供识别，身份由当前来源的会话确定。 */
 export function portal(slot: 'a' | 'b'): string {
@@ -103,6 +104,7 @@ footer{border-top:1px solid var(--line);font-size:13px}
 }
 @media(max-height:560px){dialog[open]{display:block;overflow:auto}#library{overflow:visible}}
 ${memoryStyle}
+${imageStyle}
 </style>
 </head>
 <body>
@@ -129,6 +131,10 @@ ${memoryStyle}
   <header>
     <div class="brand">${mark}工作区 ${label}</div>
     <span id="identity" class="muted"></span>
+    <button id="images" aria-haspopup="dialog" aria-controls="imagePanel">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 3H20Q21 3 21 4V20Q21 21 20 21H4Q3 21 3 20V4Q3 3 4 3ZM3 17L9 11L14 16L17 13L21 17"/><circle cx="16" cy="8" r="1.5"/></svg>
+      生图
+    </button>
     <button id="memories" aria-haspopup="dialog" aria-controls="memoryPanel">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M7 3H20V21H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM4 18a3 3 0 0 1 3-3h13M10 3v8l3-2 3 2V3"/></svg>
       记忆
@@ -161,13 +167,15 @@ ${memoryStyle}
   </footer>
 </dialog>
 ${memoryMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)})</script>
+${imageMarkup}
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)})</script>
 </body>
 </html>`
 }
 
 /** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
-function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes): void {
+function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes,
+  mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -227,6 +235,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     byId('checking').hidden = false
     drawer.close()
     memories.reset()
+    images.reset()
     clearFiles()
     signIn.reset()
     fileForm.reset()
@@ -281,10 +290,12 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   }
 
   const memories = mountMemory({ get, request, record, message }, codes)
+  const images = mountImages({ get, request, record, message }, imageEnums)
 
   function openWorkspace(name: string): void {
     identity = name
     memories.start()
+    images.start()
     byId('identity').textContent = name
     byId('checking').hidden = byId('gate').hidden = true
     desk.hidden = false
@@ -411,6 +422,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     }
     const path = 'files/' + encodeURIComponent(asset.publicId)
     const row = document.createElement('li')
+    row.dataset.assetId = asset.assetId
     const img = document.createElement('img')
     img.alt = '缩略图'
     const detail = document.createElement('div')
@@ -435,7 +447,22 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         if (version === listVersion) notify(message(error))
       } finally { download.disabled = false }
     }
-    row.append(img, detail, download)
+    const select = document.createElement('button')
+    const reference = '【参考图 #' + asset.assetId + '】'
+    select.textContent = '复制参考编号'
+    select.dataset.action = 'reference'
+    select.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(reference)
+        if (version === listVersion) notify('已复制' + reference + '，请粘贴到生图要求前。仅限获准外发的素材。', true)
+      } catch {
+        if (version === listVersion) notify('请手动复制' + reference + '并粘贴到生图要求前。仅限获准外发的素材。')
+      }
+    }
+    const actions = document.createElement('div')
+    actions.className = 'asset-actions'
+    actions.append(select, download)
+    row.append(img, detail, actions)
     void readFile(path + '/thumbnail', version).then(link => {
       if (link) img.src = link
     }).catch(() => { img.alt = '预览失败' })

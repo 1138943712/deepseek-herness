@@ -1,0 +1,375 @@
+import { Reason } from '../../packages/contracts/enums.ts'
+import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel,
+  taskIdPattern } from '../../packages/contracts/image.ts'
+
+export const imageCodes = {
+  stage: ImageStage, result: ImageResult, input: ImageInputType, mode: ImageMode, model: imageModel,
+  reason: Reason, uuid: taskIdPattern.source,
+}
+
+export const imageStyle = `
+#images{display:flex;align-items:center;gap:5px;border:1px solid var(--line)}
+#images svg{width:16px;height:16px}
+#imagePanel{width:min(100%,510px)}
+#imagePanel button:not(.quiet),#imagePreview button:not(.quiet){font-size:13px;padding:7px 12px}
+#imagePanel .quiet{padding:4px 8px}
+#imageRefresh{margin-left:auto;color:var(--blue);border:0}
+#imageHelp{background:#f8faff;border-block:1px solid var(--line);padding-block:14px}
+#imageHelp p{margin-top:4px;color:var(--muted);font-size:13px}
+#imageBody{flex:1;min-height:180px;padding-block:0;overflow:auto}
+#imageList{margin:0}
+#imageList li{display:grid;grid-template-columns:92px 1fr;gap:14px;padding:20px 0;align-items:start}
+#imageList li:last-child{border:0}
+#imageList .thumb{width:92px;height:92px;border-radius:12px;overflow:hidden;background:#f1f4fa;display:grid;place-items:center;color:var(--muted);font-size:13px}
+#imageList .thumb img{width:100%;height:100%;object-fit:contain;display:block}
+#imageList .thumb svg{width:26px;height:26px}
+#imageList .detail{min-width:0;overflow-wrap:anywhere}
+#imageList .row{gap:5px;flex-wrap:wrap}
+#imageList .mode{font-size:12px;padding:1px 6px;border-radius:5px;background:#edf2fa;color:#485975}
+#imageList .live{background:#eaf1ff;color:#2446b8}
+#imageList time{margin-left:auto;color:var(--muted);font-size:12px}
+#imageList .state{font-size:14px;font-weight:550;margin:5px 0;color:#2446b8}
+#imageList .available{color:#096650}
+#imageList .blocked{color:#894709}
+#imageList .failed{color:#ab2e39}
+#imageList progress{display:block;width:100%;margin:7px 0;height:6px;accent-color:var(--blue)}
+#imageList .meta{font-size:13px;color:var(--muted)}
+#imageList summary{cursor:pointer;width:fit-content}
+#imageList .number{font-size:12px;user-select:all;margin:3px 0}
+#imageList .actions{margin-top:12px;gap:9px}
+#imageList .actions button{margin:0}
+#imageNotice{color:var(--muted);font-size:13px;padding:12px 0}
+#imageNotice:empty{display:none}
+#imageNotice.error{color:#ad3036}
+#imageNotice:only-child{padding:36px 0;text-align:center}
+#imagePreview{width:min(820px,calc(100% - 24px));height:auto;max-height:95dvh;border-radius:16px;margin:auto;overflow:auto}
+#imagePreview img{min-height:0;max-height:75dvh;width:100%;object-fit:contain;display:block;background:#f6f8fc}
+#imagePreview .quiet{margin-left:auto}
+#list .asset-actions{margin-left:auto;display:flex;gap:5px}
+#list .asset-actions button{white-space:nowrap;padding:5px 8px}
+@media(max-width:470px){
+  #images svg{display:none}
+  #identity{max-width:17vw}
+  #list .asset-actions{flex-direction:column}
+  #imageList li{grid-template-columns:68px 1fr;gap:11px}
+  #imageList .thumb{width:68px;height:68px}
+}
+@media(max-width:380px){header .brand svg,#identity{display:none}header .brand{margin-right:auto}}
+@media(max-height:540px){#imagePanel[open]{display:block;overflow:auto}#imageBody{overflow:visible}}
+`
+
+export const imageMarkup = `
+<dialog id="imagePanel" aria-labelledby="imageHeading">
+  <section class="row">
+    <h2 id="imageHeading">我的生图</h2>
+    <button id="imageRefresh">刷新</button>
+    <button class="quiet" id="imageClose" aria-label="关闭生图面板">×</button>
+  </section>
+  <section id="imageHelp">
+    <h3>在对话里发送「生成一张白色水杯主图」</h3>
+    <p>使用参考图时，在「文件」中复制参考编号，粘贴到要求前。只可选一张允许外发的素材。</p>
+    <p>真实生图直接提交并可能产生费用。模拟任务仅用于验证流程。</p>
+  </section>
+  <section id="imageBody">
+    <ul id="imageList" aria-label="生图任务"></ul>
+    <p id="imageNotice" role="status"></p>
+  </section>
+  <footer class="spread">
+    <span class="muted" id="imagePage"></span>
+    <button id="imageAll" hidden>查看全部任务</button>
+    <button id="imageEarlier" hidden>更早的任务</button>
+  </footer>
+</dialog>
+<dialog id="imagePreview" aria-labelledby="imageTitle">
+  <section class="row">
+    <h2 id="imageTitle">成品预览</h2>
+    <button class="quiet" id="imagePreviewClose" aria-label="关闭成品预览">×</button>
+  </section>
+  <img id="imageFull" alt="本人的生图成品">
+</dialog>`
+
+interface Portal {
+  get<T extends HTMLElement>(id: string, type: new () => T): T
+  request(path: string, init?: RequestInit, binary?: boolean): Promise<unknown>
+  message(error: unknown): string
+  record(data: unknown): data is Record<string, unknown>
+}
+
+/** 浏览器只读展示。任务号取自本机链接，文件标识必须来自当前账号的最新任务快照。 */
+export function mountImagePanel({ get, request, message, record }: Portal, codes: typeof imageCodes) {
+  const node = (id: string) => get(id, HTMLElement)
+  const button = (id: string) => get(id, HTMLButtonElement)
+  const panel = get('imagePanel', HTMLDialogElement)
+  const preview = get('imagePreview', HTMLDialogElement)
+  const full = get('imageFull', HTMLImageElement)
+  const list = node('imageList')
+  const notice = node('imageNotice')
+  const earlier = button('imageEarlier')
+  const all = button('imageAll')
+  const refresh = button('imageRefresh')
+  const uuid = new RegExp(codes.uuid)
+  const invalid = '无法核对任务状态，请刷新原任务，勿重复生成。'
+  const { stage, result, mode, input, reason } = codes
+  const urls = new Set<string>()
+  let active = false
+  let generation = 0
+  let timer = 0
+  let rounds = 0
+  let next: string | null = null
+  let cursor: string | null = null
+  let target = ''
+
+  function clearPreview() {
+    const file = full.getAttribute('src')
+    if (file) URL.revokeObjectURL(file)
+    full.removeAttribute('src')
+    node('imageTitle').textContent = '成品预览'
+    preview.close()
+  }
+  function clearRows() {
+    generation++
+    window.clearTimeout(timer)
+    urls.forEach(url => URL.revokeObjectURL(url))
+    urls.clear()
+    list.replaceChildren()
+    notice.textContent = node('imagePage').textContent = ''
+    earlier.hidden = all.hidden = true
+    panel.setAttribute('aria-busy', 'false')
+  }
+  function close() {
+    clearRows()
+    clearPreview()
+    if (target && location.hash === '#image-' + target) history.replaceState(null, '', '/portal')
+    cursor = next = null
+    target = ''
+    panel.close()
+  }
+  function say(text: string, error = false) {
+    notice.classList.toggle('error', error)
+    notice.textContent = text
+  }
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', style = '') {
+    const el = document.createElement(tag)
+    el.className = style
+    el.textContent = text
+    return el
+  }
+  function state(task: Record<string, unknown>) {
+    const s = task.stageCode, r = task.resultCode
+    const stop = (title: string, color = 'blocked') => ({ title, color, poll: false, available: false })
+    const wait = (title: string) => ({ title, color: '', poll: true, available: false })
+    if (task.frozenAt) return stop('已冻结，不会自动提交')
+    if (s === stage.Registered && r === null) return wait('已登记，等待提交')
+    if (s === stage.Submitting && r === null) return wait('正在提交，请勿重复生成')
+    if (s === stage.Checking && r === result.Unknown)
+      return task.isReconciling ? wait('正在核对原任务，请勿重复生成') : stop('结果待人工核对，请保留任务号，勿重复生成')
+    if (s === stage.Checking && r === null) return wait('生成中 · ' + task.progress + '%')
+    if (s === stage.Archiving && r === null) return wait('成品归档中')
+    if (s === stage.Finished && r === result.Failed) {
+      if (task.failureCode === reason.OverLimit) return stop('未提交，额度不足', 'failed')
+      if (task.failureCode === reason.LimitUnavailable) return stop('未提交，暂时无法核算额度', 'failed')
+      return stop('生图失败，原因码 ' + task.failureCode, 'failed')
+    }
+    if (s === stage.Finished && r === result.Success)
+      return { title: '正在核对成品访问权限…', color: '', poll: false, available: true }
+    return stop('未知状态')
+  }
+  function time(value: unknown): value is string {
+    return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/u.test(value) && Number.isFinite(Date.parse(value))
+  }
+  function integer(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value)
+  }
+  function read(task: unknown) {
+    if (!record(task) || typeof task.taskId !== 'string' || !uuid.test(task.taskId) || !time(task.createdAt)
+      || !integer(task.stageCode) || !(task.resultCode === null || integer(task.resultCode))
+      || !integer(task.executionModeCode) || !integer(task.inputTypeCode) || task.modelId !== codes.model
+      || !integer(task.progress) || task.progress < 0 || task.progress > 100 || typeof task.isReconciling !== 'boolean'
+      || task.isReconciling && task.stageCode !== stage.Checking
+      || task.frozenAt !== null && !(task.stageCode === stage.Registered && task.resultCode === null && time(task.frozenAt))
+      || (task.resultCode === result.Failed ? !integer(task.failureCode) || task.failureCode <= 0 : task.failureCode !== null)
+      || !Array.isArray(task.memoryRefs) || task.memoryRefs.length > 9) throw Error(invalid)
+    const refs = task.memoryRefs.map((ref: unknown) => {
+      if (!record(ref) || typeof ref.memoryId !== 'string' || !/^[1-9]\d{0,18}$/u.test(ref.memoryId)
+        || !integer(ref.versionNo) || ref.versionNo < 1) throw Error(invalid)
+      return '#' + ref.memoryId + ' · 第 ' + ref.versionNo + ' 版'
+    })
+    const kind = task.inputTypeCode === input.Text ? '文生图' : task.inputTypeCode === input.Reference ? '参考图生图' : ''
+    const label = task.executionModeCode === mode.Live ? '真实' : task.executionModeCode === mode.Mock ? '模拟' : ''
+    const status = kind && label ? state(task) : state({})
+    const { publicId, assetId } = task
+    if (status.available ? typeof publicId !== 'string' || !uuid.test(publicId) ||
+      typeof assetId !== 'string' || !/^[1-9]\d{0,11}$/u.test(assetId) : publicId !== null || assetId !== null) throw Error(invalid)
+    return { id: task.taskId, kind, label, when: task.createdAt, status, refs, progress: task.progress,
+      live: task.executionModeCode === mode.Live, assetId, path: status.available ? 'files/' + publicId : '' }
+  }
+
+  type Task = ReturnType<typeof read>
+  async function download(path: string, expected: number) {
+    const blob = await request(path, {}, true)
+    if (generation !== expected) return
+    if (!(blob instanceof Blob) || !blob.size) throw Error(invalid)
+    return URL.createObjectURL(blob)
+  }
+
+  function row(task: Task, version: number) {
+    const li = element('li')
+    li.dataset.taskId = task.id
+    const thumb = element('div', task.status.available ? '核对中' : task.status.poll ? '处理中' : '暂无成品', 'thumb')
+    const detail = element('div', '', 'detail')
+    const top = element('div', '', 'row')
+    const date = element('time', new Date(task.when).toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }))
+    date.dateTime = task.when
+    top.append(element('h3', task.kind || '任务'), element('span', task.label || '未知', task.live ? 'mode live' : 'mode'), date)
+    const status = element('p', task.status.title, 'state ' + task.status.color)
+    status.setAttribute('role', 'status')
+    detail.append(top, status)
+    if (task.status.poll) {
+      const progress = element('progress')
+      progress.setAttribute('aria-label', '生图进度')
+      progress.max = 100
+      if (task.progress > 0) progress.value = task.progress
+      detail.append(progress)
+    }
+    const info = element('details', '', 'meta')
+    info.append(element('summary', 'GPT Image 2.6 · 采用 ' + task.refs.length + ' 项记忆'),
+      element('div', '任务编号 ' + task.id, 'number'))
+    for (const ref of task.refs) info.append(element('div', '记忆 ' + ref))
+    if (target) info.open = true
+    detail.append(info)
+    li.append(thumb, detail)
+    if (!task.path) return li
+    const unavailable = () => {
+      status.className = 'state failed'
+      status.textContent = '成品暂时不可访问，请刷新核对。'
+      thumb.textContent = '无预览'
+    }
+    async function open(action: 'preview' | 'download', control: HTMLButtonElement) {
+      control.disabled = true
+      try {
+        const url = await download(task.path + '/' + action, version)
+        if (!url) return
+        if (action === 'preview') {
+          clearPreview()
+          full.src = url
+          node('imageTitle').textContent = '成品 #' + task.assetId
+          preview.showModal()
+        } else {
+          const anchor = element('a')
+          anchor.download = 'image-' + task.assetId + '.png'
+          anchor.href = url
+          anchor.click()
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        }
+      } catch (error) {
+        if (generation === version) say(message(error), true)
+      } finally { control.disabled = false }
+    }
+    void download(task.path + '/thumbnail', version).then(async url => {
+      if (!url) return
+      urls.add(url)
+      const img = element('img')
+      img.alt = '成品缩略图 #' + task.assetId
+      img.src = url
+      await img.decode()
+      if (generation !== version) return
+      status.className = 'state available'
+      status.textContent = '已归档 · 素材 #' + task.assetId
+      thumb.replaceChildren(img)
+      const actions = element('div', '', 'row actions')
+      for (const action of ['preview', 'download'] as const) {
+        const control = element('button', action === 'preview' ? '查看成品' : '下载', action === 'preview' ? 'primary' : '')
+        control.dataset.action = action
+        control.onclick = () => open(action, control)
+        actions.append(control)
+      }
+      detail.append(actions)
+    }).catch(() => { if (generation === version) unavailable() })
+    return li
+  }
+
+  async function load(automatic = false) {
+    const version = ++generation
+    window.clearTimeout(timer)
+    if (!automatic) rounds = 0
+    if (!list.childElementCount) say('正在查询任务…')
+    panel.setAttribute('aria-busy', 'true')
+    all.disabled = earlier.disabled = refresh.disabled = true
+    try {
+      const page = target
+        ? { items: [await request('image-tasks/' + target)], nextCursor: null }
+        : await request('image-tasks' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''))
+      if (version !== generation) return
+      if (!record(page) || !Array.isArray(page.items) || page.items.length > 100 ||
+        page.nextCursor !== null && (typeof page.nextCursor !== 'string' || !page.nextCursor || page.nextCursor.length > 2048)) {
+        throw Error(invalid)
+      }
+      const tasks = page.items.map(read)
+      if (target && tasks[0]?.id !== target) throw Error(invalid)
+      const expanded = new Set(Array.from(list.querySelectorAll<HTMLElement>('li:has(details[open])'), li => li.dataset.taskId))
+      const rows = tasks.map(task => {
+        const li = row(task, version)
+        if (expanded.has(task.id)) li.querySelector('details')?.setAttribute('open', '')
+        return li
+      })
+      urls.forEach(url => URL.revokeObjectURL(url))
+      urls.clear()
+      list.replaceChildren(...rows)
+      next = page.nextCursor
+      node('imagePage').textContent = target ? '单项任务' : (cursor ? '更早的记录' : '最近的记录') + ' · ' + rows.length + ' 项'
+      say(rows.length ? '' : '暂无生图任务。可以回到对话里提出要求。')
+      earlier.hidden = !next
+      all.hidden = !cursor && !target
+      if (tasks.some(task => task.status.poll)) {
+        if (++rounds < 90) timer = window.setTimeout(() => {
+          if (active && panel.open && version === generation) void load(true)
+        }, 4000)
+        else say('已暂停自动刷新。点击「刷新」只查询进度，不会重复提交。')
+      }
+    } catch (error) {
+      if (version !== generation) return
+      list.replaceChildren()
+      say(message(error), true)
+      earlier.hidden = true
+      all.hidden = !cursor && !target
+    } finally {
+      if (version === generation) {
+        panel.setAttribute('aria-busy', 'false')
+        all.disabled = earlier.disabled = refresh.disabled = false
+      }
+    }
+  }
+  function show(id = '') {
+    if (!active) return
+    clearRows()
+    if (!id && target && location.hash === '#image-' + target) history.replaceState(null, '', '/portal')
+    target = id
+    cursor = null
+    panel.showModal()
+    void load()
+  }
+  function fromHash() {
+    const id = location.hash.slice('#image-'.length)
+    if (location.hash.startsWith('#image-') && uuid.test(id)) show(id)
+  }
+  button('images').onclick = () => show()
+  refresh.onclick = () => load()
+  earlier.onclick = () => {
+    if (!next) return
+    cursor = next
+    clearRows()
+    void load()
+  }
+  all.onclick = () => show()
+  button('imageClose').onclick = close
+  button('imagePreviewClose').onclick = clearPreview
+  panel.oncancel = event => { event.preventDefault(); close() }
+  preview.oncancel = event => { event.preventDefault(); clearPreview() }
+  window.addEventListener('hashchange', fromHash)
+  return {
+    start() { active = true; fromHash() },
+    reset() { active = false; close() },
+  }
+}
