@@ -1,0 +1,61 @@
+#!/bin/sh
+# 隔离的四阶段服务测试。临时数据库无外网，入口只挂合成配置和临时业务凭据。
+set -eu
+cd "$(dirname "$0")/.."
+umask 077
+mkdir -p .local
+work=$(mktemp -d "$PWD/.local/test-runtime.XXXXXXXX")
+network=
+cluster=
+cleanup() {
+  if [ -n "$cluster" ]; then docker stop -t 3 "$cluster" >/dev/null || true; fi
+  if [ -n "$network" ]; then docker network rm "$network" >/dev/null || true; fi
+  for file in db_admin db_app db_worker grsai; do
+    if [ -f "$work/$file" ]; then unlink "$work/$file"; fi
+  done
+  rmdir "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+for file in db_admin db_app db_worker; do
+  node -p "require('node:crypto').randomBytes(32).toString('hex')" > "$work/$file"
+done
+printf '%s\n' 'GRSAI_SUBMIT_ENABLED=false' 'GRSAI_MODEL=gpt-image-2.6' > "$work/grsai"
+pg=$(docker compose config --images db)
+image=$(docker compose config --images entry-a | grep '^dsh-enterprise-pilot-entry:')
+network=$(docker network create --internal "pilot-$(basename "$work")")
+cluster=$(docker run --rm -d --network "$network" --network-alias db \
+  --tmpfs /var/lib/postgresql:rw,size=300m -e POSTGRES_DB=pilot -e POSTGRES_PASSWORD_FILE=/run/secrets/db_admin \
+  -v "$work:/run/secrets:ro" -v "$PWD/db:/opt/pilot/db:ro" "$pg")
+for attempt in $(seq 1 30); do
+  if docker exec "$cluster" pg_isready -h 127.0.0.1 -U postgres -d pilot >/dev/null; then break; fi
+  sleep 1
+done
+docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot -f /opt/pilot/db/migrate.sql \
+  -c "ALTER DATABASE pilot SET pilot.image_runtime_test='isolated'"
+# 专用集群中只有测试脚本持有运维权限。等最后一条合成消息的提交意图落库，模拟撤权先于发包。
+docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL' &
+DO $$ BEGIN
+  FOR i IN 1..800 LOOP
+    IF EXISTS (SELECT 1 FROM app.image_task WHERE employee_id=101 AND stage_code=20
+        AND event_key=encode(sha256('["chat","test-shutdown","cutoff"]'::bytea),'hex'))
+    THEN RETURN; END IF;
+    PERFORM pg_sleep(0.025);
+  END LOOP;
+  RAISE EXCEPTION '未检测到撤权测试任务';
+END $$;
+UPDATE app.employee_binding SET status_code=20 WHERE employee_id=101;
+SQL
+watcher=$!
+docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
+  -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
+  -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
+  -v "$work/grsai:/run/secrets/grsai:ro" "$image" node tests/gateway/image-db.ts --isolated
+wait "$watcher"
+docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL'
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM app.image_task WHERE employee_id=101 AND stage_code=50 AND result_code=20
+      AND failure_code=40301 AND event_key=encode(sha256('["chat","test-shutdown","cutoff"]'::bytea),'hex'))
+  THEN RAISE EXCEPTION '撤权前已登记但未发送的任务未关闭'; END IF;
+END $$;
+SQL

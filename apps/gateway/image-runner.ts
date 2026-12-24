@@ -1,0 +1,212 @@
+import {randomUUID} from 'node:crypto'
+import sharp from 'sharp'
+import {ImageMode, type ImageInput, type ImageRequest} from '../../packages/contracts/image.ts'
+import {Reason} from '../../packages/contracts/enums.ts'
+import {MemoryKind} from '../../packages/contracts/memory-codes.ts'
+import {createGrsai,type GrsaiReceipt} from './grsai.ts'
+import {downloadImage} from './image-download.ts'
+import {archive,existingImage,type ResultFile} from './image-archive.ts'
+import {account,assetContext,consumed,node,permitted,readPolicy,seal,type ImagePolicy} from './image-policy.ts'
+import {buildImage,imageScope,inputDigest,sha256} from './image-builder.ts'
+import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
+import {find,image} from './assets.ts'
+import {memoryStore} from './memory-store.ts'
+import {Rejected,type Store} from './store.ts'
+
+interface Provider {
+  submit(input:ImageRequest):Promise<GrsaiReceipt>
+  query(id:string):Promise<GrsaiReceipt>
+  download(url:string):Promise<ResultFile>
+}
+interface Options { root:string; policy:()=>ImagePolicy; mock:Provider }
+const stub:Provider={
+  async submit(input) {
+    const id='mock-'+(input.reference?'ref-':'text-')+randomUUID()
+    return {status:'running',id,progress:0,credits:null,cost:null,url:null}
+  },
+  async query(id) {
+    return {status:'succeeded',id,progress:100,credits:null,cost:null,url:id}
+  },
+  async download(id) {
+    const width=512,height=512
+    const background=id.startsWith('mock-ref-')?'#f7ecd2':'#d8e4e8'
+    const bytes=await sharp({create:{width,height,channels:3,background}}).png().toBuffer()
+    return {width,height,bytes,sha256:sha256(bytes)}
+  },
+}
+const defaults:Options={root:'/opt/private-assets',policy:readPolicy,mock:stub}
+const limitMs=90*60*1000
+const backoff=(n:number)=>Math.min(18,2**Math.min(n,5))+Math.random()
+function provider(job:Job,options:Options) {
+  if(job.execution_mode_code===ImageMode.Mock) return {service:options.mock,owner:'mock',host:'offline'}
+  const {key}=options.policy()
+  if(!key) throw new Rejected(Reason.LimitUnavailable)
+  return {service:{...createGrsai(key,node),download:downloadImage},owner:account(key),host:node}
+}
+function reconstruct(job:Job):ImageInput {
+  const input:ImageInput={sessionId:job.session_key,sourceMessageId:job.event_key,instruction:job.request_text??'',
+    outputIndex:1,inputTypeCode:job.input_type_code,referenceAssetIds:job.reference_asset_id?[job.reference_asset_id]:[]}
+  if(inputDigest(input,job.reference_sha256)!==job.fingerprint) throw new Rejected(Reason.Conflict)
+  return input
+}
+
+async function prepare(store:Store,job:Job,options:Options) {
+  const id=job.employee_id
+  const binding={employeeId:id,version:job.auth_version}
+  const input=reconstruct(job)
+  const ref=job.reference_asset_id
+  const asset=ref?await store.transaction(binding,db=>find(db,id,'asset_id',ref)):undefined
+  if(asset && (asset.sha256!==job.reference_sha256 || asset.byteSize>2*1024*1024)) throw new Rejected(Reason.InvalidAsset)
+  const bytes=asset?await image(options.root,asset,'download'):undefined
+  const policy=options.policy()
+  const channel=provider(job,options)
+  const live=job.execution_mode_code===ImageMode.Live
+  if(live && (!policy.key || channel.owner!==account(policy.key) ||
+    !permitted(id,input,job.reference_sha256,policy))) throw new Rejected(Reason.Forbidden)
+  if(live && consumed(id)) throw new Rejected(Reason.OverLimit)
+  const context=assetContext(id,job.reference_sha256,policy)
+  const scope=imageScope(input.instruction,context)
+  const attempt=randomUUID()
+  return store.transaction(binding,async db=>{
+    if(!await owns(db,job)) return
+    const memory=memoryStore(db,id,job.execution_id)
+    await memory.lock()
+    const rules=await memory.recall({sessionKey:job.session_key,eventKey:job.event_key},input.instruction,scope,true)
+    const plan=buildImage(input,rules,bytes,context)
+    if(live && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
+    const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb) AS code',
+      [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs)])
+    const code=decision.rows[0]?.code
+    if(code!==200) {
+      await endFailure(db,job,code===42940?Reason.OverLimit:Reason.LimitUnavailable)
+      return
+    }
+    return {channel,attempt,plan,live}
+  })
+}
+
+async function submit(store:Store,job:Job,options:Options) {
+  const ready=await prepare(store,job,options).catch(async e=>{
+    await store.reconcile(db=>endFailure(db,job,e instanceof Rejected?e.code:Reason.Unavailable))
+  })
+  if(!ready) return
+  const {channel,attempt,plan,live}=ready
+  // 此点之后即使没有收到回执，接管者也永远不能再次进入 submit。
+  if(live) {
+    try {
+      await seal(job.employee_id,job.task_id,job.event_key,attempt,plan.digest)
+      const check=options.policy()
+      if(check.mode!==ImageMode.Live||!check.key||account(check.key)!==channel.owner) throw new Error()
+    } catch {
+      await store.reconcile(db=>endFailure(db,job,Reason.LimitUnavailable))
+      return
+    }
+  }
+  const held=await store.reconcile(async(db,who,active)=>{
+    if(!await owns(db,job)) return false
+    if(!active || who.version!==job.auth_version || who.employeeId!==job.employee_id) {
+      await endFailure(db,job,Reason.Forbidden)
+      return false
+    }
+    return true
+  })
+  if(!held) return
+  const receipt=await channel.service.submit(plan.request).catch(()=>undefined)
+  if(receipt?.id) await evidence(store,job,attempt,receipt.id)
+  await associate(store,job,channel,receipt)
+}
+
+async function associate(store:Store,job:Job,channel:ReturnType<typeof provider>,receipt?:GrsaiReceipt) {
+  const id=await resolveOrder(store,job,channel.owner,channel.host)
+  if(!id) return
+  await store.reconcile(async db=>{
+    if(!await owns(db,job)) return
+    if(receipt?.id===id) {
+      await useCredits(db,job,receipt.credits)
+      if(receipt.status==='failed'||receipt.status==='violation') return endFailure(db,job,Reason.UnsupportedImageOptions)
+    }
+    await schedule(db,job,30,receipt?.status==='unknown',0,receipt?.progress??0)
+  })
+}
+
+async function recover(store:Store,job:Job,options:Options) {
+  let channel:ReturnType<typeof provider>
+  try {channel=provider(job,options)} catch {
+    await store.reconcile(db=>schedule(db,job,job.stage_code===40?40:30,job.stage_code!==40,null,job.progress))
+    return
+  }
+  if(job.stage_code===20) return associate(store,job,channel)
+  const id=await resolveOrder(store,job,channel.owner,channel.host)
+  if(!id) return
+  const queryStage=job.stage_code===30
+  const expired=Date.now()-job.created_at.getTime()>limitMs
+  const more=!expired && (queryStage?job.poll_count<360:job.archive_count<6)
+  const retry=()=>store.reconcile(db=>schedule(db,job,queryStage?30:40,queryStage,
+    more?backoff(queryStage?job.poll_count+1:job.archive_count+1):null,job.progress))
+  if(!more) return retry()
+  try {
+    if(!queryStage) {
+      const existing=await existingImage(options.root,job.task_id)
+      if(existing) return await complete(store,job,existing)
+    }
+    const mine=await store.reconcile(async db=>{
+      if(!await owns(db,job)) return false
+      const column=queryStage?'poll_count':'archive_count'
+      await db.query('UPDATE app.image_task SET '+column+'='+column+'+1 WHERE employee_id=$1 AND task_id=$2 AND execution_id=$3',identity(job))
+      return true
+    })
+    if(!mine) return
+    const result=await channel.service.query(id)
+    if(result.id!==id) return await retry()
+    const download=await store.reconcile(async db=>{
+      if(!await owns(db,job)) return false
+      await useCredits(db,job,result.credits)
+      if(queryStage && (result.status==='failed'||result.status==='violation')) {
+        await endFailure(db,job,Reason.UnsupportedImageOptions)
+        return false
+      }
+      if(result.status==='succeeded' && result.url) {
+        if(queryStage) await db.query(`UPDATE app.image_task SET stage_code=40,result_code=NULL,
+          archive_count=archive_count+1,progress=99 WHERE employee_id=$1 AND task_id=$2 AND execution_id=$3`,identity(job))
+        return true
+      }
+      await schedule(db,job,queryStage?30:40,queryStage&&result.status!=='running',
+        backoff(queryStage?job.poll_count:job.archive_count),result.progress??job.progress)
+      return false
+    })
+    if(!download||!result.url) return
+    job.stage_code=40
+    const file=await channel.service.download(result.url)
+    const asset=await store.reconcile(async db=>{
+      if(!await owns(db,job)) return
+      return archive(options.root,job.task_id,file)
+    })
+    if(asset) await complete(store,job,asset)
+  } catch {
+    if(job.stage_code===40) {
+      await store.reconcile(db=>schedule(db,job,40,false,job.archive_count>=5?null:backoff(job.archive_count+1),99))
+    } else await retry()
+  }
+}
+export async function runNext(store:Store,options:Options=defaults) {
+  const job=await claim(store)
+  if(!job) return false
+  if(job.stage_code===10) await submit(store,job,options)
+  else await recover(store,job,options)
+  return true
+}
+export function startImages(store:Store) {
+  let busy=false
+  async function tick() {
+    if(busy) return
+    busy=true
+    try {
+      for(let i=0;i<8 && await runNext(store);i++) { /* 每次只领取一道工序 */ }
+    } catch(e) {
+      const code=typeof e==='object' && e && 'code' in e?String(e.code):''
+      console.error('生图作业需复核',/^[A-Z0-9]{5}$/.test(code)?code:'内部异常')
+    } finally {busy=false}
+  }
+  setInterval(()=>void tick(),2000).unref()
+  return ()=>void tick()
+}

@@ -1,0 +1,488 @@
+/** 由 scripts/test-image-runtime.sh 在一次性内网、数据库和临时目录内执行。 */
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, readdir } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import sharp from 'sharp'
+import { find, image, publish } from '../../apps/gateway/assets.ts'
+import type { GrsaiReceipt } from '../../apps/gateway/grsai.ts'
+import { imageApi, registerImage } from '../../apps/gateway/image-api.ts'
+import { existingImage, type ResultFile } from '../../apps/gateway/image-archive.ts'
+import { sha256 } from '../../apps/gateway/image-builder.ts'
+import { claim, schedule } from '../../apps/gateway/image-jobs.ts'
+import { runNext } from '../../apps/gateway/image-runner.ts'
+import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
+import { createStore, type Store } from '../../apps/gateway/store.ts'
+import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
+import { ImageInputType, ImageMode, ImageResult, ImageStage, imagePath, isImageTask,
+  type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
+import { analyze } from '../../packages/contracts/memory-rules.ts'
+
+let stage = '检查隔离环境'
+type Account = Awaited<ReturnType<typeof account>>
+const policy = () => ({ mode: ImageMode.Mock })
+const text = '生成一张白色水杯主图'
+const reference = '保留杯身颜色和把手形状，换个背景生成一张主图'
+
+function input(asset?: string): ImageInput {
+  return {
+    sessionId: randomUUID(), sourceMessageId: randomUUID(), outputIndex: 1,
+    inputTypeCode: asset ? ImageInputType.Reference : ImageInputType.Text,
+    instruction: asset ? reference : text, referenceAssetIds: asset ? [asset] : [],
+  }
+}
+function receipt(id: string | null, status: GrsaiReceipt['status']): GrsaiReceipt {
+  const done = status === 'succeeded'
+  return { id, status, progress: done ? 100 : null, credits: done ? 123 : null, cost: null,
+    url: done ? 'https://example.invalid/image/' + id : null }
+}
+async function png(background: string): Promise<ResultFile> {
+  const width = 64, height = 64
+  const bytes = await sharp({create: {width, height, channels: 3, background}}).png().toBuffer()
+  return { bytes, width, height, sha256: sha256(bytes) }
+}
+
+// 仅测试需要的接口，不允许回退到外部模型。每个阶段分别统计副作用。
+function provider(id: string, file: ResultFile) {
+  const submitted: ImageRequest[] = [], queried: string[] = [], downloaded: string[] = []
+  const script = {
+    submit: async (): Promise<GrsaiReceipt> => receipt(id, 'running'),
+    query: async (): Promise<GrsaiReceipt> => receipt(id, 'succeeded'),
+    download: async (): Promise<ResultFile> => file,
+  }
+  const mock = {
+    async submit(request: ImageRequest) { submitted.push(request); return script.submit() },
+    async query(order: string) { queried.push(order); return script.query() },
+    async download(url: string) { downloaded.push(url); return script.download() },
+  }
+  return {id, file, submitted, queried, downloaded, script, mock}
+}
+type Provider = ReturnType<typeof provider>
+
+async function account(store: Store, preference: string) {
+  const current = await store.current()
+  assert.ok(current)
+  const binding = current
+  const root = await mkdtemp('/tmp/image-owner-')
+  const memoryRef = await store.transaction(binding, async db => {
+    const {rows} = await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AND " +
+      "current_user='pilot_app' AND current_database()='pilot' AND NOT EXISTS (SELECT 1 FROM app.image_task) " +
+      'AND NOT EXISTS (SELECT 1 FROM app.asset) AND NOT EXISTS (SELECT 1 FROM app.memory_event) AS guarded')
+    assert.deepEqual(rows, [{guarded:true}])
+    const event = {sessionKey: digest('seed'), eventKey: digest('seed','memory')}
+    const memory = memoryStore(db,binding.employeeId,randomUUID())
+    await memory.lock()
+    assert.equal(await memory.claim(event),true)
+    const {candidates} = analyze(preference)
+    assert.equal(candidates.length,1)
+    return memory.learn(event,candidates[0])
+  })
+  async function source(request: ImageInput) {
+    await store.transaction(binding,async db=>{
+      const memory = memoryStore(db,binding.employeeId,randomUUID())
+      await memory.claim({sessionKey:digest('chat',request.sessionId),
+        eventKey:digest('chat',request.sessionId,request.sourceMessageId)})
+    })
+  }
+  async function register(request: ImageInput) {
+    await source(request)
+    return store.transaction(binding,db=>registerImage(db,binding,request,policy(),true))
+  }
+  async function seedAsset(assetId: string, file: ResultFile) {
+    const asset = {assetId,publicId:randomUUID(),byteSize:file.bytes.length,
+      width:file.width,height:file.height,sha256:file.sha256}
+    await publish(root,asset,file.bytes,async()=>{})
+    await store.transaction(binding,db=>db.query(
+      'INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,width,height,byte_size) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [binding.employeeId,assetId,asset.publicId,asset.sha256,asset.width,asset.height,asset.byteSize]))
+  }
+  async function ledger(task: string) {
+    const {rows} = await store.transaction(binding,db=>db.query(
+      'SELECT t.stage_code AS stage,t.result_code AS result,t.output_asset_id AS asset,t.next_at IS NULL AS paused,' +
+      ' a.provider_task_id AS original,a.memory_refs AS refs,a.cost,a.batch_id,a.usage_data AS usage,' +
+      ' (SELECT count(*)::int FROM app.image_evidence e WHERE e.employee_id=t.employee_id AND e.attempt_id=a.attempt_id) AS receipts ' +
+      'FROM app.image_task t LEFT JOIN app.image_attempt a USING(employee_id,task_id) WHERE t.employee_id=$1 AND t.task_id=$2',
+      [binding.employeeId,task]))
+    assert.equal(rows.length,1)
+    return rows[0]
+  }
+  async function due(task: string, expire = false) {
+    const {rowCount} = await store.transaction(binding,db=>db.query(
+      "UPDATE app.image_task SET next_at=clock_timestamp(),lease_until=CASE WHEN $3 AND execution_id IS NOT NULL THEN clock_timestamp()-interval '1 second' " +
+      'ELSE lease_until END WHERE employee_id=$1 AND task_id=$2 AND stage_code<>50',
+      [binding.employeeId,task,expire]))
+    assert.equal(rowCount,1)
+  }
+  return {store,binding,root,memoryRef,register,source,seedAsset,ledger,due}
+}
+
+function step(a: Account, service: Provider, store = a.store, version?: string) {
+  return runNext(store,{root:a.root,policy:()=>({...policy(),reference:version}),mock:service.mock})
+}
+async function success(a: Account, id: string, service: Provider) {
+  const row = await a.ledger(id)
+  assert.equal(row.stage, ImageStage.Finished)
+  assert.equal(row.result, ImageResult.Success)
+  assert.equal(row.original,service.id)
+  assert.equal(row.receipts,1)
+  assert.equal(row.cost,null)
+  assert.deepEqual(row.usage,{credits:123})
+  assert.equal(row.batch_id,null)
+  assert.deepEqual(row.refs,[a.memoryRef])
+  assert.equal(service.submitted.length,1)
+  assert.ok(service.queried.length && service.queried.every(order=>order===service.id))
+  const asset = await a.store.transaction(a.binding,db=>find(db,a.binding.employeeId,'asset_id',row.asset))
+  assert.deepEqual(await image(a.root,asset,'download'),service.file.bytes)
+  assert.deepEqual(await existingImage(a.root,id),asset)
+  return asset
+}
+
+// 仅进程内回环。用实际 JSON 请求检查本人原事件、HTTP 与业务码、只读找回与越权。
+async function serve(a: Account) {
+  let wakes = 0
+  const api = imageApi(a.store,()=>{wakes++})
+  const server = createServer((req,res)=>{
+    const url = new URL(req.url??'/', 'http://localhost')
+    api.handle(req,res,url).catch(()=>res.destroy())
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const address = server.address()
+  assert.ok(address && typeof address==='object')
+  const {port} = address
+  async function call(suffix: string, status: number, expected: number, post?: ImageInput) {
+    const response = await fetch('http://127.0.0.1:'+port+imagePath+suffix, {
+      method:post?'POST':'GET', headers:{'Content-Type':'application/json'},
+      body:post?JSON.stringify(post):undefined, signal:AbortSignal.timeout(5000),
+    })
+    assert.equal(response.status,status)
+    assert.ok(response.headers.get('X-Request-Id'))
+    const body: unknown = await response.json()
+    assert.ok(body && typeof body==='object' && 'code' in body && 'data' in body && 'message' in body)
+    assert.deepEqual(Object.keys(body).sort(),['code','data','message'])
+    assert.equal(body.code,expected)
+    assert.ok(typeof body.message==='string' && body.message.length)
+    if(expected!==200) assert.equal(body.data,null)
+    return body.data
+  }
+  return {api,call,wakes:()=>wakes,close:()=>server.close()}
+}
+
+async function textFlow(a: Account, b: Account) {
+  stage = 'J01 拒绝无本人事件的写入、同键并发、异参冲突、查回原任务'
+  const request = input()
+  await a.source(request)
+  const endpoint = await serve(a)
+  let id: string
+  try {
+    const {api,call} = endpoint
+    api.authorize(a.binding,request.sessionId,request.sourceMessageId,'帮我润色“生成一张白色水杯主图”这句提示词')
+    await call('',403,Reason.Forbidden,request)
+    api.authorize(a.binding,request.sessionId,request.sourceMessageId,request.instruction)
+    const created = await call('',202,200,request)
+    assert.ok(isImageTask(created))
+    id = created.taskId
+    assert.equal(created.stageCode,ImageStage.Registered)
+    const lookup = '/lookup?'+new URLSearchParams({
+      sessionId:request.sessionId,sourceMessageId:request.sourceMessageId,outputIndex:'1'})
+    assert.deepEqual(await call(lookup,200,200),created)
+    assert.deepEqual(await call('',200,200,request),created)
+    await call('',409,Reason.Conflict,{...request,instruction:'生成一张蓝色水杯主图'})
+    assert.equal(endpoint.wakes(),1)
+    const other = await serve(b)
+    try {
+      await other.call('/'+id,404,Reason.NotFound)
+      await other.call(lookup,404,Reason.NotFound)
+      await other.call('?cursor='+id,404,Reason.NotFound)
+    } finally {other.close()}
+  } finally {endpoint.close()}
+  const mock = provider('original-a',await png('#dddddd'))
+  stage = 'J01 一次发送期间另一执行者不能领取，模拟重放不可升级'
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  mock.script.submit = async()=>{entered.resolve(); await release.promise; return receipt(mock.id,'running')}
+  const sent = step(a,mock)
+  try {
+    await Promise.race([entered.promise,sent.then(()=>assert.fail('没有进入提交'))])
+    assert.equal(await step(a,mock),false)
+    const replay = await a.store.transaction(a.binding,db=>registerImage(db,a.binding,request,{mode:ImageMode.Live},false))
+    assert.equal(replay.created,false)
+    assert.equal(replay.task.executionModeCode,ImageMode.Mock)
+    assert.equal(replay.task.taskId,id)
+  } finally { release.resolve(); await sent }
+  assert.equal(mock.submitted.length,1)
+  assert.match(mock.submitted[0].prompt,/浅灰背景/u)
+  assert.doesNotMatch(mock.submitted[0].prompt,/暖白/u)
+  stage = 'J02 查单异常不能重画，恢复只查原单'
+  mock.script.query = async()=>receipt(null,'unknown')
+  await a.due(id)
+  await step(a,mock)
+  assert.equal((await a.ledger(id)).stage,ImageStage.Checking)
+  mock.script.query = async()=>receipt(mock.id,'succeeded')
+  await a.due(id)
+  await step(a,mock)
+  const asset = await success(a,id,mock)
+  await assert.rejects(b.store.transaction(b.binding,db=>find(db,b.binding.employeeId,'public_id',asset.publicId)),
+    {code:Reason.NotFound})
+  assert.equal((await a.register(request)).task.assetId,asset.assetId)
+  return mock.id
+}
+
+async function referenceFlow(a: Account,b: Account) {
+  stage = 'S04 参考素材同号隔离、越权拒绝、同业务键换图冲突'
+  const selected = await png('#0078ac')
+  await a.seedAsset('812',await png('#badabc'))
+  await b.seedAsset('812',await png('#099abc'))
+  await b.seedAsset('8412',selected)
+  const request = input('8412')
+  await assert.rejects(a.register(request),{code:Reason.NotFound})
+  const registered = await Promise.all([b.register(request),b.register(request)])
+  assert.equal(registered.filter(x=>x.created).length,1)
+  const id = registered[0].task.taskId
+  assert.equal(registered[1].task.taskId,id)
+  await assert.rejects(b.register({...request,referenceAssetIds:['812']}),{code:Reason.Conflict})
+  const mock = provider('original-b',await png('#fcf9f2'))
+  await step(b,mock,b.store,selected.sha256)
+  assert.deepEqual(mock.submitted[0].reference,selected.bytes)
+  assert.match(mock.submitted[0].prompt,/暖白背景/u)
+  assert.doesNotMatch(mock.submitted[0].prompt,/浅灰/u)
+  stage = 'J03 下载失败仅补归档，损坏文件不入库'
+  mock.script.download = async()=>{throw Error('合成下载中断')}
+  await b.due(id)
+  await step(b,mock)
+  assert.equal((await b.ledger(id)).stage,ImageStage.Archiving)
+  assert.equal(await existingImage(b.root,id),undefined)
+  mock.script.download = async()=>({...mock.file,bytes:Buffer.alloc(6)})
+  await b.due(id)
+  await step(b,mock)
+  assert.equal((await b.ledger(id)).asset,null)
+  assert.equal(await existingImage(b.root,id),undefined)
+  mock.script.download = async()=>mock.file
+  await b.due(id)
+  await step(b,mock)
+  const asset = await success(b,id,mock)
+  assert.equal(mock.downloaded.length,3)
+  await assert.rejects(a.store.transaction(a.binding,db=>find(db,a.binding.employeeId,'asset_id',asset.assetId)),
+    {code:Reason.NotFound})
+}
+
+async function lateReceipt(a: Account) {
+  stage = 'J02a 领取期满后接管，前执行者仅能追加证据'
+  const id = (await a.register(input())).task.taskId
+  const mock = provider('late-receipt',await png('#dafefe'))
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  mock.script.submit = async()=>{entered.resolve(); await release.promise; return receipt(mock.id,'running')}
+  const first = step(a,mock)
+  try {
+    await Promise.race([entered.promise,first.then(()=>assert.fail('未进入原始发送'))])
+    await a.due(id,true)
+    await step(a,mock)
+    const before = await a.ledger(id)
+    assert.equal(before.stage,ImageStage.Checking)
+    assert.equal(before.result,ImageResult.Unknown)
+    assert.equal(before.paused,true)
+    assert.equal(before.receipts,0)
+    assert.equal(await step(a,mock),false)
+  } finally { release.resolve(); await first }
+  const late = await a.ledger(id)
+  assert.equal(late.receipts,1)
+  assert.equal(late.original,null)
+  assert.equal(late.result,ImageResult.Unknown)
+  assert.equal(mock.queried.length,0)
+  // 没有人工改写下次时间，靠迟到回执唤醒。
+  assert.equal(await step(a,mock),true)
+  if((await a.ledger(id)).stage===ImageStage.Checking) {
+    await a.due(id)
+    await step(a,mock)
+  }
+  await success(a,id,mock)
+}
+
+async function receiptWhileLocked(a: Account) {
+  stage = 'J02a 接管者锁定原尝试期间到达的回执仍可唤醒任务'
+  const id = (await a.register(input())).task.taskId
+  const mock = provider('blocked-receipt',await png('#bdcbdf'))
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  mock.script.submit = async()=>{entered.resolve(); await release.promise; return receipt(mock.id,'running')}
+  const first = step(a,mock)
+  try {
+    await Promise.race([entered.promise,first.then(()=>assert.fail('未进入原始发送'))])
+    await a.due(id,true)
+    const next = await claim(a.store)
+    assert.ok(next && next.task_id===id)
+    // 复现核对进程已锁尝试、旧进程随后收到回执的交错。无需依赖网络或固定睡眠时间。
+    await a.store.reconcile(async db=>{
+      await db.query('SELECT attempt_id FROM app.image_attempt WHERE employee_id=$1 AND task_id=$2 FOR UPDATE',
+        [a.binding.employeeId,id])
+      release.resolve()
+      let waiting = false
+      for(let i=0;i<100;i++) {
+        await db.query('SELECT pg_stat_clear_snapshot()')
+        const {rows} = await db.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity '+
+          'WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS waiting')
+        if(rows[0].waiting) {waiting=true;break}
+        await sleep(10)
+      }
+      assert.ok(waiting)
+      await schedule(db,next,30,true,null,next.progress)
+    })
+  } finally {release.resolve();await first}
+  assert.equal((await a.ledger(id)).receipts,1)
+  assert.equal(await step(a,mock),true)
+  await success(a,id,mock)
+}
+
+async function unknownAndConflict(a:Account,b:Account,original:string) {
+  stage = 'J02 无回执不得重发'
+  const missing = (await a.register(input())).task.taskId
+  const lost = provider('unused',await png('#dedede'))
+  lost.script.submit = async()=>receipt(null,'unknown')
+  await step(a,lost)
+  assert.equal((await a.ledger(missing)).result,ImageResult.Unknown)
+  assert.equal(await step(a,lost),false)
+  assert.equal(lost.submitted.length,1)
+  assert.equal(lost.queried.length,0)
+  stage = 'J02b 同一服务商账号回执撞号只能暂停，不可跨员工交付'
+  const id = (await b.register(input())).task.taskId
+  const collision = provider(original,await png('#101010'))
+  await step(b,collision)
+  const row = await b.ledger(id)
+  assert.equal(row.original,null)
+  assert.equal(row.asset,null)
+  assert.equal(row.result,ImageResult.Unknown)
+  assert.equal(row.paused,true)
+  assert.equal(await step(b,collision),false)
+  assert.equal(collision.submitted.length,1)
+  assert.equal(collision.queried.length,0)
+  assert.equal(collision.downloaded.length,0)
+}
+
+async function recovery(a: Account) {
+  stage = 'J03 私有文件完成后回滚登记事务'
+  const id = (await a.register(input())).task.taskId
+  const mock = provider('recover',await png('#ffcd78'))
+  await step(a,mock)
+  await a.due(id)
+  const failure = Error('合成素材登记事务回滚')
+  let rolledBack = false
+  const failOnce: Store = {...a.store, reconcile: run=>a.store.reconcile(async(db,who,active)=>{
+    const result = await run(db,who,active)
+    if(!rolledBack) {
+      const check = await db.query('SELECT 1 FROM app.image_task WHERE employee_id=$1 AND task_id=$2 AND result_code=10',
+        [who.employeeId,id])
+      if(check.rowCount===1) {
+        rolledBack = true
+        throw failure
+      }
+    }
+    return result
+  })}
+  try {await step(a,mock,failOnce)} catch(e) {if(e!==failure) throw e}
+  assert.ok(rolledBack)
+  const archived = await existingImage(a.root,id)
+  assert.ok(archived)
+  assert.equal((await a.ledger(id)).asset,null)
+  assert.equal((await a.ledger(id)).stage,ImageStage.Archiving)
+  assert.equal(mock.downloaded.length,1)
+  stage = 'J03 新进程只补素材登记，不重新下载'
+  await a.due(id,true)
+  await promisify(execFile)(process.execPath,[process.argv[1],'--isolated','--recover',a.root],{timeout:10000})
+  const confirmed = await success(a,id,mock)
+  assert.equal(mock.downloaded.length,1)
+  assert.deepEqual(confirmed,archived)
+  const files = await readdir(a.root)
+  assert.equal(files.filter(name=>name===archived.publicId+'.png').length,1)
+  assert.ok(files.every(name=>name.endsWith('.png')))
+}
+
+async function restore(root:string) {
+  assert.match(root,/^\/tmp\/image-owner-[A-Za-z0-9]+$/)
+  const store = createStore(BindingSlot.A)
+  try {
+    const binding = await store.current()
+    assert.ok(binding)
+    const check = await store.transaction(binding,db=>db.query(
+      "SELECT current_setting('pilot.image_runtime_test',true)='isolated' AS guarded"))
+    assert.deepEqual(check.rows,[{guarded:true}])
+    const service = provider('unexpected',await png('#aaaaaa'))
+    assert.ok(await runNext(store,{root,policy,mock:service.mock}))
+    assert.equal(service.submitted.length + service.queried.length + service.downloaded.length,0)
+  } finally {await store.close()}
+}
+
+async function changedAccount(a: Account) {
+  stage = 'J02b 账号或节点变更时禁止继续查单'
+  for(const [owner,node] of [['other','offline'],['mock','other']]) {
+    const id = (await a.register(input())).task.taskId
+    const execution = randomUUID(), attempt = randomUUID()
+    const order = 'other-'+attempt
+    await a.store.transaction(a.binding,async db=>{
+      await db.query("UPDATE app.image_task SET execution_id=$3,lease_until=clock_timestamp()+interval '1 minute' " +
+        'WHERE employee_id=$1 AND task_id=$2',[a.binding.employeeId,id,execution])
+      const result = await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7) AS code',
+        [id,execution,attempt,owner,node,sha256('mock'),'[]'])
+      assert.equal(result.rows[0].code,200)
+      await db.query('INSERT INTO app.image_evidence(employee_id,attempt_id,provider_task_id,receipt_digest) ' +
+        'VALUES ($1,$2,$3,$4)',[a.binding.employeeId,attempt,order,sha256(JSON.stringify([attempt,order]))])
+    })
+    const service = provider(order,await png('#ccddcc'))
+    await a.due(id,true)
+    await step(a,service)
+    const row = await a.ledger(id)
+    assert.equal(row.result,ImageResult.Unknown)
+    assert.equal(row.paused,true)
+    assert.equal(row.original,null)
+    assert.equal(service.submitted.length+service.queried.length+service.downloaded.length,0)
+  }
+}
+
+// 外部测试脚本在预占事务提交后停用账号。应用进程不接触管理员账号，仍只能走自己的授权事务。
+async function disableBeforeSending(a: Account) {
+  stage = 'S05a 提交权登记后、模拟发送前撤权'
+  const request = {...input(),sessionId:'test-shutdown',sourceMessageId:'cutoff'}
+  await a.register(request)
+  const mock = provider('never',await png('#faccfe'))
+  let disabled = false
+  const race: Store = {...a.store, transaction:async(binding,run)=>{
+    const result = await a.store.transaction(binding,run)
+    for(let i=0;i<150;i++) {
+      if(!await a.store.current()) { disabled=true; break }
+      await sleep(25)
+    }
+    return result
+  }}
+  await step(a,mock,race)
+  assert.ok(disabled)
+  assert.equal(mock.submitted.length+mock.queried.length+mock.downloaded.length,0)
+}
+
+async function main() {
+  if(!process.argv.includes('--isolated')) throw Error('仅允许在专用隔离库运行')
+  if(process.argv[3]==='--recover') return restore(process.argv[4])
+  const first = createStore(BindingSlot.A), second = createStore(BindingSlot.B)
+  try {
+    const a = await account(first,'以后水杯主图都用浅灰背景')
+    const b = await account(second,'以后水杯主图都用暖白背景')
+    const original = await textFlow(a,b)
+    await referenceFlow(a,b)
+    await lateReceipt(a)
+    await receiptWhileLocked(a)
+    await recovery(a)
+    await unknownAndConflict(a,b,original)
+    await changedAccount(a)
+    await disableBeforeSending(a)
+  } finally {
+    await Promise.all([first.close(),second.close()])
+  }
+  console.info('PASS 模拟接口与执行器，双账号文生图和参考图、并发幂等、失联与迟到回执、原单冲突、下载失败与补登记。')
+}
+
+if(import.meta.main) main().catch((error: unknown)=>{
+  const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+  const location = error instanceof Error ? error.stack?.match(/(?:image-[a-z]+|store)\.ts:\d+/g) : []
+  console.error('未通过',stage,code,location)
+  process.exitCode = 1
+})
