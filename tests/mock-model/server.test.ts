@@ -117,6 +117,11 @@ test('首份快照早于本人消息时，探针返回后的新快照允许且�
   const probeCall = probe.delta.tool_calls[0]
   assert.equal(probeCall.function.name, 'enterprise_probe')
   const history = [...initial, probe.delta, { role: 'tool', tool_call_id: probeCall.id, content: result }, confirmed]
+  // 当官方运行时不再生成第二份上下文时，以工具当轮核实的无正文标记为准。
+  const direct = JSON.stringify({status:'PILOT_TOOL_OK',source:'user',imageCount:0,fileCount:0,imageReady:true})
+  const signal = await chat([...initial, probe.delta, {role:'tool',tool_call_id:probeCall.id,content:direct}], available)
+  assert.ok('tool_calls' in signal.delta && Array.isArray(signal.delta.tool_calls))
+  assert.equal(signal.delta.tool_calls[0].function.name, image.function.name)
   const generation = await chat(history, available)
   assert.ok('tool_calls' in generation.delta && Array.isArray(generation.delta.tool_calls))
   const call = generation.delta.tool_calls[0]

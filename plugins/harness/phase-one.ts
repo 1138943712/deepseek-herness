@@ -1,3 +1,5 @@
+import { parseImageIntent } from '../../packages/contracts/image-intent.ts'
+
 /** Harness Web 0.3.0-rc.4 本地探针。只统计本轮输入，不读文件、不保存正文、不发请求。 */
 export const name = 'enterprise-phase-one'
 export const inject = ['agents', 'sessions', 'systemPrompt', 'tools']
@@ -51,6 +53,7 @@ export interface ProbeContext {
 }
 
 interface InputSummary {
+  imageReady?: true
   messageSeq: number
   textLength: number
   imageCount: number
@@ -96,7 +99,9 @@ function summarize(content: readonly unknown[], messageSeq: number): InputSummar
 
   // Web 把引用序列化为 Markdown。探针只接受单行普通文本，混合引用或代码时不猜测来源。
   if (!text.trim() || /[\r\n<>＞`~"'“”‘’「」『』]|^(?: {4}|\t)/u.test(text)) return
-  return { messageSeq, textLength: Array.from(text).length, imageCount, fileCount }
+  const summary: InputSummary = { messageSeq, textLength: Array.from(text).length, imageCount, fileCount }
+  if (content.length === 1 && !fileCount && !imageCount && parseImageIntent(text)) summary.imageReady = true
+  return summary
 }
 
 /** 同一个工具可重复读取。只有当前 Web 所有者在本轮提交的输入可参与统计。 */

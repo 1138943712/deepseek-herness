@@ -32,12 +32,12 @@ function isImageTool(tool: Fields): boolean {
   return tool.type === 'function' && isObject(tool.function) && tool.function.name === imageToolName
 }
 
-function imageCount(content: unknown): number | undefined {
+function probeResult(content: unknown) {
   try {
     const result: unknown = JSON.parse(text(content))
     if (isObject(result) && result.status === 'PILOT_TOOL_OK' && result.source === 'user'
       && typeof result.imageCount === 'number' && Number.isSafeInteger(result.imageCount)
-      && result.imageCount >= 0) return result.imageCount
+      && result.imageCount >= 0) return {count:result.imageCount,ready:result.imageReady===true && result.imageCount===0 && result.fileCount===0}
   } catch {
     // 工具错误可能是普通文本。只显示检查未通过，不回显工具原文。
     return undefined
@@ -51,6 +51,7 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
   let hasRule = false
   let hasUser = false
   let canGenerate = false
+  let confirmedByProbe = false
   let imageCall = false
   let receipt = ''
   let callId: string | undefined
@@ -69,6 +70,7 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
         continue
       }
       hasUser = true
+      confirmedByProbe = false
       imageCall = false
       receipt = ''
       callId = undefined
@@ -81,12 +83,16 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
       }
     } else if (message.role === 'tool' && callId && message.tool_call_id === callId) {
       if (imageCall) receipt = text(message.content)
-      else count = imageCount(message.content)
+      else {
+        const probe = probeResult(message.content)
+        count = probe?.count
+        confirmedByProbe = probe?.ready === true
+      }
     }
   }
   if (!hasUser) return { content: plainReply }
   // rc.4 先构造快照、再追加本轮用户消息。插件核实原消息后，生图标记可能到探针返回时才出现。
-  const imageRequested = canGenerate && tools.some(isImageTool)
+  const imageRequested = (canGenerate || hasRule && confirmedByProbe) && tools.some(isImageTool)
   if (!callId || imageRequested && !imageCall) {
     const name = imageRequested ? imageToolName : probeName
     return { tool_calls: [{ index: 0, id: `call_${randomUUID()}`, type: 'function',
