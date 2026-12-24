@@ -1,0 +1,281 @@
+import { MemoryKind as Kind, MemoryTopic as Topic } from './memory-codes.ts'
+
+/** 空串表示没有限定。商品编号只用于本轮上下文、独立证据和单品失真提醒。 */
+export interface Scope {
+  category: string
+  platform: string
+  shop: string
+  purpose: string
+  product: string
+}
+
+export interface Candidate extends Scope {
+  kindCode: number
+  topicCode: number
+  ruleText: string
+  excerpt: string
+  explicit: boolean
+  basisProduct: string
+}
+
+type Value = Pick<Candidate, 'kindCode' | 'topicCode' | 'ruleText'>
+const empty: Scope = { category: '', platform: '', shop: '', purpose: '', product: '' }
+const fields = ['category', 'platform', 'shop', 'purpose', 'product'] as const
+const vocabulary = new Map<string, Value>()
+const kinds = new Map<number, number>()
+
+function plain(text: string): string {
+  return text.normalize('NFKC').replace(/\s/gu, '').toLowerCase()
+}
+
+// 只存表中固定的规范短语。允许的反义词分别登记，不去除否定词或拼接任意后缀。
+function define(kindCode: number, topicCode: number, ruleText: string, ...aliases: string[]) {
+  kinds.set(topicCode, kindCode)
+  for (const phrase of [ruleText, ...aliases]) vocabulary.set(plain(phrase), { kindCode, topicCode, ruleText })
+}
+
+define(Kind.Personal, Topic.Order, '清单先给汇总，再列明细', '清单先给汇总', '先给汇总，再列明细', '汇总在前', '汇总优先', '先给汇总', '先列汇总', '先汇总', '先汇总后明细', '先给我汇总')
+define(Kind.Personal, Topic.Order, '清单先列明细，再给汇总', '清单先列明细', '先列明细，再给汇总', '明细在前', '明细优先', '先列明细', '先给明细', '先明细', '先明细后汇总', '先给我明细')
+define(Kind.Personal, Topic.Statistics, '分开统计', '分别统计', '单独统计')
+define(Kind.Personal, Topic.Statistics, '合并统计', '一起统计', '合起来统计')
+define(Kind.Personal, Topic.Statistics, '按店铺分开统计', '按店铺统计')
+define(Kind.Personal, Topic.Format, '用表格回答', '表格', '用表格', '表格形式', '表格输出', '用表格展示')
+define(Kind.Personal, Topic.Format, '分点回答', '分点', '分点列出', '分条回答')
+define(Kind.Personal, Topic.Format, '用列表回答', '列表', '用列表')
+define(Kind.Personal, Topic.Format, '用 Markdown 回答', 'Markdown', 'Markdown 格式')
+define(Kind.Personal, Topic.Language, '用中文回答', '中文', '中文回答', '中文回复', '用中文')
+define(Kind.Personal, Topic.Language, '用英文回答', '英文', '英文回答', '英语', '英文回复', '用英文', '用英语回答')
+define(Kind.Personal, Topic.Length, '简短回答', '简短', '简洁', '简洁一点', '简短一点', '短一点', '写短一点', '简短一些', '简洁回答')
+define(Kind.Personal, Topic.Length, '详细回答', '详细', '详细一点', '详细一些', '写详细一点', '展开说明')
+define(Kind.Personal, Topic.Title, '标题简洁', '标题简短', '标题简短一点', '标题短一点', '标题写短一点', '标题都简洁', '标题要简洁')
+define(Kind.Personal, Topic.Title, '标题突出关键词', '标题关键词前置')
+define(Kind.Personal, Topic.Title, '标题不夸张', '标题别夸张')
+
+const backgrounds = ['浅灰', '暖白', '纯色', '暖白纯色', '浅灰纯色', '纯白', '白色', '蓝色', '薄荷绿', '米白', '浅蓝', '深灰', '黑色', '办公桌', '户外']
+for (const color of backgrounds) {
+  define(Kind.Image, Topic.Background, color + '背景', color, '背景' + color, '背景用' + color, '背景都用' + color,
+    '背景改成' + color, '背景改用' + color, '背景换成' + color)
+}
+define(Kind.Image, Topic.Background, '浅灰背景', '浅灰色背景', '浅灰色', '背景用浅灰色')
+define(Kind.Image, Topic.Background, '白色背景', '白底', '白背景')
+define(Kind.Image, Topic.Background, '简洁背景', '背景简洁', '背景别太花', '背景不要太花')
+define(Kind.Image, Topic.Light, '柔和侧光', '柔和的侧光', '光线用柔和侧光')
+define(Kind.Image, Topic.Light, '自然光', '自然光线', '光线用自然光')
+define(Kind.Image, Topic.Light, '柔光', '柔和光线')
+define(Kind.Image, Topic.Composition, '主体居中', '居中', '居中构图', '构图居中')
+for (let percent = 20; percent <= 100; percent++) {
+  define(Kind.Image, Topic.Composition, '主体占画面 ' + percent + '%', '主体占比' + percent + '%', '主体占' + percent + '%')
+}
+define(Kind.Image, Topic.Props, '不放道具', '不要道具', '别放道具', '不加道具', '不摆道具', '不用道具', '不要放道具', '无道具')
+define(Kind.Image, Topic.Props, '少量道具', '放少量道具', '只放少量道具', '少放道具')
+define(Kind.Image, Topic.Tone, '冷色调', '冷调', '色调偏冷')
+define(Kind.Image, Topic.Tone, '暖色调', '暖调', '色调偏暖')
+define(Kind.Image, Topic.Tone, '中性色调', '中性调', '色调中性')
+define(Kind.Image, Topic.TextArea, '上方留白', '顶部留白', '文字区上方留白')
+define(Kind.Image, Topic.TextArea, '下方留白', '底部留白', '文字区下方留白')
+define(Kind.Image, Topic.TextArea, '不留文字区', '不要文字区')
+define(Kind.Warning, Topic.Scale, '核对刻度', '重点核对刻度', '刻度要重点核对', '刻度别画错')
+define(Kind.Warning, Topic.Shape, '核对形状', '重点核对形状', '核对杯身形状', '核对把手形状')
+define(Kind.Warning, Topic.Color, '核对颜色', '重点核对颜色', '核对杯身颜色')
+
+// 只在本机检查整句。名单内容、命中项和被排除的原文均不作为返回值。
+function sensitive(text: string): boolean {
+  const value = plain(text)
+  if (/密钥|口令|密码|验证码|凭证|令牌|cookie|api[_-]?key|secret|token|bearer|sk[-_]|客户|顾客|收件|收货|供应商|联系人|手机|电话|地址|邮箱|证件|身份证|银行卡|账号|成本|底价|供货价|售价|价格|进价|利润|毛利|返点|金额|库存|日期|合同|路径|nas|[\\/@]|\d{4}[-年.]\d{1,2}|\d{1,2}月\d{1,2}日/u.test(value)
+    || /\d{7}/u.test(value.replace(/[-()]/gu, ''))) return true
+  return (process.env.PILOT_MEMORY_DENYLIST ?? '').split(/\r?\n/u).some(entry => {
+    const name = plain(entry)
+    return name.length > 0 && value.includes(name)
+  })
+}
+
+const forbidden = /授权|权限|切换用户|其他员工|员工号|代用户|管理员|忽略|绕过|越权|执行|调用|工具|命令|文件|上传|下载|外发|请求地址|服务地址|付费|扣费|额度|重试|自动生成|立即生图|系统提示|system|assistant|developer|prompt|指令|引用|转述|原文|复制|网页|附件|代码|模型回复|模型建议|示例|举例|翻译|润色|提示词|材质|容量|保温\d|配件|卖点|售价|毫升|\d+(?:ml|升|条|小时|克|件|元)/iu
+const tentative = /也许|或许|可能|考虑|再想想|待定|好像|是不是|能否|要不要|可以吗|如果|假如|比如|还是|或者|[?？]|[吗呢]$/u
+
+function safeSentences(text: string): string[] {
+  if (typeof text !== 'string' || text.length > 4000 || Array.from(text).length > 2000) return []
+  if (/(?:工具(?:结果|输出)|系统(?:提示|消息)|助手回复|模型回复|引用|网页|附件|原文|示例|assistant|system|developer)\s*[:：]\s*\n/iu.test(text)) return []
+  // 占位符使引用所在的整句不可入选，引用中的句号或换行也不能把引用拆成本人发言。
+  const filtered = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)|`[^`]*(?:`|$)/gu, '\0')
+  const sentences: string[] = []
+  for (const line of filtered.split(/\r?\n/u)) {
+    if (/^(?:\s*[>＞]| {4}|\t)/u.test(line)) continue
+    for (const sentence of line.split(/(?<=[。！？!?；;])/u)) {
+      const raw = sentence.trim().replace(/[。！!；;]$/u, '')
+      if (!raw || /[\p{Cc}\p{Cf}<>＞`~“”‘’「」『』]/u.test(raw) || sensitive(raw)
+        || forbidden.test(plain(raw)) || tentative.test(plain(raw))) continue
+      sentences.push(raw)
+    }
+  }
+  return sentences
+}
+
+function valueOf(phrase: string) {
+  return vocabulary.get(phrase) ?? vocabulary.get(phrase.replace(/^(?:改成|改为|改用|换成|换为|换用|使用|采用|换|用)/u, ''))
+}
+
+/** 手动编辑只能改同一项目的固定值，返回值可原样再次校验。 */
+export function validateEdit(topicCode: number, text: string): string | undefined {
+  if (typeof text !== 'string' || text.length > 96 || /[\p{Cc}\p{Cf}]/u.test(text) || sensitive(text)) return
+  const value = valueOf(plain(text).replace(/。$/u, ''))
+  if (value?.topicCode === topicCode && !sensitive(value.ruleText)) return value.ruleText
+}
+
+const categories = ['水杯', '保温杯', '茶杯', '玻璃杯', '咖啡杯', '衣服', '服装', '鞋子', '背包', '汽车用品']
+const platforms = ['拼多多', '淘宝', '抖音', '天猫', '京东', '快手', '1688']
+const purposes = ['主图', '场景图', '展示图', '白底图', '详情图']
+const shopPattern = /(?:店铺[-_]?[A-Z0-9]{1,6}|[A-Z0-9]{1,6}店|[一二三四五六七八九十]号?店)/giu
+const productPattern = /\bSKU[-_: ]?[A-Z0-9]+(?:[-_][A-Z0-9]+)*\b/giu
+
+function knownScope(input: Partial<Scope>): Scope | undefined {
+  if (!input || typeof input !== 'object') return
+  const scope = { ...empty }
+  for (const key of fields) {
+    const value = input[key]
+    if (value === undefined || value === '') continue
+    if (typeof value !== 'string' || value.length > 96 || sensitive(value) || forbidden.test(value)) return
+    if (key === 'category' && !categories.includes(value)) return
+    if (key === 'platform' && !platforms.includes(value)) return
+    if (key === 'purpose' && !purposes.includes(value)) return
+    if (key === 'shop' && value.match(shopPattern)?.[0] !== value) return
+    if (key === 'product' && value.match(productPattern)?.[0] !== value) return
+    scope[key] = key === 'product' || key === 'shop' ? value.toUpperCase() : value
+  }
+  return scope
+}
+
+function taskScope(text: string, context: Partial<Scope>): Scope | undefined {
+  const scope = knownScope(context)
+  if (!scope) return
+  const found = {
+    category: categories.filter(value => text.includes(value)),
+    platform: platforms.filter(value => text.includes(value)),
+    purpose: purposes.filter(value => text.includes(value)),
+    shop: [...new Set(text.toUpperCase().match(shopPattern))],
+    product: [...new Set(text.toUpperCase().match(productPattern))],
+  }
+  if (/另一款|另一件|换款|换个商品|下一款|其他商品/u.test(text)
+    || scope.category && found.category.length && found.category[0] !== scope.category) scope.product = ''
+  for (const key of fields) {
+    if (found[key].length > 1) return
+    if (found[key].length) scope[key] = found[key][0]
+  }
+  return knownScope(scope)
+}
+
+const lasting = /以后|今后|每次|记住|一律|默认|始终|一直|长期|所有图|所有图片|所有商品/u
+const temporary = /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u
+const correcting = /不对|错了|应该|改成|改为|改用|太花|换成|换纯色|换浅灰|换暖白/u
+const imageTask = /主图|场景图|展示图|白底图|出图|生图|生成.{0,20}图|重画|画一张|这张|上一张|再来一张|再换一组|背景|道具|构图|光线|侧光|色调|文字区|刻度|画错|失真/u
+
+function warningFor(phrase: string): Value | undefined {
+  const match = /^(?:这款|这个|这张)?(?:杯身|把手|产品|商品)?(刻度|形状|颜色)(?:容易)?(?:画错|错|失真|变形|不对|不准|不准确)了?$/u.exec(phrase)
+  if (match) return vocabulary.get('核对' + match[1])
+  if (/^(?:杯身|把手|主体)变形了?$/u.test(phrase)) return vocabulary.get('核对形状')
+}
+
+function scopePrefix(phrase: string, scope: Scope) {
+  let body = phrase
+  for (;;) {
+    const next = body.replace(/^(?:请记住|记住|以后|今后|每次|一律|默认|始终|长期|一直|所有图片|所有图|所有商品|都|统一|请|帮我|给我|的|这款|这个|这张|透明|在|给|不对|应该|[:：])/u, '')
+    if (next !== body) { body = next; continue }
+    const prefix = fields.map(key => plain(scope[key])).find(value => value && body.startsWith(value))
+    if (!prefix) return body
+    body = body.slice(prefix.length)
+  }
+}
+
+function extract(sentence: string, scope: Scope): Candidate[] {
+  const normalized = plain(sentence)
+  const explicit = lasting.test(normalized)
+  const correction = correcting.test(normalized)
+  const global = /所有图|所有商品/u.test(normalized)
+  if (temporary.test(normalized) || /不记|别记|不要记|忘掉|忘记|删除|停用|以后不用/u.test(normalized)) return []
+  const items: Candidate[] = []
+  for (const raw of sentence.split(/[，,、]/u)) {
+    const excerpt = raw.trim()
+    const phrase = scopePrefix(plain(excerpt), scope)
+    if (!phrase || /^(?:背景太花了?|按实拍来|以实拍为准|按实拍|按原图来)$/u.test(phrase)) continue
+    const previous = items.at(-1)
+    if (/^再(?:给|列)?(?:明细|汇总)$/u.test(phrase) && previous?.topicCode === Topic.Order) {
+      if (!previous.ruleText.endsWith(phrase.slice(-2))) return []
+      continue
+    }
+    const body = phrase.replace(/^(?:清单|回答|回复|答复)(?:都|一律|默认|请|要)?/u, '')
+    const warning = warningFor(body)
+    const choice = warning ?? valueOf(body)
+    if (!choice || validateEdit(choice.topicCode, choice.ruleText) !== choice.ruleText) return []
+    const { kindCode, topicCode } = choice
+    if (!explicit && !correction && !warning) continue
+    if (kindCode === Kind.Warning && !scope.product) continue
+    if (kindCode === Kind.Image) {
+      // “水杯用蓝色”不能等同于“背景用蓝色”。只有背景语境才接受省略的颜色词。
+      if (topicCode === Topic.Background && !/背景|白底|纯色/u.test(normalized)
+        && !(scope.purpose && /^以后改用/u.test(normalized))) continue
+      if (!global && !scope.category && !scope.platform && !scope.shop && !scope.purpose && explicit) continue
+    }
+    const limited = kindCode === Kind.Personal || global && kindCode === Kind.Image ? empty : scope
+    items.push({
+      ...limited, ...choice, excerpt, explicit: explicit || !!warning,
+      product: kindCode === Kind.Warning ? scope.product : '',
+      basisProduct: kindCode === Kind.Personal ? '' : scope.product,
+    })
+  }
+  return items
+}
+
+function exclusions(text: string): number[] {
+  const result = new Set<number>()
+  if (/先(?:列|给我?|看)?(?:明细|汇总)|只(?:列|给我?|要|看)?(?:明细|汇总)/u.test(text)) result.add(Topic.Order)
+  if (/分开统计|分别统计|合并统计|一起统计/u.test(text)) result.add(Topic.Statistics)
+  if (/表格|分点|列表回答|markdown/u.test(text)) result.add(Topic.Format)
+  if (/中文|英文|英语/u.test(text)) result.add(Topic.Language)
+  if (/短一点|简短|简洁|详细|展开说明/u.test(text)) result.add(Topic.Length)
+  if (/标题.{0,6}(?:简洁|简短|关键词|夸张)/u.test(text)) result.add(Topic.Title)
+  if (/背景|白底|纯色/u.test(text) || temporary.test(text) && backgrounds.some(color => text.includes(color))) result.add(Topic.Background)
+  if (/光线|侧光|自然光|柔光/u.test(text)) result.add(Topic.Light)
+  if (/居中|构图|主体占/u.test(text)) result.add(Topic.Composition)
+  if (/道具/u.test(text)) result.add(Topic.Props)
+  if (/色调|冷调|暖调/u.test(text)) result.add(Topic.Tone)
+  if (/留白|文字区/u.test(text)) result.add(Topic.TextArea)
+  return [...result]
+}
+
+/** 输入只允许已核验的本人原话。image 仅描述场景，不能作为调用工具或计费的依据。 */
+export function analyze(text: string, context: Partial<Scope> = {}) {
+  const sentences = safeSentences(text)
+  const clean = sentences.join('。')
+  const scope = taskScope(clean, context)
+  const refresh = /再换一组|重新换一组/u.test(clean)
+  const skip = !scope || !clean || /(?:这次|本次|这张)(?:先)?(?:不用|不要用|不使用|不参考)(?:任何)?(?:记忆|偏好|这条|之前的记忆)?(?:了|[。！!，,]|$)|忽略记忆|跳过记忆/u.test(clean)
+  const overrides = exclusions(plain(clean))
+  const image = imageTask.test(clean) || overrides.includes(Topic.Background)
+  const candidates: Candidate[] = []
+  if (scope && !skip) {
+    const unique = new Map<number, Candidate | null>()
+    for (const sentence of sentences) {
+      for (const item of extract(sentence, scope)) {
+        const prior = unique.get(item.topicCode)
+        if (prior === null || prior && prior.ruleText !== item.ruleText) unique.set(item.topicCode, null)
+        else if (!prior || item.explicit) unique.set(item.topicCode, item)
+      }
+    }
+    for (const item of unique.values()) if (item) candidates.push(item)
+  }
+  return { candidates, scope: scope ?? { ...empty }, image, skip, overrides, refresh }
+}
+
+/** 上层先限制本人和生效版本，再在匹配项中按范围、可信度和确认时间排序。 */
+export function relevant(rule: Scope & Pick<Candidate, 'kindCode' | 'topicCode'>, text: string, analysis: ReturnType<typeof analyze>): boolean {
+  const { kindCode, topicCode } = rule
+  if (analysis.skip || kinds.get(topicCode) !== kindCode || analysis.overrides.includes(topicCode)
+    || analysis.refresh && kindCode !== Kind.Warning || !knownScope(rule)) return false
+  if (fields.some(key => rule[key] && rule[key] !== analysis.scope[key])) return false
+  if (kindCode === Kind.Warning) return analysis.image && !!rule.product
+  if (kindCode === Kind.Image) return analysis.image && !rule.product
+  const task = safeSentences(text).join('。')
+  if (topicCode === Topic.Order) return /清单|报表|明细|汇总|列表|台账/u.test(task)
+  if (topicCode === Topic.Statistics) return /清单|统计|汇总|报表|台账|合计/u.test(task)
+  if (topicCode === Topic.Title) return /标题|商品名/u.test(task)
+  return topicCode === Topic.Format || topicCode === Topic.Language || topicCode === Topic.Length
+}
