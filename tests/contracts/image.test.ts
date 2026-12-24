@@ -1,0 +1,35 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { imageModel, isImageInput, isImageTask, lookupKey } from '../../packages/contracts/image.ts'
+
+test('只接受一张，参考编号必须明确，拒绝身份和模型注入',()=>{
+  const key={sessionId:'701',sourceMessageId:'0002',outputIndex:1}
+  const data={...key,inputTypeCode:20,instruction:'生成一张主图',referenceAssetIds:['812']}
+  assert.ok(isImageInput(data))
+  assert.ok(isImageInput({...data,inputTypeCode:10,referenceAssetIds:[]}))
+  for(const change of [{employeeId:'101'},{model:'x'},{inputTypeCode:'20'},{inputTypeCode:10},{outputIndex:2},
+    {referenceAssetIds:[]},{referenceAssetIds:['812','813']},{referenceAssetIds:[812]}]) {
+    assert.equal(isImageInput({...data,...change}),false)
+  }
+  const params=new URLSearchParams('sessionId=701&sourceMessageId=0002&outputIndex=1')
+  assert.deepEqual(lookupKey(params),key)
+  params.append('sessionId','701')
+  assert.equal(lookupKey(params),undefined)
+})
+
+test('七种阶段结果，未归档不返回图片，屏蔽上游链接',()=>{
+  const task={taskId:randomUUID(),stageCode:10,resultCode:null,assetId:null,publicId:null,failureCode:null,
+    frozenAt:null,isReconciling:false,executionModeCode:10,inputTypeCode:10,modelId:imageModel,progress:0,
+    createdAt:new Date().toISOString(),memoryRefs:[{memoryId:'1',versionNo:1}]}
+  for(const stageCode of [10,20,30,40,50]) for(const resultCode of [null,10,20,30]) {
+    const data={...task,stageCode,resultCode,assetId:resultCode===10?'812':null,publicId:resultCode===10?randomUUID():null,
+      failureCode:resultCode===20?42940:null}
+    assert.equal(isImageTask(data),stageCode===50 ? resultCode===10||resultCode===20 :
+      resultCode===null||stageCode===30&&resultCode===30)
+  }
+  for(const extra of [{url:'https://invalid.test'},{assetId:'2'},{stageCode:50,resultCode:10},{progress:-1},
+    {stageCode:20,frozenAt:task.createdAt},{memoryRefs:[{memoryId:'2',versionNo:0}]}]) {
+    assert.equal(isImageTask({...task,...extra}),false)
+  }
+})
