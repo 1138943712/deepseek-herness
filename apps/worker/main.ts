@@ -73,12 +73,18 @@ async function main(): Promise<void> {
     application_name: 'pilot-worker',
   })
   let stopping = false
+  let nextCleanup = 0
   const stop = () => { stopping = true }
   process.once('SIGTERM', stop)
   process.once('SIGINT', stop)
   pool.on('error', () => console.error('受限作业数据库空闲连接已断开'))
   try {
     while (!stopping) {
+      if (Date.now() >= nextCleanup) {
+        const result = await pool.query<{ removed: number }>('SELECT app.prune_memory() AS removed')
+        if (result.rows[0].removed) console.info('到期记忆清理完成',result.rows[0].removed)
+        nextCleanup = Date.now() + 60 * 60_000
+      }
       const count = await sweep(pool)
       if (count) console.info('模拟素材核验已完成', count)
       else if (once) break
