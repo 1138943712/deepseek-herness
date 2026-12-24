@@ -78,6 +78,7 @@ async function login(context: BrowserContext, slot: Slot): Promise<User> {
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
   await page.locator('#login').click()
+  if (option === '--mock') await page.locator('#chat-mode').filter({ hasText: '本地模拟对话' }).waitFor({timeout: 5000})
   const frame = page.frameLocator('iframe#workspace')
   await frame.locator(editor).first().waitFor()
   assert.equal(await page.locator('#identity').textContent(), account.username)

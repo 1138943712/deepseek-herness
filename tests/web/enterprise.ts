@@ -54,6 +54,7 @@ async function login(session: BrowserContext, slot: Slot) {
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
   await page.locator('#login').click()
+  await page.locator('#chat-mode').filter({ hasText: '本地模拟对话' }).waitFor({timeout: 5000})
   await workspace(page, slot)
   return page
 }

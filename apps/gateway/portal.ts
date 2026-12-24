@@ -2,7 +2,7 @@ import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memo
 import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
 
 /** 两个入口使用相同的模板。工作区字母只供识别，身份由当前来源的会话确定。 */
-export function portal(slot: 'a' | 'b'): string {
+export function portal(slot: 'a' | 'b', liveChat = false): string {
   const label = slot === 'a' ? 'A' : 'B'
   const contour = slot === 'a'
     ? 'M36 235 122 29H168L254 235H198L181 191H108L91 235Z M124 149H165L145 94Z'
@@ -57,6 +57,7 @@ header{flex:none;padding:0 16px;height:48px;border-bottom:1px solid var(--line)}
 header .brand{font-size:14px;gap:7px}
 header .brand svg{color:var(--blue);width:22px;height:22px}
 header button,.quiet{flex:none;border:0;background:transparent;padding:6px 9px;font-size:13px}
+#chat-mode{white-space:nowrap;color:#205c53;font-size:12px}
 #identity{margin-left:auto;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #files,#memories{display:flex;align-items:center;gap:5px;border:1px solid var(--line)}
 #files svg,#memories svg{width:16px;height:16px}
@@ -97,7 +98,8 @@ footer{border-top:1px solid var(--line);font-size:13px}
   #signIn{padding:28px 24px 14px}
   h1{font-size:23px}
   input{font-size:16px}
-  header{gap:5px;padding:0 8px}
+  header{gap:5px;padding:0 8px;height:auto;min-height:48px;flex-wrap:wrap}
+  #chat-mode{order:1;width:100%;padding:0 4px 4px}
   #identity{min-width:0;font-size:12px}
   header button{padding:6px}
   dialog>section,dialog>footer,dialog>form{padding:14px 18px}
@@ -130,6 +132,7 @@ ${imageStyle}
 <main id="desk" hidden>
   <header>
     <div class="brand">${mark}工作区 ${label}</div>
+    <span id="chat-mode">${liveChat ? 'DeepSeek · deepseek-flash' : '本地模拟对话'}</span>
     <span id="identity" class="muted"></span>
     <button id="images" aria-haspopup="dialog" aria-controls="imagePanel">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 3H20Q21 3 21 4V20Q21 21 20 21H4Q3 21 3 20V4Q3 3 4 3ZM3 17L9 11L14 16L17 13L21 17"/><circle cx="16" cy="8" r="1.5"/></svg>

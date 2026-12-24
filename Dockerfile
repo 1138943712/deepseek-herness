@@ -19,7 +19,6 @@ COPY tsconfig.json ./
 COPY apps/ apps/
 COPY packages/contracts/ packages/contracts/
 COPY plugins/ plugins/
-COPY tests/mock-model/server.ts tests/mock-model/
 RUN npm run build
 
 FROM base AS entry
@@ -34,7 +33,6 @@ FROM base AS workspace
 COPY --from=harness-source /opt/dsh /opt/dsh
 COPY package.json ./
 COPY --from=build /opt/pilot/dist/apps/pilot ./dist/apps/pilot
-COPY --from=build /opt/pilot/dist/tests/mock-model ./dist/tests/mock-model
 COPY --from=build /opt/pilot/dist/plugins ./dist/plugins
 COPY --from=build /opt/pilot/dist/packages/contracts ./dist/packages/contracts
 COPY deploy/pilot/cordis.patch.yml ./deploy/pilot/

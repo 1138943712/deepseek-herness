@@ -30,6 +30,7 @@ async function login(context: BrowserContext, slot: Slot) {
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
   await page.locator('#login').click()
+  await page.locator('#chat-mode').filter({ hasText: '本地模拟对话' }).waitFor({timeout: 5000})
   const frame = page.frameLocator('iframe#workspace')
   await frame.locator(composer).first().waitFor()
   assert.equal(page.url(), origins[slot] + '/portal')

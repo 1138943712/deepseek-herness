@@ -4,6 +4,7 @@ import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths } from '../../packages/contracts/session.ts'
 import { handleAssets } from './assets.ts'
 import { memoryRequest } from './memory-api.ts'
+import { readDeepSeek } from './deepseek.ts'
 import { serveMemory } from './memory-bridge.ts'
 import { imageApi } from './image-api.ts'
 import { startImages } from './image-runner.ts'
@@ -21,7 +22,8 @@ const origin = 'http://' + host
 const db = createStore(slot === 'a' ? BindingSlot.A : BindingSlot.B)
 const relay = createRelay(origin)
 const auth = createAuth(slot, db, relay.revoke)
-const page = portal(slot)
+const keys = readDeepSeek()
+const page = portal(slot,!!keys.chat)
 const prefix = '/api/v1/'
 const images = imageApi(db,startImages(db))
 
@@ -131,5 +133,5 @@ server.on('upgrade',(req,socket,head) => {
 })
 await db.current()
 startReports('gateway', () => jobSnapshot(db))
-serveMemory(db,images)
+serveMemory(db,images,keys)
 server.listen(8080,'0.0.0.0',()=>console.log('本机企业入口已就绪',slot))

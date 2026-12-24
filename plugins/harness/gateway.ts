@@ -7,7 +7,8 @@ export interface Reply { status: number; body: string; requestId?: string }
 export function gateway(path: string, body?: object, signal?: AbortSignal): Promise<Reply> {
   const secret = readFileSync('/run/secrets/memory_token', 'utf8').trim()
   const json = body ? JSON.stringify(body) : ''
-  const timeout = AbortSignal.timeout(3000)
+  const chat = path === '/api/v1/chat'
+  const timeout = AbortSignal.timeout(chat ? 60000 : path === '/turn' ? 8000 : 3000)
   return new Promise((resolve, reject) => {
     const req = request({
       socketPath: '/run/memory/gateway.sock', path, method: body ? 'POST' : 'GET', agent: false,
@@ -20,7 +21,7 @@ export function gateway(path: string, body?: object, signal?: AbortSignal): Prom
       const chunks: Buffer[] = []
       let size = 0
       res.on('data', (chunk: Buffer) => {
-        if ((size += chunk.length) > 20000) res.destroy(new Error('响应超限'))
+        if ((size += chunk.length) > (chat ? 70000 : 20000)) res.destroy(new Error('响应超限'))
         else chunks.push(chunk)
       })
       res.once('error', reject)

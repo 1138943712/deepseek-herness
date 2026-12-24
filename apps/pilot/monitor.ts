@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 // 运维统计只接收固定路由或固定操作名。既不缓存请求对象，也不解析或记录正文。
 const routes = [
   '/api/v1/login', '/api/v1/logout', '/api/v1/session', '/api/v1/assets', '/api/v1/memories',
-  '/api/v1/image-tasks', '/api/v1/image-tasks/mode', '/api/v1/image-tasks/lookup', '/turn', '/context',
+  '/api/v1/image-tasks', '/api/v1/image-tasks/mode', '/api/v1/image-tasks/lookup', '/turn', '/context', '/api/v1/chat',
 ]
 export function httpMetric(method: string | undefined, url: string | undefined) {
   const path = url?.split('?', 1)[0] ?? ''
@@ -127,7 +127,7 @@ export function createMonitor(now = () => performance.now(), limits = pilotLimit
 
 export const metrics = createMonitor()
 
-export function startReports(component: 'gateway' | 'mock', extra?: () => Promise<unknown>) {
+export function startReports(component: 'gateway' | 'mock' | 'workspace', extra?: () => Promise<unknown>) {
   const manifest = new URL(import.meta.url.endsWith('.ts') ? '../../package.json' : '../../../package.json', import.meta.url)
   const pkg: unknown = JSON.parse(readFileSync(manifest, 'utf8'))
   const version = pkg && typeof pkg === 'object' && 'version' in pkg && typeof pkg.version === 'string' &&

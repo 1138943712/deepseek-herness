@@ -32,10 +32,9 @@ export function ownerMessage(message:unknown) {
   return {eventId:message.id,text:text.length<=4000 && Array.from(text).length<=2000 ? text:''}
 }
 
-export async function exchange(path:'/turn'|'/context',body:object):Promise<string> {
-  const result=await gateway(path,body)
-  if(result.status!==(path==='/turn'?204:200)) throw Error('记忆暂时不可用')
-  return result.body
+async function registerTurn(body:object):Promise<void> {
+  const result=await gateway('/turn',body)
+  if(result.status!==204) throw Error('记忆暂时不可用')
 }
 
 /** 持久动态上下文不含规则正文。每轮随机标识只供同一实例的模型适配层在交付前解析。 */
@@ -51,12 +50,16 @@ export function apply(ctx:Context) {
     // 宿主把其他提醒也追加成 user/message。它们既不能建立新指令也不能清空已核实的本轮输入。
     // 只有真正的用户事件才会重置状态，其中非本人输入仍由 ownerMessage 拒绝。
     if(!userSource(event.data)) return
+    // 首条消息沿用宿主预先生成的快照。后续插入的本人消息不得与前一事件共用兑换标识。
+    if(turn.input) turn.marker=randomUUID()
     turn.input=ownerMessage(event.data)
     turn.ready=undefined
     turn.image=undefined
     if(turn.input) {
       // 以已落入实时会话的消息为提交点，不依赖特定模型适配器是否携带 sessionId。
-      turn.ready=exchange('/turn',{...turn.input,sessionId:session.id,marker:turn.marker})
+      const pureText=object(event.data) && Array.isArray(event.data.content) &&
+        event.data.content.every(x=>object(x) && x.type==='text')
+      turn.ready=registerTurn({...turn.input,sessionId:session.id,marker:turn.marker,pureText})
         .then(()=>true,()=>{ console.error('本轮未能确认记忆服务'); return false })
       turn.image=imageTurn(session,event.data,turn.input,turn.ready)
     }
@@ -74,17 +77,4 @@ export function apply(ctx:Context) {
     const ready=turn.ready
     return (async function*(){await ready;yield* next()})()
   })
-}
-
-/** 工作区本地模拟服务按实时快照读取一轮已授权数据。只展示本轮回执，旧快照不能恢复规则。 */
-export async function memoryReply(marker:string):Promise<string> {
-  try {
-    const result:unknown=JSON.parse(await exchange('/context',{marker}))
-    if(object(result) && typeof result.notice==='string' && typeof result.label==='string'
-      && Array.isArray(result.rules) && result.rules.every(x=>typeof x==='string')) {
-      const items=result.rules
-      return result.notice+(items.length ? result.label+' '+items.length+' 项记忆。'+items.join('、')+'。':'')
-    }
-  } catch { /* 固定降级文案，避免把套接字错误或原始正文带入对话。 */ }
-  return '记忆暂时不可用，本轮未采用记忆。'
 }

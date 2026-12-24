@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { rmSync, writeFileSync } from 'node:fs'
-import { createMockModelServer } from '../../tests/mock-model/server.ts'
+import { createModelServer, resolveChat } from './model.ts'
 import { localWebRelay } from './bridge.ts'
 import { startReports } from './monitor.ts'
 
@@ -16,9 +16,9 @@ rmSync(linkFile, { force: true })
 rmSync(socket, { force: true })
 
 // 每个工作区的模型服务仅位于本容器的回环网络，禁止透传宿主机的凭据。
-const mock = createMockModelServer()
-startReports('mock')
-mock.listen(19090, '127.0.0.1', () => {
+const model = createModelServer(undefined, resolveChat)
+startReports('workspace')
+model.listen(19090, '127.0.0.1', () => {
   const web = spawn(process.execPath, [
     '/opt/dsh/apps/cli/lib/bin.js', 'web',
     '--patch', '/opt/pilot/deploy/pilot/cordis.patch.yml', '--no-open',
@@ -39,7 +39,7 @@ mock.listen(19090, '127.0.0.1', () => {
     ready = true
     relay.listen(socket, () => {
       writeFileSync(linkFile, url.href, { mode: 0o600 })
-      console.log('工作区 ' + slot.toUpperCase() + ' 就绪 · 本机模拟模式')
+      console.log('工作区 ' + slot.toUpperCase() + ' 就绪 · 对话通过本实例网关')
     })
   })
   createInterface({ input: web.stderr }).on('line', line => {

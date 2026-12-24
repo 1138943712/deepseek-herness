@@ -1,4 +1,4 @@
-# 仅用于未接入真实模型的本机验证。禁用会话贡献和自动标题请求。
+# 保留既有会话使用的本机路由别名。普通对话由实例网关决定是否外发，禁用会话贡献和自动标题。
 - id: remote-connection
   disabled: true
 - id: workspace-controller

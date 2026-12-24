@@ -6,7 +6,6 @@
 !plugins/harness/memory.ts
 !plugins/harness/image.ts
 !plugins/harness/gateway.ts
-!tests/mock-model/server.ts
 !apps/pilot/*.ts
 !apps/gateway/*.ts
 !apps/worker/*.ts

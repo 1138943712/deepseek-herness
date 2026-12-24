@@ -9,14 +9,15 @@ import {imagePath} from '../../packages/contracts/image.ts'
 import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import type {ImageApi} from './image-api.ts'
 import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
-import {readReviewKey} from './deepseek-memory.ts'
+import type {DeepSeekKeys} from './deepseek.ts'
+import {chatService, type Turn, unavailable, localNotice} from './chat-service.ts'
 import {changeMemory,readInput} from './memory-api.ts'
 import {queueReview,reviews} from './memory-review.ts'
 import {digest,memoryStore} from './memory-store.ts'
 import type {Binding,Store} from './store.ts'
 import { observe } from './monitor.ts'
 
-interface Receipt { binding:Binding; expires:number; notice:string; inspect:boolean; refs:Reference[] }
+interface Receipt { binding:Binding; expires:number; notice:string; inspect:boolean; refs:Reference[]; chat?:Turn }
 interface Last { scope:Scope; eventKey:string; expires:number }
 function ref(x:Reference):Reference {return {memoryId:x.memoryId,versionNo:x.versionNo}}
 function identifier(x:unknown):x is string {
@@ -30,15 +31,17 @@ async function focus(db:PoolClient,employee:string,key:string) {
   return rows.length===1 ? rows[0] : undefined
 }
 
-function controller(store:Store,images:ImageApi) {
-  const queue=reviews(store,readReviewKey())
+function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
+  const queue=reviews(store,keys.review)
+  const chat=keys.chat ? chatService(store,keys.chat) : undefined
   const recent=new Map<string,Last>()
   const tickets=new Map<string,Receipt>()
   setInterval(()=>{
+    void chat?.sweep().catch(()=>console.error('过期对话登记暂未核对'))
     for(const map of [recent,tickets]) for(const [k,v] of map) if(v.expires<=Date.now()) map.delete(k)
   },30000).unref()
 
-  async function record(marker:string,input:Input) {
+  async function record(marker:string,input:Input,pureText:boolean) {
     const binding=await store.current()
     if(!binding) throw Error('绑定不可用')
     const {text,sessionId,eventId}=input
@@ -48,6 +51,7 @@ function controller(store:Store,images:ImageApi) {
     const last=recent.get(recentKey)
     const previous=last && last.expires>Date.now() ? last : undefined
     const analysis=analyze(text,previous?.scope)
+    const blocked=keys.chat && localNotice(text,pureText,keys.chat)
     const items=analysis.candidates.filter(x=>text.includes(x.excerpt))
     const command=text.trim().replace(/[。！!？?]$/u,'')
     const inspect=/^(?:你记住了什么|查看(?:我的)?记忆|我的记忆)$/u.test(command)
@@ -59,8 +63,13 @@ function controller(store:Store,images:ImageApi) {
       const memory=memoryStore(db,employee,requestId)
       await memory.lock()
       const ticket:Receipt={binding,notice:'',inspect,refs:[],expires:Date.now()+60000}
-      if(!await memory.claim(event)) return ticket
-      if(parseImageIntent(text)) {
+      if(!await memory.claim(event)) {
+        ticket.notice='本条消息已处理，不会重复提交。'
+        return ticket
+      }
+      if(blocked) {
+        ticket.notice=blocked
+      } else if(parseImageIntent(text)) {
         // 请求在取得提交权之前才按本人最新有效版本召回，避免模拟对话提前记使用次数。
         authorized=true
       } else if(manage) {
@@ -92,23 +101,31 @@ function controller(store:Store,images:ImageApi) {
         }
       } else {
         ticket.refs=(await memory.recall(event,text,analysis)).map(ref)
+        if(chat) {
+          const omitHistory=(analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
+            /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
+          ticket.chat={binding,...event,text,refs:ticket.refs,omitHistory}
+        }
       }
       return ticket
     })
     if(authorized) images.authorize(binding,sessionId,eventId,text)
-    if(queue.enabled && items.length) void queue.wake()
-    // 不缓存原话、规则或模型答案。账号授权版本变化时不能再取用旧会话范围。
+    if(!blocked && queue.enabled && items.length) void queue.wake()
+    // 会话范围不含原话。聊天票据短期保留本人输入，兑换一次即移除。
     recent.set(recentKey,{scope:analysis.scope,eventKey:event.eventKey,expires:Date.now()+1800000})
     tickets.set(marker,result)
   }
 
-  async function context(marker:string) {
+  async function context(marker:string,signal:AbortSignal,allowChat:boolean) {
     // 个别适配器未提供 sessionId，先于异步登记结束返回工具结果。
-    const deadline=Date.now()+2700
+    const deadline=Date.now()+(allowChat?7500:2700)
     while(!tickets.has(marker) && Date.now()<deadline) await delay(30)
     const ticket=tickets.get(marker)
     tickets.delete(marker)
     if(!ticket || ticket.expires<=Date.now()) throw Error('本轮已失效')
+    if(allowChat && chat && ticket.chat) {
+      return {notice:await chat.respond(ticket.chat,signal),label:'',rules:[]}
+    }
     return store.transaction(ticket.binding,async db=>{
       const memory=memoryStore(db,ticket.binding.employeeId,randomUUID())
       await memory.lock()
@@ -125,16 +142,16 @@ function controller(store:Store,images:ImageApi) {
       return {notice:ticket.notice,label:ticket.inspect?'已记录':'本轮采用',rules}
     })
   }
-  return {record,context}
+  return {record,context,enabled:!!chat}
 }
 
 /** 插件和入口一对一共享私有套接字。此接口无 TCP 监听、无员工字段、无通用 SQL 或代理能力。 */
-export function serveMemory(store:Store,images:ImageApi) {
+export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
   const token=readFileSync('/run/secrets/memory_token','utf8').trim()
   if(!/^[a-f0-9]{64}$/.test(token)) throw Error('无效实例绑定')
   const expected=Buffer.from('Bearer '+token)
   const socket='/run/memory/gateway.sock'
-  const service=controller(store,images)
+  const service=controller(store,images,keys)
   rmSync(socket,{force:true})
   return createServer({requestTimeout:5000},(req,res)=>{
     observe(req, res)
@@ -146,14 +163,34 @@ export function serveMemory(store:Store,images:ImageApi) {
       }
       if(req.method!=='POST') throw Error()
       const input=await readInput(req)
-      if(req.url==='/turn' && fields(input,['sessionId','eventId','text','marker']) &&
+      if(req.url==='/api/v1/chat') {
+        res.setHeader('X-Request-Id',randomUUID())
+        res.setHeader('Cache-Control','no-store')
+        res.setHeader('Content-Type','application/json')
+        if(!fields(input,['marker']) || !identifier(input.marker)) {
+          res.writeHead(400).end(JSON.stringify({code:40001,data:null,message:'参数错误'}))
+          return
+        }
+        const abort=new AbortController()
+        res.once('close',()=>{if(!res.writableFinished) abort.abort()})
+        try {
+          const context=await service.context(input.marker,abort.signal,true)
+          const reply=context.notice+(context.rules.length ?
+            context.label+' '+context.rules.length+' 项记忆。'+context.rules.join('、')+'。':'')
+          const data={reply,local:!service.enabled}
+          res.writeHead(200).end(JSON.stringify({code:200,data,message:'已处理'}))
+        } catch {
+          res.writeHead(503).end(JSON.stringify({code:50301,data:null,message:unavailable}))
+        }
+      } else if(req.url==='/turn' && fields(input,['sessionId','eventId','text','marker','pureText']) &&
+        typeof input.pureText==='boolean' &&
         identifier(input.marker) && identifier(input.sessionId) && identifier(input.eventId) &&
         typeof input.text==='string' && Array.from(input.text).length<=2000) {
         const {sessionId,eventId,text}=input
-        await service.record(input.marker,{sessionId,eventId,text})
+        await service.record(input.marker,{sessionId,eventId,text},input.pureText)
         res.writeHead(204).end()
       } else if(req.url==='/context' && fields(input,['marker']) && identifier(input.marker)) {
-        const data=await service.context(input.marker)
+        const data=await service.context(input.marker,new AbortController().signal,false)
         res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(data))
       } else throw Error()
     })().catch(()=>{
