@@ -34,8 +34,10 @@ function define(kindCode: number, topicCode: number, ruleText: string, ...aliase
   for (const phrase of [ruleText, ...aliases]) vocabulary.set(plain(phrase), { kindCode, topicCode, ruleText })
 }
 
-define(Kind.Personal, Topic.Order, '清单先给汇总，再列明细', '清单先给汇总', '先给汇总，再列明细', '汇总在前', '汇总优先', '先给汇总', '先列汇总', '先汇总', '先汇总后明细', '先给我汇总')
-define(Kind.Personal, Topic.Order, '清单先列明细，再给汇总', '清单先列明细', '先列明细，再给汇总', '明细在前', '明细优先', '先列明细', '先给明细', '先明细', '先明细后汇总', '先给我明细')
+define(Kind.Personal, Topic.Order, '清单先给汇总', '汇总在前', '汇总优先', '先给汇总', '先列汇总', '先汇总', '先给我汇总')
+define(Kind.Personal, Topic.Order, '清单先列明细', '明细在前', '明细优先', '先列明细', '先给明细', '先明细', '先给我明细')
+define(Kind.Personal, Topic.Order, '清单先给汇总，再列明细', '先给汇总，再列明细', '先汇总后明细')
+define(Kind.Personal, Topic.Order, '清单先列明细，再给汇总', '先列明细，再给汇总', '先明细后汇总')
 define(Kind.Personal, Topic.Statistics, '分开统计', '分别统计', '单独统计')
 define(Kind.Personal, Topic.Statistics, '合并统计', '一起统计', '合起来统计')
 define(Kind.Personal, Topic.Statistics, '按店铺分开统计', '按店铺统计')
@@ -192,15 +194,11 @@ function extract(sentence: string, scope: Scope): Candidate[] {
   const global = /所有图|所有商品/u.test(normalized)
   if (temporary.test(normalized) || /不记|别记|不要记|忘掉|忘记|删除|停用|以后不用/u.test(normalized)) return []
   const items: Candidate[] = []
-  for (const raw of sentence.split(/[，,、]/u)) {
+  // “先给汇总”没有指定第二步。仅在员工明确说出后半句时才保存完整顺序和连续原话。
+  for (const raw of sentence.split(/[，,、](?!\s*再(?:列明细|给汇总))/u)) {
     const excerpt = raw.trim()
     const phrase = scopePrefix(plain(excerpt), scope)
     if (!phrase || /^(?:背景太花了?|按实拍来|以实拍为准|按实拍|按原图来)$/u.test(phrase)) continue
-    const previous = items.at(-1)
-    if (/^再(?:给|列)?(?:明细|汇总)$/u.test(phrase) && previous?.topicCode === Topic.Order) {
-      if (!previous.ruleText.endsWith(phrase.slice(-2))) return []
-      continue
-    }
     const body = phrase.replace(/^(?:清单|回答|回复|答复)(?:都|一律|默认|请|要)?/u, '')
     const warning = warningFor(body)
     const choice = warning ?? valueOf(body)

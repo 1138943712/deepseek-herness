@@ -152,7 +152,7 @@ async function check(db: PoolClient) {
   assert.deepEqual(counts.rows[0], { versions: 0, evidence: 0, uses: 0, withdrawals: 2, retained: 1 })
   const edited = await store.mutate({ ...order, action: 'edit', ruleText: '先列明细' })
   assert.equal(edited?.versionNo, order.versionNo + 1)
-  assert.equal(topic(await recall(store, listTask), MemoryTopic.Order)?.ruleText, '清单先列明细，再给汇总')
+  assert.equal(topic(await recall(store, listTask), MemoryTopic.Order)?.ruleText, '清单先列明细')
 
   stage = 'M02 同一会话不重复计分，另一会话确认'
   const correction = '不对，应该分开统计'

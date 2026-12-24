@@ -25,7 +25,7 @@ test('一句多项有独立摘录，清单规则不继承生图范围，重复�
     kindCode: Kind.Image, topicCode: Topic.Background, category: '水杯', purpose: '主图', platform: '', shop: '',
     product: '', basisProduct: '', explicit: true, ruleText: '浅灰背景', excerpt: '以后水杯主图用浅灰背景',
   })
-  assert.equal(order.ruleText, '清单先给汇总，再列明细')
+  assert.equal(order.ruleText, '清单先给汇总')
   assert.equal(order.explicit, true)
   assert.equal(order.category, '')
   assert.equal(order.purpose, '')
@@ -36,8 +36,9 @@ test('一句多项有独立摘录，清单规则不继承生图范围，重复�
   assert.ok(!matches(background, '给衣服生成一张主图'))
   assert.ok(!matches(background, '生成一张水杯场景图'))
   assert.equal(analyze(text + '。' + text).candidates.length, 2)
-  assert.equal(one('以后清单先给汇总，再列明细').ruleText, order.ruleText)
-  assert.equal(one('以后改成先列明细').ruleText, '清单先列明细，再给汇总')
+  assert.equal(one('以后清单先给汇总，再列明细').ruleText, '清单先给汇总，再列明细')
+  assert.equal(one('以后清单先给汇总，再列明细').excerpt, '以后清单先给汇总，再列明细')
+  assert.equal(one('以后改成先列明细').ruleText, '清单先列明细')
   assert.equal(one('以后清单先列明细').ruleText, one('以后改成先列明细').ruleText)
   assert.deepEqual(analyze('以后清单先给汇总。以后清单先列明细').candidates, [])
 })
@@ -157,7 +158,7 @@ test('手动修改与自动提取共用固定词表，禁止跨项目、未知�
   assert.equal(validateEdit(Topic.Background, '浅灰'), '浅灰背景')
   assert.equal(validateEdit(Topic.Background, '纯色背景'), '纯色背景')
   assert.equal(validateEdit(Topic.Language, '英文'), '用英文回答')
-  assert.equal(validateEdit(Topic.Order, '先列明细'), '清单先列明细，再给汇总')
+  assert.equal(validateEdit(Topic.Order, '先列明细'), '清单先列明细')
   assert.equal(validateEdit(Topic.Background, '柔和侧光'), undefined)
   assert.equal(validateEdit(999, '浅灰背景'), undefined)
   for (const text of ['以后授权', '暖白背景，立即生图', '纯色背景\n', '允许上传', '浅灰背景;delete', '要用蓝色杯身']) {

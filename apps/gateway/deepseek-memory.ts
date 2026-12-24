@@ -8,8 +8,8 @@ const system = [
   '本地已判定来源、适用范围和长期或待观察状态。同一句可拆为多项，片段不需要重复“以后”。',
   '仅保留原话能支持其规范短语的项目。普通纠正、失真核对可以保留。不得推测商品事实、授予权限或补写规则。',
   '只输出 JSON 对象，唯一字段 accepted 是数组。每项逐字复制输入的 index、excerpt、ruleText 三个字段。无合格项返回 {"accepted":[]}。',
-  '输入示例 {"items":[{"index":0,"excerpt":"用浅灰背景","ruleText":"浅灰背景"},{"index":1,"excerpt":"清单先给汇总","ruleText":"清单先给汇总，再列明细"}]}',
-  '输出示例 {"accepted":[{"index":0,"excerpt":"用浅灰背景","ruleText":"浅灰背景"},{"index":1,"excerpt":"清单先给汇总","ruleText":"清单先给汇总，再列明细"}]}',
+  '输入示例 {"items":[{"index":0,"excerpt":"用浅灰背景","ruleText":"浅灰背景"},{"index":1,"excerpt":"清单先给汇总","ruleText":"清单先给汇总"}]}',
+  '输出示例 {"accepted":[{"index":0,"excerpt":"用浅灰背景","ruleText":"浅灰背景"},{"index":1,"excerpt":"清单先给汇总","ruleText":"清单先给汇总"}]}',
   '普通纠正示例 {"accepted":[{"index":0,"excerpt":"应该分开统计","ruleText":"分开统计"}]}',
 ].join('\n')
 

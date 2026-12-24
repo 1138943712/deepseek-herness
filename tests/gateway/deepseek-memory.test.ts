@@ -11,7 +11,7 @@ const fakeKey = 'synthetic-placeholder'
 const pair = analyze('以后水杯主图用浅灰背景，清单先给汇总').candidates
 const fragments = [
   { index: 0, excerpt: '用浅灰背景', ruleText: '浅灰背景' },
-  { index: 1, excerpt: '清单先给汇总', ruleText: '清单先给汇总，再列明细' },
+  { index: 1, excerpt: '清单先给汇总', ruleText: '清单先给汇总' },
 ]
 
 function reply(payload: unknown, finish = 'stop') {
