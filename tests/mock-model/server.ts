@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { imageReply, imageToolName } from '../../plugins/harness/image.ts'
 import { memoryReply } from '../../plugins/harness/memory.ts'
+import { httpOutcome, metrics } from '../../apps/pilot/monitor.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
 const bodyLimitBytes = 8 * 1024 * 1024
@@ -109,7 +110,7 @@ function fail(response: ServerResponse, status: number): void {
   response.end(JSON.stringify({ error: { message: '本地模拟服务拒绝了该请求。' } }))
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function handle(request: IncomingMessage, response: ServerResponse, firstContent: () => void): Promise<void> {
   response.setHeader('Cache-Control', 'no-store')
   if (request.method === 'GET' && request.url === '/healthz') {
     response.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok')
@@ -148,13 +149,26 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
   response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
   const first = { ...meta, choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] }
   const last = { ...meta, choices: [{ index: 0, delta: {}, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }
+  if (delta.content || delta.tool_calls) firstContent()
   response.end(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(last)}\n\ndata: [DONE]\n\n`)
 }
 
 /** 本机临时测试用 OpenAI 流式协议。无外部调用、无持久化，不接收真实密钥。 */
-export function createMockModelServer() {
+export function createMockModelServer(monitor = metrics) {
   return createServer({ requestTimeout: 15_000, headersTimeout: 5_000 }, (request, response) => {
-    void handle(request, response).catch(() => {
+    const chat = request.method === 'POST' && request.url === '/v1/chat/completions'
+    const first = chat ? monitor.begin('model mock local-chat firstContent') : undefined
+    if (chat) {
+      const end = monitor.begin('model mock local-chat streamEnd')
+      const complete = () => {
+        const outcome = httpOutcome(response.statusCode, 200, response.writableFinished)
+        first?.(outcome === 'ok' ? 'protocol' : outcome)
+        end(outcome)
+      }
+      response.once('finish', complete)
+      response.once('close', complete)
+    }
+    void handle(request, response, () => first?.('ok')).catch(() => {
       if (!response.destroyed && !response.headersSent) fail(response, 400)
       else response.destroy()
     })

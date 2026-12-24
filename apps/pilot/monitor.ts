@@ -128,7 +128,8 @@ export function createMonitor(now = () => performance.now(), limits = pilotLimit
 export const metrics = createMonitor()
 
 export function startReports(component: 'gateway' | 'mock', extra?: () => Promise<unknown>) {
-  const pkg: unknown = JSON.parse(readFileSync('package.json', 'utf8'))
+  const manifest = new URL(import.meta.url.endsWith('.ts') ? '../../package.json' : '../../../package.json', import.meta.url)
+  const pkg: unknown = JSON.parse(readFileSync(manifest, 'utf8'))
   const version = pkg && typeof pkg === 'object' && 'version' in pkg && typeof pkg.version === 'string' &&
     /^\d+\.\d+\.\d+$/u.test(pkg.version) ? pkg.version : 'unknown'
   async function report() {

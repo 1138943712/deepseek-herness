@@ -7,6 +7,7 @@ import {validateEdit,type Candidate} from '../../packages/contracts/memory-rules
 import {reviewCandidates} from './deepseek-memory.ts'
 import {memoryStore,type EventKey} from './memory-store.ts'
 import type {Binding,Store} from './store.ts'
+import { measureModel } from './monitor-model.ts'
 
 function validCandidate(x:unknown): x is Candidate {
   const strings=['excerpt','category','purpose','shop','product','platform','basisProduct']
@@ -51,7 +52,8 @@ export async function runReview(store:Store,binding:Binding,key:string,review=re
     return job
   })
   if(!task) return false
-  const result=await review(key,candidates(task.payload))
+  const result=await measureModel('deepseek-flash','review',task.attempts>1,
+    ()=>review(key,candidates(task.payload)),value=>value.accepted!==null)
   await store.transaction(binding,async db=>{
     const memory=memoryStore(db,emp,requestId)
     await memory.lock()

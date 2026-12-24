@@ -12,6 +12,7 @@ import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,u
 import {find,image} from './assets.ts'
 import {memoryStore} from './memory-store.ts'
 import {Rejected,type Store} from './store.ts'
+import { imageProvider, measureModel } from './monitor-model.ts'
 
 interface Provider {
   submit(input:ImageRequest):Promise<GrsaiReceipt>
@@ -111,7 +112,8 @@ async function submit(store:Store,job:Job,options:Options) {
     return true
   })
   if(!held) return
-  const receipt=await channel.service.submit(plan.request).catch(()=>undefined)
+  const receipt=await measureModel(imageProvider(job.execution_mode_code),'submit',false,
+    ()=>channel.service.submit(plan.request), value=>!!value.id && value.status!=='unknown').catch(()=>undefined)
   if(receipt?.id) await evidence(store,job,attempt,receipt.id)
   await associate(store,job,channel,receipt)
 }
@@ -139,6 +141,7 @@ async function recover(store:Store,job:Job,options:Options,manual=false) {
   const id=await resolveOrder(store,job,channel.owner,channel.host)
   if(!id) return
   const queryStage=job.stage_code===30
+  const model=imageProvider(job.execution_mode_code)
   const expired=Date.now()-job.created_at.getTime()>limitMs
   const more=!expired && (queryStage?job.poll_count<360:manual||job.archive_count<6)
   const retry=()=>store.reconcile(db=>schedule(db,job,queryStage?30:40,queryStage,
@@ -147,7 +150,7 @@ async function recover(store:Store,job:Job,options:Options,manual=false) {
   try {
     if(!queryStage) {
       const existing=await existingImage(options.root,job.task_id)
-      if(existing) return await complete(store,job,existing)
+      if(existing) return await measureModel(model,'archive',true,()=>complete(store,job,existing),()=>true)
     }
     const mine=await store.reconcile(async db=>{
       if(!await owns(db,job)) return false
@@ -156,7 +159,8 @@ async function recover(store:Store,job:Job,options:Options,manual=false) {
       return true
     })
     if(!mine) return
-    const result=await channel.service.query(id)
+    const result=await measureModel(model,'query',!queryStage || job.poll_count>0,
+      ()=>channel.service.query(id),value=>value.id===id && value.status!=='unknown')
     if(result.id!==id) return await retry()
     const download=await store.reconcile(async db=>{
       if(!await owns(db,job)) return false
@@ -174,14 +178,18 @@ async function recover(store:Store,job:Job,options:Options,manual=false) {
         manual?null:backoff(queryStage?job.poll_count:job.archive_count),result.progress??job.progress)
       return false
     })
-    if(!download||!result.url) return
+    const url=result.url
+    if(!download||!url) return
     job.stage_code=40
-    const file=await channel.service.download(result.url)
-    const asset=await store.reconcile(async db=>{
-      if(!await owns(db,job)) return
-      return archive(options.root,job.task_id,file)
-    })
-    if(asset) await complete(store,job,asset)
+    const file=await measureModel(model,'download',!queryStage,()=>channel.service.download(url),()=>true)
+    await measureModel(model,'archive',!queryStage,async()=>{
+      const asset=await store.reconcile(async db=>{
+        if(!await owns(db,job)) return
+        return archive(options.root,job.task_id,file)
+      })
+      if(asset) await complete(store,job,asset)
+      return !!asset
+    },saved=>saved)
   } catch {
     if(job.stage_code===40) {
       await store.reconcile(db=>schedule(db,job,40,false,manual||job.archive_count>=5?null:backoff(job.archive_count+1),99))

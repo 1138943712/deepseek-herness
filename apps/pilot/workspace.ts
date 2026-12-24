@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { rmSync, writeFileSync } from 'node:fs'
 import { createMockModelServer } from '../../tests/mock-model/server.ts'
 import { localWebRelay } from './bridge.ts'
+import { startReports } from './monitor.ts'
 
 const slot = process.env.PILOT_SLOT
 if (slot !== 'a' && slot !== 'b') throw Error('工作区标识有误')
@@ -16,6 +17,7 @@ rmSync(socket, { force: true })
 
 // 每个工作区的模型服务仅位于本容器的回环网络，禁止透传宿主机的凭据。
 const mock = createMockModelServer()
+startReports('mock')
 mock.listen(19090, '127.0.0.1', () => {
   const web = spawn(process.execPath, [
     '/opt/dsh/apps/cli/lib/bin.js', 'web',
