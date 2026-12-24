@@ -36,6 +36,17 @@ VALUES (101,812,1,20,20,110,'试点 A',2),(102,814,1,20,20,110,'试点 B',2);
 -- 本次金额上限与上界恰好相同，未知回执保留预占。
 UPDATE app.image_quota SET day_amount=0.5,month_amount=0.5,upper_cost=0.5,version_no=2 WHERE employee_id=101;
 
+-- J04b 将 A 的模拟提交时间固定在上月最后一秒，本月才到达重复账单。测试时钟随事务回滚。
+CREATE FUNCTION app.test_last_month() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.business_date:=date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date-1;
+    NEW.created_at:=(NEW.business_date + time '23:59:59') AT TIME ZONE 'Asia/Shanghai';
+    RETURN NEW;
+END $$;
+CREATE TRIGGER test_last_month BEFORE INSERT ON app.image_attempt
+    FOR EACH ROW WHEN (NEW.employee_id=101 AND NEW.batch_id IS NOT NULL)
+    EXECUTE FUNCTION app.test_last_month();
+
 -- S06a 只在本事务模拟提交审计已经写入、额度审计随后失败。不能留下名额、尝试或成功审计。
 CREATE FUNCTION app.test_reject_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -247,6 +258,10 @@ BEGIN
        AND audit_outcome_code=30 AND employee_id=101)<>1 THEN RAISE EXCEPTION '超预占未暂停或重复结算'; END IF;
     q.paused_at:=NULL;
     SELECT business_date INTO day_key FROM app.image_attempt WHERE employee_id=101;
+    IF day_key IS DISTINCT FROM date_trunc('month',CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date-1
+       OR (SELECT sum(COALESCE(cost,reserved_cost)) FROM app.image_attempt WHERE employee_id=101
+           AND business_date=day_key) IS DISTINCT FROM 0.7
+    THEN RAISE EXCEPTION '跨期账单未归入原业务日或重复结算'; END IF;
     q.day_count:=2; q.month_count:=2; q.day_amount:=1.2; q.month_amount:=1.2; q.upper_cost:=0.5;
     IF app.image_limit(q,day_key)<>200 THEN RAISE EXCEPTION '刚好等于上限未通过'; END IF;
     FOR i IN 1..4 LOOP
@@ -256,7 +271,7 @@ BEGIN
             WHEN 3 THEN q.day_amount:=1.19;
             WHEN 4 THEN q.month_amount:=1.19;
         END CASE;
-        IF app.image_limit(q,day_key)<>42940 OR app.image_limit(q,(day_key+interval '1 month')::date)<>200
+        IF app.image_limit(q,day_key)<>42940 OR app.image_limit(q,day_key+1)<>200
         THEN RAISE EXCEPTION '额度 % 或跨月归属异常',i; END IF;
         q.day_count:=2; q.month_count:=2; q.day_amount:=1.2; q.month_amount:=1.2;
     END LOOP;
