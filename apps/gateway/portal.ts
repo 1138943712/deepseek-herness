@@ -1,3 +1,5 @@
+import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
+
 /** 两个入口使用相同的模板。工作区字母只供识别，身份由当前来源的会话确定。 */
 export function portal(slot: 'a' | 'b'): string {
   const label = slot === 'a' ? 'A' : 'B'
@@ -55,8 +57,8 @@ header .brand{font-size:14px;gap:7px}
 header .brand svg{color:var(--blue);width:22px;height:22px}
 header button,.quiet{flex:none;border:0;background:transparent;padding:6px 9px;font-size:13px}
 #identity{margin-left:auto;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#files{display:flex;align-items:center;gap:5px;border:1px solid var(--line)}
-#files svg{width:16px;height:16px}
+#files,#memories{display:flex;align-items:center;gap:5px;border:1px solid var(--line)}
+#files svg,#memories svg{width:16px;height:16px}
 #frameBox{position:relative;flex:1;min-height:0}
 iframe{display:block;border:none;width:100%;height:100%}
 #opening{position:absolute;inset:0;background:white;display:grid;place-items:center}
@@ -100,6 +102,7 @@ footer{border-top:1px solid var(--line);font-size:13px}
   dialog>section,dialog>footer,dialog>form{padding:14px 18px}
 }
 @media(max-height:560px){dialog[open]{display:block;overflow:auto}#library{overflow:visible}}
+${memoryStyle}
 </style>
 </head>
 <body>
@@ -126,6 +129,10 @@ footer{border-top:1px solid var(--line);font-size:13px}
   <header>
     <div class="brand">${mark}工作区 ${label}</div>
     <span id="identity" class="muted"></span>
+    <button id="memories" aria-haspopup="dialog" aria-controls="memoryPanel">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M7 3H20V21H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM4 18a3 3 0 0 1 3-3h13M10 3v8l3-2 3 2V3"/></svg>
+      记忆
+    </button>
     <button id="files" aria-haspopup="dialog" aria-controls="drawer">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 10h20"/></svg>
       文件
@@ -153,13 +160,14 @@ footer{border-top:1px solid var(--line);font-size:13px}
     <button id="previous">上一页</button><span id="page" class="muted"></span><button id="next">下一页</button>
   </footer>
 </dialog>
-<script>(${mountPortal.toString()})()</script>
+${memoryMarkup}
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)})</script>
 </body>
 </html>`
 }
 
 /** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
-function mountPortal(): void {
+function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -218,6 +226,7 @@ function mountPortal(): void {
     byId('gate').hidden = true
     byId('checking').hidden = false
     drawer.close()
+    memories.reset()
     clearFiles()
     signIn.reset()
     fileForm.reset()
@@ -244,7 +253,7 @@ function mountPortal(): void {
   async function request(path: string, init: RequestInit = {}, binary = false): Promise<unknown> {
     const signal = AbortSignal.any([session.signal, AbortSignal.timeout(15_000)])
     const headers = new Headers(init.headers)
-    if (init.method === 'POST') headers.set('X-CSRF-Token', csrf)
+    if (init.method && init.method !== 'GET') headers.set('X-CSRF-Token', csrf)
     const response = await fetch('/api/v1/' + path, { ...init, headers, signal,
       credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store' })
       .catch(() => { throw new Error('连接中断，请刷新核对处理结果。') })
@@ -263,14 +272,19 @@ function mountPortal(): void {
     }
     const envelope: unknown = await response.json().catch(() => null)
     signal.throwIfAborted()
-    if (!record(envelope) || typeof envelope.message !== 'string') throw new Error(invalid)
-    if (!response.ok || envelope.code !== 200 || binary) throw new Error(envelope.message || invalid)
-    if (!('data' in envelope)) throw new Error(invalid)
+    if (!record(envelope) || typeof envelope.message !== 'string' || !envelope.message.trim()
+      || !('data' in envelope) || typeof envelope.code !== 'number' || Object.keys(envelope).length !== 3) throw new Error(invalid)
+    if (!response.ok || envelope.code !== 200 || binary) {
+      throw Object.assign(new Error(envelope.message), { code: envelope.code })
+    }
     return envelope.data
   }
 
+  const memories = mountMemory({ get, request, record, message }, codes)
+
   function openWorkspace(name: string): void {
     identity = name
+    memories.start()
     byId('identity').textContent = name
     byId('checking').hidden = byId('gate').hidden = true
     desk.hidden = false
