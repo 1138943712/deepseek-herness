@@ -1,0 +1,121 @@
+import { randomUUID } from 'node:crypto'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+
+// 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
+const bodyLimitBytes = 8 * 1024 * 1024
+const probeName = 'enterprise_probe'
+const plainReply = '本地模拟对话已连接。'
+type Fields = Record<string, unknown>
+
+function isObject(value: unknown): value is Fields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function entries(value: unknown): Fields[] {
+  return Array.isArray(value) ? value.filter(isObject) : []
+}
+
+function text(content: unknown): string {
+  if (typeof content === 'string') return content
+  return entries(content)
+    .filter(part => part.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text).join('\n')
+}
+
+function isProbe(tool: Fields): boolean {
+  return tool.type === 'function' && isObject(tool.function) && tool.function.name === probeName
+}
+
+function imageCount(content: unknown): number | undefined {
+  try {
+    const result: unknown = JSON.parse(text(content))
+    if (isObject(result) && result.status === 'PILOT_TOOL_OK' && result.source === 'user'
+      && typeof result.imageCount === 'number' && Number.isSafeInteger(result.imageCount)
+      && result.imageCount >= 0) return result.imageCount
+  } catch {
+    // 工具错误可能是普通文本。只显示检查未通过，不回显工具原文。
+    return undefined
+  }
+  return undefined
+}
+
+/** 仅依据本次对话历史判断是否已请求工具，两个工作区之间不共享状态。 */
+function reply(messages: Fields[], tools: Fields[]): Fields {
+  if (!tools.some(isProbe)) return { content: plainReply }
+  let hasRule = false
+  let hasUser = false
+  let callId: string | undefined
+  let count: number | undefined
+  for (const message of messages) {
+    if (message.role === 'user') {
+      // rc.4 将动态上下文编码为 user 角色的提醒，工具返回后仍可能有新快照。
+      const body = text(message.content).trim()
+      if (body.startsWith('<system-reminder>') && body.endsWith('</system-reminder>')) {
+        if (body.includes('The following information describes your current session')
+          || body.includes('Current runtime context: none.')) hasRule = body.includes('PILOT_RULE_OK')
+        continue
+      }
+      hasUser = true
+      callId = undefined
+      count = undefined
+    } else if (message.role === 'assistant') {
+      const call = entries(message.tool_calls).find(isProbe)
+      if (call && typeof call.id === 'string') callId = call.id
+    } else if (message.role === 'tool' && callId && message.tool_call_id === callId) {
+      count = imageCount(message.content)
+    }
+  }
+  if (!hasUser) return { content: plainReply }
+  if (!callId) {
+    return { tool_calls: [{ index: 0, id: `call_${randomUUID()}`, type: 'function',
+      function: { name: probeName, arguments: '{}' } }] }
+  }
+  const rule = hasRule ? '动态上下文检查通过' : '未检测到动态上下文规则'
+  const result = count === undefined ? '工具检查未通过，图片数量未知' : `工具检查通过，本轮收到 ${count} 张图片`
+  return { content: `本地模拟对话完成。${rule}，${result}。` }
+}
+
+function fail(response: ServerResponse, status: number): void {
+  response.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' })
+  response.end(JSON.stringify({ error: { message: '本地模拟服务拒绝了该请求。' } }))
+}
+
+async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  response.setHeader('Cache-Control', 'no-store')
+  if (request.method === 'GET' && request.url === '/healthz') {
+    response.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok')
+    return
+  }
+  if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return fail(response, 404)
+  if (Number(request.headers['content-length']) > bodyLimitBytes) return fail(response, 413)
+  let size = 0
+  const chunks: Buffer[] = []
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) return fail(response, 400)
+    size += chunk.length
+    if (size > bodyLimitBytes) return fail(response, 413)
+    chunks.push(chunk)
+  }
+  const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (!isObject(body) || !Array.isArray(body.messages) || !body.messages.every(isObject)
+    || body.stream === false) return fail(response, 400)
+  const delta = reply(body.messages, entries(body.tools))
+  const id = `chatcmpl-${randomUUID()}`
+  const meta = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'local-chat' }
+  response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+  const first = { ...meta, choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] }
+  const last = { ...meta, choices: [{ index: 0, delta: {}, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }
+  response.end(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(last)}\n\ndata: [DONE]\n\n`)
+}
+
+/** 本机临时测试用 OpenAI 流式协议。无外部调用、无持久化，不接收真实密钥。 */
+export function createMockModelServer() {
+  return createServer({ requestTimeout: 15_000, headersTimeout: 5_000 }, (request, response) => {
+    void handle(request, response).catch(() => {
+      if (!response.destroyed && !response.headersSent) fail(response, 400)
+      else response.destroy()
+    })
+  })
+}
+
+if (import.meta.main) createMockModelServer().listen(19090, '127.0.0.1')
