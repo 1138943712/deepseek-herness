@@ -34,7 +34,7 @@ function prepare() {
     if (!existsSync(path)) create(path, randomBytes(32).toString('base64url'))
   }
   const config = secrets + '/deepseek.env'
-  if (!existsSync(config)) create(config, 'DEEPSEEK_API_KEY=\nDEEPSEEK_MEMORY_ENABLED=false\n')
+  if (!existsSync(config)) create(config, 'DEEPSEEK_API_KEY=\nDEEPSEEK_MEMORY_ENABLED=false\nDEEPSEEK_CHAT_ENABLED=false\n')
   const images = secrets + '/grsai.env'
   if (!existsSync(images)) create(images, 'GRSAI_API_KEY=\nGRSAI_MODEL=gpt-image-2.6\nGRSAI_SUBMIT_ENABLED=false\n')
   for (const path of [config,images]) {
