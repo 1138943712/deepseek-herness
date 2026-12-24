@@ -20,6 +20,7 @@ import { claim, endFailure, schedule } from '../../apps/gateway/image-jobs.ts'
 import { consumed, readPolicy, seal } from '../../apps/gateway/image-policy.ts'
 import { resumeArchive, runNext } from '../../apps/gateway/image-runner.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
+import { jobSnapshot } from '../../apps/gateway/monitor.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imagePath, isImageTask,
@@ -72,6 +73,10 @@ async function account(store: Store, preference: string) {
   assert.ok(current)
   const binding = current
   const root = await mkdtemp('/tmp/image-owner-')
+  const empty = await jobSnapshot(store)
+  assert.equal(empty.tasks,0)
+  assert.equal(empty.oldestPendingMs,null)
+  assert.equal(empty.finishedP95Ms,null)
   const memoryRef = await store.transaction(binding, async db => {
     const {rows} = await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AND " +
       "current_user='pilot_app' AND current_database()='pilot' AND NOT EXISTS (SELECT 1 FROM app.image_task) " +
@@ -212,6 +217,9 @@ async function textFlow(a: Account, b: Account) {
   try {
     await Promise.race([entered.promise,sent.then(()=>assert.fail('没有进入提交'))])
     assert.equal(await step(a,mock),false)
+    // 保持首进程在发包阶段，独立 Node 进程重放同一业务键并争取执行权。
+    await promisify(execFile)(process.execPath,[process.argv[1],'--isolated','--contender',
+      request.sessionId,request.sourceMessageId,id],{timeout:10000})
     const replay = await a.store.transaction(a.binding,db=>registerImage(db,a.binding,request,{mode:ImageMode.Live},false))
     assert.equal(replay.created,false)
     assert.equal(replay.task.executionModeCode,ImageMode.Mock)
@@ -666,6 +674,16 @@ async function quota(store:Store,phase:string) {
   assert.equal(await execute(),false)
   assert.equal(client.submitted.length+client.queried.length+client.downloaded.length,0)
   assert.equal(await attempts(),restored?0:1)
+  stage = '恢复前后按员工隔离的任务监控汇总'
+  const stats = await jobSnapshot(store)
+  assert.equal(stats.scope,'累计')
+  assert.equal(stats.frozen,useReference?1:0)
+  assert.equal(stats.failed,useReference?2:3)
+  assert.ok(stats.succeeded>0 && stats.unknown>0)
+  assert.equal(stats.tasks,stats.succeeded+stats.failed+stats.pending+stats.frozen)
+  assert.equal(stats.pending,stats.unknown)
+  assert.ok(Number.isFinite(stats.finishedP95Ms) && stats.finishedP95Ms>=0)
+  assert.equal(stats.archivePaused,0)
 }
 
 async function quotaDrill(first:Store,second:Store,phase:string) {
@@ -690,6 +708,17 @@ async function main() {
   if(process.argv[3]==='--recover') return restore(process.argv[4])
   const first = createStore(BindingSlot.A), second = createStore(BindingSlot.B)
   try {
+    if(process.argv[3]==='--contender') {
+      stage = 'J01 第二进程只能查回同一任务，不得再次领取'
+      const who = await checkIsolated(first)
+      const request = {...input(),sessionId:process.argv[4],sourceMessageId:process.argv[5]}
+      const original = await first.transaction(who,db=>registerImage(db,who,request,policy(),true))
+      assert.equal(original.created,false)
+      assert.equal(original.task.taskId,process.argv[6])
+      assert.equal(original.task.stageCode,ImageStage.Submitting)
+      assert.equal(await claim(first),undefined)
+      return
+    }
     if(process.argv[3]==='--interrupt') {
       await checkIsolated(first)
       return await stopAfterReservation(first)
