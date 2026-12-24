@@ -11,6 +11,8 @@ import { createAuth } from './auth.ts'
 import { portal } from './portal.ts'
 import { createRelay } from './relay.ts'
 import { createStore, Rejected } from './store.ts'
+import { startReports } from '../pilot/monitor.ts'
+import { jobSnapshot, observe, recordCode } from './monitor.ts'
 
 const slot = process.env.PILOT_SLOT
 if (slot !== 'a' && slot !== 'b') throw Error('工作区未绑定')
@@ -36,6 +38,7 @@ function location(req: IncomingMessage) {
 }
 
 function reply(res: ServerResponse, data: unknown, message: string, code = 200) {
+  recordCode(res, code)
   const status = code === 200 ? code : Math.floor(code/100)
   res.writeHead(status, { 'Content-Type':'application/json; charset=utf-8' })
     .end(JSON.stringify({code,data,message}))
@@ -106,6 +109,7 @@ const hints: Record<number,string> = {
   [Reason.Unavailable]:'服务暂不可用，请核对原操作',
 }
 const server = createServer({requestTimeout:30000, headersTimeout:10000}, (req,res) => {
+  observe(req, res)
   const id = randomUUID()
   void serve(req,res,id).catch((error:unknown) => {
     const code = error instanceof Rejected ? error.code : Reason.Unavailable
@@ -126,5 +130,6 @@ server.on('upgrade',(req,socket,head) => {
   })().catch(() => socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'))
 })
 await db.current()
+startReports('gateway', () => jobSnapshot(db))
 serveMemory(db,images)
 server.listen(8080,'0.0.0.0',()=>console.log('本机企业入口已就绪',slot))

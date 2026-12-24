@@ -14,6 +14,7 @@ import {changeMemory,readInput} from './memory-api.ts'
 import {queueReview,reviews} from './memory-review.ts'
 import {digest,memoryStore} from './memory-store.ts'
 import type {Binding,Store} from './store.ts'
+import { observe } from './monitor.ts'
 
 interface Receipt { binding:Binding; expires:number; notice:string; inspect:boolean; refs:Reference[] }
 interface Last { scope:Scope; eventKey:string; expires:number }
@@ -136,6 +137,7 @@ export function serveMemory(store:Store,images:ImageApi) {
   const service=controller(store,images)
   rmSync(socket,{force:true})
   return createServer({requestTimeout:5000},(req,res)=>{
+    observe(req, res)
     void (async()=>{
       const presented=Buffer.from(req.headers.authorization??'')
       if(presented.length!==expected.length||!timingSafeEqual(expected,presented)) throw Error()

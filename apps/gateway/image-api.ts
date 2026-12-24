@@ -10,6 +10,7 @@ import {digest} from './memory-store.ts'
 import {inputDigest} from './image-builder.ts'
 import {consumed,permitted,readPolicy,type ImagePolicy} from './image-policy.ts'
 import {Rejected,type Binding,type Store} from './store.ts'
+import { recordCode } from './monitor.ts'
 
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
   ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
@@ -92,8 +93,11 @@ export function imageApi(store:Store,wake:()=>void) {
     const request=randomUUID()
     res.setHeader('X-Request-Id',request)
     res.setHeader('Cache-Control','private, no-store')
-    const send=(status:number,data:unknown,message:string,code=200)=>res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'})
-      .end(JSON.stringify({code,data,message}))
+    const send=(status:number,data:unknown,message:string,code=200)=>{
+      recordCode(res, code)
+      return res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'})
+        .end(JSON.stringify({code,data,message}))
+    }
     const write=req.method==='POST'
     const action=write?AuditAction.ImageSubmit:AuditAction.Reconcile
     const who=binding??await store.current()
