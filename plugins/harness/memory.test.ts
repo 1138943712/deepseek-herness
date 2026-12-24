@@ -1,6 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ownerMessage } from './memory.ts'
+import { ownerMessage, userSource } from './memory.ts'
+
+test('系统追加的用户角色提醒不覆盖已授权输入，新的他人消息仍使旧指令失效',()=>{
+  for(const kind of ['runtime-context','reminder','system','tool']) {
+    assert.equal(userSource({role:'user',source:{kind}}),false)
+  }
+  const foreign={role:'user',source:{kind:'user',rpcId:'a',principal:'other'}}
+  assert.equal(userSource(foreign),true)
+  assert.equal(ownerMessage(foreign),undefined)
+})
 
 test('企业记忆插件只采集已提交的本人文字，不复制附件、工具消息或代理内容',()=>{
   const source={kind:'user',rpcId:'123'}

@@ -15,6 +15,9 @@ interface Turn { marker:string; input?:{text:string; eventId:string}; ready?:Pro
 function object(x:unknown):x is Record<string,unknown>{return typeof x==='object' && x!==null && !Array.isArray(x)}
 
 /** 只使用宿主实时追加的本人输入。模型、回放、工具、引用来源和二进制附件不作依据。 */
+export function userSource(message:unknown) {
+  return object(message) && object(message.source) && message.source.kind==='user'
+}
 export function ownerMessage(message:unknown) {
   if(!object(message)||message.role!=='user'||typeof message.id!=='string'||!message.id||
     !object(message.source)||message.source.kind!=='user'||typeof message.source.rpcId!=='string'||
@@ -45,7 +48,9 @@ export function apply(ctx:Context) {
     if(event.type==='turn/end') turns.delete(session)
     const turn=turns.get(session)
     if(!turn || event.type!=='user/message'||event.surfaceOp!=='append') return
-    if(object(event.data)&&object(event.data.source)&&event.data.source.kind==='runtime-context') return
+    // 宿主把其他提醒也追加成 user/message。它们既不能建立新指令也不能清空已核实的本轮输入。
+    // 只有真正的用户事件才会重置状态，其中非本人输入仍由 ownerMessage 拒绝。
+    if(!userSource(event.data)) return
     turn.input=ownerMessage(event.data)
     turn.ready=undefined
     turn.image=undefined
