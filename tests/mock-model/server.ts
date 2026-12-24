@@ -87,15 +87,17 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     return
   }
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return fail(response, 404)
-  if (Number(request.headers['content-length']) > bodyLimitBytes) return fail(response, 413)
+  let oversized = Number(request.headers['content-length']) > bodyLimitBytes
   let size = 0
   const chunks: Buffer[] = []
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     if (!Buffer.isBuffer(chunk)) return fail(response, 400)
     size += chunk.length
-    if (size > bodyLimitBytes) return fail(response, 413)
-    chunks.push(chunk)
+    // 本地客户端可能仍在写入。读完但不保存超限内容，避免提前关连接让 413 变成 EPIPE。
+    if (size > bodyLimitBytes) oversized = true
+    if (!oversized) chunks.push(chunk)
   }
+  if (oversized) return fail(response, 413)
   const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   if (!isObject(body) || !Array.isArray(body.messages) || !body.messages.every(isObject)
     || body.stream === false) return fail(response, 400)
