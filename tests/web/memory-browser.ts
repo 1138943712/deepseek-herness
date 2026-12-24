@@ -4,6 +4,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
 import { fields, isMemory, type Memory } from '../../packages/contracts/memory.ts'
 import { credentials } from '../../scripts/enterprise.ts'
+import { parseImageIntent } from '../../packages/contracts/image-intent.ts'
 
 const slots = ['a', 'b'] as const
 type Slot = typeof slots[number]
@@ -12,7 +13,7 @@ const examples = {
   a: { input: '以后水杯主图用浅灰背景，清单先给汇总', background: '浅灰背景', order: '清单先给汇总' },
   b: { input: '以后水杯主图用暖白背景，清单先列明细', background: '暖白背景', order: '清单先列明细' },
 }
-const recall = '整理清单并生成一张水杯主图'
+const recall = '请整理水杯主图清单'
 const temporary = '这次生成水杯主图用蓝色背景'
 const prefix = '本地模拟对话完成。动态上下文检查通过，工具检查通过，本轮收到 0 张图片。'
 const composer = '[data-composer-input][contenteditable="true"]'
@@ -176,6 +177,7 @@ async function teach(page: Page, slot: Slot, existing:Memory[]) {
 
 async function verify(page: Page, slot: Slot) {
   stage = slot + ' 新会话召回本人背景和清单规则'
+  assert.equal(parseImageIntent(recall), undefined, '记忆复查不得产生生图意图')
   const own = examples[slot]
   const other = examples[slot === 'a' ? 'b' : 'a']
   const reply = await chat(page, slot, recall)
