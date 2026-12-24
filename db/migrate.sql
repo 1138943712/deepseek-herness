@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=3)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=2))
        OR NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no = 1)
        OR (SELECT count(*) FROM app.employee_binding
            WHERE (employee_id, slot_code) IN ((101, 10), (102, 20))) <> 2
@@ -77,6 +79,32 @@ BEGIN
        OR NOT has_function_privilege('pilot_worker','app.prune_memory()','EXECUTE')
        OR has_function_privilege('pilot_worker','app.prune_employee_memory(bigint,timestamptz)','EXECUTE')
     THEN RAISE EXCEPTION '记忆表、隔离策略或清理权限不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=3) AS add_review \gset
+\if :add_review
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/003-review.sql
+    RESET ROLE;
+\endif
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=3)
+       OR (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
+           WHERE c.relnamespace='app'::regnamespace AND c.relowner='pilot_owner'::regrole
+           AND c.relname IN ('memory_review','memory_usage')
+           AND c.relrowsecurity AND p.polname='memory_owner' AND p.polqual IS NOT NULL
+           AND p.polwithcheck IS NOT NULL AND 'pilot_app'::regrole=ANY(p.polroles)) <> 2
+       OR has_table_privilege('pilot_worker','app.memory_review','SELECT,INSERT,UPDATE,DELETE')
+       OR has_table_privilege('pilot_worker','app.memory_usage','SELECT,INSERT,UPDATE,DELETE')
+       OR has_table_privilege('pilot_app','app.memory_review','DELETE,TRUNCATE')
+       OR has_table_privilege('pilot_app','app.memory_usage','DELETE,TRUNCATE')
+       OR has_column_privilege('pilot_app','app.memory_review','auth_version','UPDATE')
+       OR NOT has_column_privilege('pilot_app','app.memory_review','payload','UPDATE')
+       OR NOT has_column_privilege('pilot_app','app.memory_usage','cost','UPDATE')
+       OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='app.employee_binding'::regclass
+                      AND tgname='employee_binding_cancel_reviews' AND tgenabled IN ('A','O'))
+    THEN RAISE EXCEPTION '整理任务、用量或停用清理权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

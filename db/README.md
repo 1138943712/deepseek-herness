@@ -43,3 +43,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 受限作业以 `pilot_worker` 身份定时调用 `SELECT app.prune_memory()`。函数返回直接删除的版本与清空的过期摘录数量，级联处理不重复计数。检查 30 天未确认的待观察记录、30 天的原话摘录和连续停用 7 天的账号。重新启用前补处理超期项。
 
 在无记忆数据且两名员工启用的独立测试库执行 [memory.sql](../tests/database/memory.sql) 验证双账号同号、历史撤回与清理期限，所有写入回滚。[reinstall.sql](../tests/database/reinstall.sql) 另含重装、带 v1 业务记录升级和重入。停止相关服务后，只有五张记忆表全部为空时，才可通过 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-memory.sql` 撤回 v2，保留 v1。若需要继续撤回 v1，再按上节空库条件执行。
+
+## 整理任务和用量
+
+[增量迁移 3](./migrations/003-review.sql) 在 v2 之后建立整理任务与逐次用量。业务层仅提交本地过滤后的候选对象。数据库限制为 1 至 16 项，处理中的任务必须有租约，完成、跳过、失败和取消都必须清空候选和租约。停用账号会在同一事务中取消未结束的任务。重新启用不会恢复旧任务。用量以尝试序号去重，未确认的 token 数和费用保存为 NULL。
+
+[review.sql](../tests/database/review.sql) 在没有整理任务的独立测试集群执行，使用合成候选并回滚全部写入。它验证状态、授权、计量和清除规则，不连接模型。完整的 [reinstall.sql](../tests/database/reinstall.sql) 同时验证带 v2 数据的升级。停止整理服务并确认两张表都为空后，使用 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-review.sql` 单独撤回 v3，保留 v2 和 v1。已存在任务或用量时保留数据并向前修复。

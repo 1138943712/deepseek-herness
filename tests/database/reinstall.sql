@@ -10,15 +10,26 @@ END $$;
 \ir ../../db/migrate.sql
 SELECT set_config('test.first_install', 'app.asset'::regclass::oid::text, false);
 SELECT set_config('test.first_memory', 'app.memory_version'::regclass::oid::text, false);
+SELECT set_config('test.first_review', 'app.memory_review'::regclass::oid::text, false);
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF current_setting('test.first_install') <> 'app.asset'::regclass::oid::text
        OR current_setting('test.first_memory') <> 'app.memory_version'::regclass::oid::text
+       OR current_setting('test.first_review') <> 'app.memory_review'::regclass::oid::text
        OR (SELECT count(*) FROM app.employee_binding) <> 2
     THEN RAISE EXCEPTION '重入重建了表或重复登记员工'; END IF;
 END $$;
 \ir rls.sql
 \ir memory.sql
+\ir review.sql
+\ir ../../db/rollback-review.sql
+\ir ../../db/rollback-review.sql
+DO $$ BEGIN
+    IF current_setting('test.first_memory') <> 'app.memory_version'::regclass::oid::text
+       OR to_regclass('app.memory_review') IS NOT NULL OR to_regclass('app.memory_usage') IS NOT NULL
+       OR (SELECT count(*) FROM app.schema_migration) <> 2
+    THEN RAISE EXCEPTION '整理回退未保留 v2 或残留 v3 对象'; END IF;
+END $$;
 \ir ../../db/rollback-memory.sql
 \ir ../../db/rollback-memory.sql
 DO $$ BEGIN
@@ -40,6 +51,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-review.sql
 \ir ../../db/rollback-memory.sql
 INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,byte_size,width,height)
 VALUES (101,801,gen_random_uuid(),repeat('a',64),80,2,2);
@@ -55,4 +67,13 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
-\echo 'PASS 安装、重入、v2 和 v1 独立回退、重装、带数据升级和记忆隔离测试'
+\ir ../../db/rollback-review.sql
+INSERT INTO app.memory_version(employee_id,memory_id,version_no,status_code,kind_code,topic_code,rule_text,support_count)
+VALUES (101,812,1,20,10,10,'合成清单',2);
+\ir ../../db/migrate.sql
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.memory_version WHERE employee_id=101 AND memory_id=812 AND rule_text='合成清单')
+    THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
+END $$;
+\ir review.sql
+\echo 'PASS 安装、重入、v3 到 v1 独立回退、重装、带数据升级和隔离测试'
