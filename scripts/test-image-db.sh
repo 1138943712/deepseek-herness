@@ -44,6 +44,7 @@ run_sql /opt/pilot/tests/database/reinstall.sql
 query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
+run_sql /opt/pilot/db/rollback-image-failure.sql
 run_sql /opt/pilot/db/rollback-image.sql
 query_db <<'SQL'
 CREATE TABLE app.image_quota(dummy integer);
@@ -101,10 +102,12 @@ second=$!
 wait "$first"
 wait "$second"
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-image-failure.sql
 if run_sql /opt/pilot/db/rollback-image.sql >/dev/null 2>&1; then
   echo '已有尝试却未阻止降级' >&2
   exit 1
 fi
+run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND batch_id IS NOT NULL)<>1

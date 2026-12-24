@@ -63,3 +63,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 运行 `node --test tests/database/image-codes.test.ts` 核对共享字典、列约束和中文注释。运行 `sh scripts/test-image-db.sh` 验证[状态、隔离和计费](../tests/database/image.sql)、重新安装、带数据升级、迁移中断、双进程名额争用和回退保护。脚本只创建并清理无外网的临时数据库，使用合成数据、临时凭据，全程无服务商调用。
 
 停写并备份后，只有 v4 未产生记录且额度未调整时，才能运行 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-image.sql` 撤回 v4。回退后保留 v3 的记忆、素材和授权。已产生任务、尝试或回执时保持停发，保留现有版本，核对原单后前向修复。
+
+## 停用账号的在途失败处理
+
+[增量迁移 5](./migrations/005-image-failure.sql) 增加受限函数，不修改已存数据。普通策略对停用账号隐藏所有结束任务。核对进程设置本人身份和事务级 `app.reconcile=1` 后，可在持有有效租约时调用 `app.fail_disabled_image(task_id,execution_id,reason)`。只有在提交前确认因撤权或配置不可用而未发出，或已有原单且服务商明确拒绝时，才记录失败并在同一事务追加审计。回执不明时继续按原单核对。
+
+停止依赖该函数的后台并保留恢复点后，可执行 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-image-failure.sql` 退回 v4。任务、成品、额度与审计原样保留。需回退到更早版本时再按上节的空任务限制执行。

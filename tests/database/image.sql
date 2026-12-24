@@ -222,5 +222,58 @@ BEGIN
     q.upper_cost:=NULL;
     IF app.image_limit(q,day_key)<>50340 THEN RAISE EXCEPTION '金额上界未知仍通过'; END IF;
 END $$;
+
+-- v5 限定停用员工、原提交执行者和当前租约，不允许把未知原单标记为明确失败。
+SET LOCAL ROLE pilot_app;
+SELECT set_config('app.employee_id','102',true);
+DO $$ DECLARE
+    id uuid;
+    executor uuid:=gen_random_uuid();
+BEGIN
+    UPDATE app.image_task SET execution_id=executor,lease_until=clock_timestamp()+interval '30 seconds'
+        WHERE employee_id=102 AND stage_code=10 RETURNING task_id INTO STRICT id;
+    PERFORM set_config('test.failing',id::text,true);
+    PERFORM set_config('test.executor',executor::text,true);
+    IF app.reserve_image(id,executor,gen_random_uuid(),'mock','test',repeat('7',64),'[]')<>200
+    THEN RAISE EXCEPTION '模拟预占失败'; END IF;
+    PERFORM set_config('app.reconcile','1',true);
+    BEGIN
+        PERFORM app.fail_disabled_image(id,executor,40301);
+        RAISE EXCEPTION '启用账号能走停用写入入口';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+UPDATE app.employee_binding SET status_code=20 WHERE employee_id=102;
+SET LOCAL ROLE pilot_app;
+DO $$ DECLARE
+    id uuid:=current_setting('test.failing')::uuid;
+    executor uuid:=current_setting('test.executor')::uuid;
+BEGIN
+    BEGIN
+        PERFORM app.fail_disabled_image(id,gen_random_uuid(),40301);
+        RAISE EXCEPTION '非当前执行者能写失败';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+    BEGIN
+        PERFORM app.fail_disabled_image(current_setting('test.b_image')::uuid,current_setting('test.b_execution')::uuid,40030);
+        RAISE EXCEPTION '回执冲突仍能判定失败';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+    BEGIN
+        PERFORM app.fail_disabled_image(id,executor,40030);
+        RAISE EXCEPTION '缺少原单仍能判定明确拒绝';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+    PERFORM app.fail_disabled_image(id,executor,40301);
+    IF EXISTS (SELECT 1 FROM app.image_task WHERE task_id=id)
+    THEN RAISE EXCEPTION '结束的任务对停用账号可见'; END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.image_task t JOIN app.audit_event e
+       ON t.employee_id=e.employee_id AND t.task_id::text=e.object_id
+       WHERE t.task_id=current_setting('test.failing')::uuid AND t.employee_id=102
+         AND t.stage_code=50 AND t.result_code=20 AND t.failure_code=40301
+         AND e.request_id=current_setting('test.executor')::uuid AND e.audit_action_code=70
+         AND e.audit_outcome_code=30 AND e.reason_code=40301)
+    THEN RAISE EXCEPTION '停用失败未关闭任务或缺少同事务审计'; END IF;
+END $$;
 ROLLBACK;
-\echo 'PASS 20 种组合、跨账号隔离、冻结、保全、原单、额度与超额结算'
+\echo 'PASS 20 种组合、跨账号隔离、冻结、保全、停用后终止、原单、额度与超额结算'
