@@ -1,0 +1,29 @@
+# 仅用于未接入真实模型的本机验证。禁用会话贡献和自动标题请求。
+- id: workspace-controller
+  config:
+    documentsDirectory: /home/node/workspace
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: session-title-llm
+  disabled: true
+- id: llm-pi-ai
+  config:
+    providers:
+      local-mock:
+        api: openai-completions
+        baseURL: http://127.0.0.1:19090/v1
+        apiKeyEnv: PILOT_MOCK_PLACEHOLDER
+        retryPolicy:
+          mode: normal
+          maxRetries: 0
+        models:
+          - id: local-chat
+            input: [text, image]
+- id: agent-default-model
+  config:
+    provider: local-mock
+    model: local-chat
+- insert:
+    - id: enterprise-phase-one
+      name: /opt/pilot/dist/plugins/harness/phase-one.js

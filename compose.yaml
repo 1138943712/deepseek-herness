@@ -1,0 +1,81 @@
+name: dsh-enterprise-pilot
+
+x-isolation: &isolation
+  user: "1000:1000"
+  init: true
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  tmpfs:
+    - /tmp:mode=1777,size=256m
+  pids_limit: 256
+
+x-health: &health
+  interval: 15s
+  start_period: 30s
+  start_interval: 2s
+  timeout: 5s
+  retries: 3
+
+x-web: &web
+  <<: *isolation
+  image: dsh-enterprise-pilot-web:0.1.0
+  network_mode: none
+  healthcheck:
+    <<: *health
+    test: ["CMD", "node", "/opt/pilot/dist/apps/pilot/health.js", "web"]
+
+x-entry: &entry
+  <<: *isolation
+  image: dsh-enterprise-pilot-entry:0.1.0
+  healthcheck:
+    <<: *health
+    test: ["CMD", "node", "health.js", "entry"]
+
+services:
+  web-a:
+    <<: *web
+    build:
+      context: .
+      target: workspace
+    environment: {PILOT_SLOT: a}
+    volumes:
+      - home-a:/home/node
+      - relay-a:/run/relay
+  web-b:
+    <<: *web
+    pull_policy: never
+    environment: {PILOT_SLOT: b}
+    volumes:
+      - home-b:/home/node
+      - relay-b:/run/relay
+  entry-a:
+    <<: *entry
+    environment: {PILOT_SLOT: a}
+    build:
+      context: .
+      target: entry
+    depends_on:
+      web-a: {condition: service_healthy}
+    networks: [entry-a]
+    ports: ["127.0.0.1:18681:8080"]
+    volumes: ["relay-a:/run/relay:ro"]
+  entry-b:
+    <<: *entry
+    environment: {PILOT_SLOT: b}
+    pull_policy: never
+    depends_on:
+      web-b: {condition: service_healthy}
+    networks: [entry-b]
+    ports: ["127.0.0.1:18682:8080"]
+    volumes: ["relay-b:/run/relay:ro"]
+
+networks:
+  entry-a:
+  entry-b:
+
+volumes:
+  home-a:
+  home-b:
+  relay-a:
+  relay-b:
