@@ -11,5 +11,5 @@
     "outDir": "dist",
     "skipLibCheck": true
   },
-  "include": ["plugins/**/*.ts", "tests/**/*.ts", "apps/**/*.ts"]
+  "include": ["plugins/**/*.ts", "tests/**/*.ts", "apps/**/*.ts", "scripts/**/*.ts"]
 }
