@@ -8,7 +8,7 @@
 
 本机使用免密备份。运行 `node scripts/pilot-backup.ts --pause-and-backup` 会短暂停写并重启原服务。使用 `node scripts/pilot-restore-drill.ts --isolated 恢复点编号` 在独立 Docker 副本还原和演练。脚本不会覆盖在用库，账号配置和服务商密钥单独保管。
 
-两次真实验收名额均已使用，付费提交已关闭。现在发送新生图指令会走模拟流程，既有真实图片仍可访问。普通聊天使用本机模拟服务。DeepSeek 对筛选后的偏好片段进行复核，见[第三阶段运行与验收](./第三阶段本机运行与验收.md)。新安装默认关闭外发。试点只使用合成数据。
+本机两个测试账号已启用[真实 DeepSeek 文字对话](./DeepSeek真实对话与双账号验收.md)，登录后可在顶栏确认 `DeepSeek · deepseek-flash`。普通对话和[记忆复核](./第三阶段本机运行与验收.md)分别开关、分别计量。新安装默认关闭外发。请只用合成数据试用。生图的两次真实验收名额已使用，新生图指令仍走模拟流程，原有两张成品可继续访问。
 
 服务启动后，在 Mac 上双击[查看测试账号.command](./查看测试账号.command)查看本机密码，双击[打开工作区.command](./打开工作区.command)打开两套入口。A 使用 `pilot-a` 访问 `http://127.0.0.1:18681/portal`，B 使用 `pilot-b` 访问 `http://localhost:18682/portal`。请保留各自的主机名。详见[第二阶段运行与验收](./第二阶段本机运行与验收.md)。
 
@@ -34,6 +34,7 @@ git -C upstream/deepseek-harness rev-parse HEAD
 | Web 前端与对话组件 | `upstream/deepseek-harness/apps/web`、`upstream/deepseek-harness/packages/client` |
 | 命令行、宿主和工具 | `upstream/deepseek-harness/apps/cli`、`upstream/deepseek-harness/packages` |
 | 企业插件 | [本人输入与附件检查](./plugins/harness/phase-one.ts) |
+| 普通对话 | [工作区路由](./apps/pilot/model.ts)、[对话授权与上下文](./apps/gateway/chat-service.ts)、[DeepSeek 适配器](./apps/gateway/deepseek-chat.ts) |
 | 个人与生图记忆 | [会话插件](./plugins/harness/memory.ts)、[提取与召回](./packages/contracts/memory-rules.ts)、[版本与依据](./apps/gateway/memory-store.ts)、[整理队列](./apps/gateway/memory-review.ts) |
 | 生图与归档 | [生图工具](./plugins/harness/image.ts)、[请求构造器](./apps/gateway/image-builder.ts)、[Grsai 适配器](./apps/gateway/grsai.ts)、[异步执行](./apps/gateway/image-runner.ts)、[私有归档](./apps/gateway/image-archive.ts) |
 | 登录、素材和作业 | [企业入口](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |
