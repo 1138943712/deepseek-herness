@@ -1,0 +1,497 @@
+/** 两个入口使用相同的模板。工作区字母只供识别，身份由当前来源的会话确定。 */
+export function portal(slot: 'a' | 'b'): string {
+  const label = slot === 'a' ? 'A' : 'B'
+  const contour = slot === 'a'
+    ? 'M36 235 122 29H168L254 235H198L181 191H108L91 235Z M124 149H165L145 94Z'
+    : 'M57 29H158C252 29 251 114 210 131C264 156 244 235 166 235H57Z M112 72V111H151C184 111 185 72 151 72Z M112 152V192H158C193 192 194 152 158 152Z'
+  const lines = Array.from({ length: 22 }, (_, index) =>
+    `<path d="${contour}" transform="translate(${index * 2.5} ${-index * 1.6})" opacity="${0.17 + index * 0.035}"/>`).join('')
+  const mark = '<svg aria-hidden="true" viewBox="0 0 28 28" fill="currentColor"><path d="M2 8 14 1l12 7-12 7zM2 12l12 7 12-7v5l-12 7-12-7z"/></svg>'
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作区 ${label} · DSH 企业版</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17223c;background:#f1f4f9;--blue:#244ed9;--line:#dce3ee;--muted:#596982}
+body,h1,h2,h3,p{margin:0}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit}
+button,a,input::file-selector-button{cursor:pointer}
+button,input{border-radius:9px;border:1px solid var(--line);padding:9px 13px;background:white}
+button:hover:enabled{background:#f0f4fb}
+button:disabled{cursor:default;opacity:.5}
+button.primary{border-color:transparent;background:var(--blue);color:white;font-weight:600}
+button.primary:hover:enabled{background:#183fbe}
+:focus-visible{outline:3px solid #718ff9;outline-offset:3px}
+input{width:100%;min-width:0;height:44px}
+input:focus{border-color:var(--blue)}
+input::placeholder{color:#8491a6}
+label{display:block;font-weight:550;margin:17px 0 6px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+.muted,small{color:var(--muted)}
+svg{display:block;width:20px;height:20px;flex:none}
+.brand,header,.row,footer,li{display:flex;align-items:center;gap:10px}
+.brand{font-size:16px;font-weight:650;letter-spacing:.02em;white-space:nowrap}
+.brand svg{width:26px;height:26px}
+.spread{justify-content:space-between}
+.center{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px}
+.panel{width:min(100%,850px);background:white;border-radius:22px;display:grid;grid-template-columns:43% 57%;overflow:hidden;box-shadow:0 22px 65px #213c7414,0 2px 8px #20345a08}
+.cover{display:flex;flex-direction:column;justify-content:space-between;color:white;background:linear-gradient(145deg,#13286e,#244cce 62%,#4074f3);padding:34px}
+.cover h2{font-size:24px;font-weight:550}
+.cover .art{width:100%;height:auto;margin:12px 0}
+.cover p{opacity:.86;margin-top:4px;font-size:13px}
+#signIn{display:flex;flex-direction:column;justify-content:center;padding:56px clamp(32px,6vw,70px) 32px}
+h1{font-size:28px;letter-spacing:-.02em;font-weight:650;margin-bottom:4px}
+#signIn>p.muted{margin-bottom:13px}
+#login{margin-top:26px;height:45px;font-size:15px}
+.notice{min-height:22px;margin-top:10px;color:#b02834;overflow-wrap:anywhere;font-size:13px}
+#desk{height:100vh;height:100dvh;display:flex;flex-direction:column;background:white}
+header{flex:none;padding:0 16px;height:48px;border-bottom:1px solid var(--line)}
+header .brand{font-size:14px;gap:7px}
+header .brand svg{color:var(--blue);width:22px;height:22px}
+header button,.quiet{flex:none;border:0;background:transparent;padding:6px 9px;font-size:13px}
+#identity{margin-left:auto;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#files{display:flex;align-items:center;gap:5px;border:1px solid var(--line)}
+#files svg{width:16px;height:16px}
+#frameBox{position:relative;flex:1;min-height:0}
+iframe{display:block;border:none;width:100%;height:100%}
+#opening{position:absolute;inset:0;background:white;display:grid;place-items:center}
+dialog{width:min(100%,440px);max-width:100%;max-height:none;height:100%;padding:0;border:0;margin:0 0 0 auto;color:inherit;box-shadow:-10px 0 48px #122d5521}
+dialog[open]{display:flex;flex-direction:column}
+dialog::backdrop{background:#10234242}
+dialog>section,dialog>footer,dialog>form{padding:18px 24px}
+dialog h2{font-size:20px}
+dialog h3{font-size:15px;font-weight:600}
+dialog .quiet{font-size:20px;line-height:1.2}
+#addFile{border-block:1px solid var(--line);background:#f8faff}
+#addFile label:first-child{margin-top:0}
+#assetFile{padding:6px;line-height:30px;font-size:13px}
+input::file-selector-button{border:none;color:#2446b8;background:#eef3ff;padding:7px 10px;margin-right:9px;border-radius:5px}
+#addFile .row{margin-top:16px}
+#upload{padding:7px 17px}
+#fileNote{margin-top:6px}
+#fileNote:empty{min-height:0;margin:0}
+#fileNote.ok{color:#116b52}
+#library{flex:1;min-height:100px;overflow:auto}
+ul{margin:8px 0 0;padding:0;list-style:none}
+li{gap:13px;padding:13px 0;border-bottom:1px solid #edf0f5}
+li img{width:54px;height:54px;object-fit:contain;border-radius:7px;background:#f1f4fa}
+li strong{display:block;font:600 14px/1.65 ui-monospace,monospace}
+li button{margin-left:auto;font-size:13px;padding:6px 12px}
+#empty{text-align:center;padding:34px 0}
+footer{border-top:1px solid var(--line);font-size:13px}
+@media(max-width:680px){
+  .center{padding:16px}
+  .panel{display:block;max-width:410px;border-radius:17px}
+  .cover{position:relative;padding:20px 24px;overflow:hidden}
+  .cover h2{margin-top:20px;font-size:19px}
+  .cover .art{position:absolute;width:138px;right:8px;top:0;opacity:.85}
+  .cover p{display:none}
+  #signIn{padding:28px 24px 14px}
+  h1{font-size:23px}
+  input{font-size:16px}
+  header{gap:5px;padding:0 8px}
+  #identity{min-width:0;font-size:12px}
+  header button{padding:6px}
+  dialog>section,dialog>footer,dialog>form{padding:14px 18px}
+}
+@media(max-height:560px){dialog[open]{display:block;overflow:auto}#library{overflow:visible}}
+</style>
+</head>
+<body>
+<div id="checking" class="center muted" role="status">正在核对登录状态…</div>
+<main id="gate" class="center" hidden>
+  <div class="panel">
+    <section class="cover">
+      <div class="brand">${mark} DSH 企业版</div>
+      <svg class="art" aria-hidden="true" viewBox="0 -22 340 276" fill="none" stroke="#e2eeff" stroke-width="1.15" stroke-linejoin="round">${lines}</svg>
+      <div><h2>工作区 ${label}</h2><p>本机测试环境</p></div>
+    </section>
+    <form id="signIn" method="post">
+      <h1>登录工作台</h1><p class="muted">请使用此工作区绑定的企业账号。</p>
+      <label for="username">账号</label>
+      <input id="username" name="username" autocomplete="username" required spellcheck="false" autocapitalize="none" placeholder="输入账号">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
+      <button id="login" class="primary" type="submit">登录</button>
+      <p id="loginNote" class="notice" role="alert"></p>
+    </form>
+  </div>
+</main>
+<main id="desk" hidden>
+  <header>
+    <div class="brand">${mark}工作区 ${label}</div>
+    <span id="identity" class="muted"></span>
+    <button id="files" aria-haspopup="dialog" aria-controls="drawer">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/><path d="M2 10h20"/></svg>
+      文件
+    </button>
+    <button id="logout" type="button">退出</button>
+  </header>
+  <div id="frameBox"><p id="opening" class="muted" role="status">正在打开工作区…</p></div>
+</main>
+<dialog id="drawer" aria-labelledby="drawerTitle">
+  <section class="row spread"><h2 id="drawerTitle">我的文件</h2><button id="close" class="quiet" aria-label="关闭文件抽屉">×</button></section>
+  <form id="addFile" method="post">
+    <label for="assetId">素材编号</label>
+    <input id="assetId" inputmode="numeric" maxlength="12" required pattern="[1-9][0-9]{0,11}" placeholder="1–12 位正整数" title="请输入 1–12 位正整数">
+    <label for="assetFile">图片文件</label>
+    <input id="assetFile" type="file" accept="image/png,.png" required>
+    <div class="row spread"><small>仅支持 PNG，最大 2 MiB</small><button id="upload" type="submit" class="primary">上传</button></div>
+    <p role="status" id="fileNote" class="notice"></p>
+  </form>
+  <section id="library">
+    <div class="row spread"><h3>私有素材</h3><span id="total" class="muted"></span></div>
+    <p id="empty" role="status" class="muted"></p>
+    <ul id="list"></ul>
+  </section>
+  <footer class="spread">
+    <button id="previous">上一页</button><span id="page" class="muted"></span><button id="next">下一页</button>
+  </footer>
+</dialog>
+<script>(${mountPortal.toString()})()</script>
+</body>
+</html>`
+}
+
+/** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
+function mountPortal(): void {
+  // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
+  if (window.parent !== window) {
+    window.parent.postMessage('portal:expired', location.origin)
+    return
+  }
+  function get<T extends HTMLElement>(id: string, type: new () => T): T {
+    const node = document.getElementById(id)
+    if (!(node instanceof type)) throw new Error('页面未能加载，请刷新。')
+    return node
+  }
+  const byId = (id: string) => get(id, HTMLElement)
+  const signIn = get('signIn', HTMLFormElement)
+  const username = get('username', HTMLInputElement)
+  const password = get('password', HTMLInputElement)
+  const login = get('login', HTMLButtonElement)
+  const loginNote = byId('loginNote')
+  const desk = byId('desk')
+  const frameBox = byId('frameBox')
+  const drawer = get('drawer', HTMLDialogElement)
+  const fileForm = get('addFile', HTMLFormElement)
+  const assetId = get('assetId', HTMLInputElement)
+  const assetFile = get('assetFile', HTMLInputElement)
+  const upload = get('upload', HTMLButtonElement)
+  const note = byId('fileNote')
+  const list = byId('list')
+  const empty = byId('empty')
+  const previous = get('previous', HTMLButtonElement)
+  const next = get('next', HTMLButtonElement)
+  const channel = new BroadcastChannel('dsh-portal')
+  let session = new AbortController()
+  let csrf = ''
+  let identity: string | null = null
+  let page = 1
+  let listVersion = 0
+  let checking = false
+  const links = new Set<string>()
+
+  function clearFiles(): void {
+    listVersion++
+    links.forEach(link => URL.revokeObjectURL(link))
+    links.clear()
+    list.replaceChildren()
+    for (const id of ['total', 'page', 'empty']) byId(id).textContent = ''
+    previous.disabled = next.disabled = true
+  }
+
+  function reset(): void {
+    session.abort()
+    session = new AbortController()
+    csrf = ''
+    identity = null
+    checking = false
+    frameBox.querySelector('iframe')?.remove()
+    desk.hidden = true
+    byId('identity').textContent = ''
+    byId('gate').hidden = true
+    byId('checking').hidden = false
+    drawer.close()
+    clearFiles()
+    signIn.reset()
+    fileForm.reset()
+    note.textContent = loginNote.textContent = ''
+    login.disabled = upload.disabled = false
+  }
+
+  function showLogin(message: string): void {
+    byId('checking').hidden = true
+    byId('gate').hidden = false
+    loginNote.textContent = message
+    username.focus()
+  }
+
+  function record(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+  }
+  const invalid = '服务响应异常，请刷新后重试。'
+  const expired = '登录已失效，请重新登录。'
+  const validId = /^[1-9][0-9]{0,11}$/
+  const message = (error: unknown) => error instanceof Error ? error.message : invalid
+
+  // 请求和当前会话一起失效。所有写操作只发送一次。
+  async function request(path: string, init: RequestInit = {}, binary = false): Promise<unknown> {
+    const signal = AbortSignal.any([session.signal, AbortSignal.timeout(15_000)])
+    const headers = new Headers(init.headers)
+    if (init.method === 'POST') headers.set('X-CSRF-Token', csrf)
+    const response = await fetch('/api/v1/' + path, { ...init, headers, signal,
+      credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store' })
+      .catch(() => { throw new Error('连接中断，请刷新核对处理结果。') })
+    signal.throwIfAborted()
+    if (response.status === 401 && identity !== null) {
+      reset()
+      void sync(expired)
+      throw new Error(expired)
+    }
+    const type = response.headers.get('content-type')?.split(';')[0]
+    if (binary && response.ok && (type?.startsWith('image/') ||
+      (path.endsWith('/download') && type === 'application/octet-stream'))) {
+      const file = await response.blob()
+      signal.throwIfAborted()
+      return file
+    }
+    const envelope: unknown = await response.json().catch(() => null)
+    signal.throwIfAborted()
+    if (!record(envelope) || typeof envelope.message !== 'string') throw new Error(invalid)
+    if (!response.ok || envelope.code !== 200 || binary) throw new Error(envelope.message || invalid)
+    if (!('data' in envelope)) throw new Error(invalid)
+    return envelope.data
+  }
+
+  function openWorkspace(name: string): void {
+    identity = name
+    byId('identity').textContent = name
+    byId('checking').hidden = byId('gate').hidden = true
+    desk.hidden = false
+    byId('opening').hidden = false
+    byId('opening').textContent = '正在打开工作区…'
+    const frame = document.createElement('iframe')
+    frame.id = 'workspace'
+    frame.title = '对话工作区'
+    frame.src = '/'
+    frame.addEventListener('load', () => {
+      if (!frame.isConnected) return
+      if (frame.contentDocument?.contentType === 'application/json') {
+        byId('opening').textContent = '工作区暂时不可用，请刷新后重试。'
+        byId('opening').hidden = false
+        void sync()
+      } else byId('opening').hidden = true
+    })
+    frameBox.append(frame)
+  }
+
+  async function sync(reason = ''): Promise<void> {
+    if (checking) return
+    checking = true
+    const current = session
+    try {
+      const data = await request('session')
+      if (current.signal.aborted) return
+      if (!record(data) || typeof data.csrf !== 'string' || !data.csrf ||
+        !(data.username === null || (typeof data.username === 'string' && data.username))) throw new Error(invalid)
+      if (identity !== null && identity !== data.username) {
+        reset()
+        reason = expired
+      }
+      csrf = data.csrf
+      if (data.username === null) showLogin(reason)
+      else if (identity === null) openWorkspace(data.username)
+    } catch (error) {
+      if (!current.signal.aborted) {
+        reset()
+        showLogin(message(error))
+      }
+    } finally {
+      if (current === session) checking = false
+    }
+  }
+
+  signIn.onsubmit = async event => {
+    event.preventDefault()
+    if (login.disabled) return
+    const current = session
+    login.disabled = true
+    loginNote.textContent = ''
+    try {
+      if (!csrf) await sync()
+      if (!csrf || identity !== null || current.signal.aborted) return
+      await request('login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.value.trim(), password: password.value }) })
+      if (current.signal.aborted) return
+      reset()
+      await sync()
+    } catch (error) {
+      if (!current.signal.aborted) loginNote.textContent = message(error)
+    } finally {
+      if (current === session) {
+        password.value = ''
+        login.disabled = false
+      }
+    }
+  }
+
+  byId('logout').onclick = async () => {
+    const token = csrf
+    reset()
+    csrf = token
+    const current = session
+    try {
+      await request('logout', { method: 'POST' })
+      if (current.signal.aborted) return
+      channel.postMessage('logout')
+      await sync()
+    } catch {
+      if (!current.signal.aborted) {
+        csrf = ''
+        showLogin('未能确认退出。请刷新并核对登录状态。')
+      }
+    }
+  }
+  window.addEventListener('message', event => {
+    if (event.origin === location.origin && event.source === frameBox.querySelector('iframe')?.contentWindow
+      && event.data === 'portal:expired') {
+      reset()
+      showLogin(expired)
+    }
+  })
+  channel.onmessage = event => {
+    if (event.data === 'logout') {
+      reset()
+      void sync(expired)
+    }
+  }
+  window.addEventListener('pagehide', reset)
+  window.addEventListener('pageshow', event => { if (event.persisted) void sync() })
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && identity) void sync() })
+  window.setInterval(() => { if (identity) void sync() }, 15_000)
+
+  function notify(text: string, ok = false): void {
+    note.classList.toggle('ok', ok)
+    note.textContent = text
+  }
+  async function readFile(path: string, version: number): Promise<string | undefined> {
+    const file = await request(path, {}, true)
+    if (version !== listVersion) return
+    if (!(file instanceof Blob)) throw new Error(invalid)
+    const link = URL.createObjectURL(file)
+    links.add(link)
+    return link
+  }
+
+  function item(asset: unknown, version: number): HTMLLIElement {
+    if (!record(asset) || typeof asset.assetId !== 'string' || !validId.test(asset.assetId)
+      || typeof asset.publicId !== 'string' || !asset.publicId || /^\.{1,2}$/.test(asset.publicId)
+      || typeof asset.width !== 'number' || typeof asset.height !== 'number' || typeof asset.byteSize !== 'number') {
+      throw new Error(invalid)
+    }
+    const path = 'files/' + encodeURIComponent(asset.publicId)
+    const row = document.createElement('li')
+    const img = document.createElement('img')
+    img.alt = '缩略图'
+    const detail = document.createElement('div')
+    const title = document.createElement('strong')
+    title.textContent = '#' + asset.assetId
+    const size = document.createElement('small')
+    size.textContent = asset.width + ' × ' + asset.height + ' · ' + Math.ceil(asset.byteSize / 1024) + ' KiB'
+    detail.append(title, size)
+    const download = document.createElement('button')
+    download.textContent = '下载'
+    download.onclick = async () => {
+      download.disabled = true
+      try {
+        const link = await readFile(path + '/download', version)
+        if (!link) return
+        const anchor = document.createElement('a')
+        anchor.href = link
+        anchor.download = 'asset-' + asset.assetId + '.png'
+        anchor.click()
+        setTimeout(() => { URL.revokeObjectURL(link); links.delete(link) }, 1000)
+      } catch (error) {
+        if (version === listVersion) notify(message(error))
+      } finally { download.disabled = false }
+    }
+    row.append(img, detail, download)
+    void readFile(path + '/thumbnail', version).then(link => {
+      if (link) img.src = link
+    }).catch(() => { img.alt = '预览失败' })
+    return row
+  }
+
+  async function loadPage(number: number): Promise<void> {
+    clearFiles()
+    const version = listVersion
+    empty.hidden = false
+    empty.textContent = '正在加载文件…'
+    try {
+      const result = await request('assets?pageNum=' + number + '&pageSize=10')
+      if (version !== listVersion) return
+      if (!record(result) || !Array.isArray(result.list) || typeof result.total !== 'number'
+        || result.pageNum !== number || typeof result.pageSize !== 'number' || result.pageSize < 1) throw new Error(invalid)
+      const pages = Math.max(1, Math.ceil(result.total / result.pageSize))
+      list.replaceChildren(...result.list.map(asset => item(asset, version)))
+      empty.hidden = result.list.length > 0
+      empty.textContent = '还没有文件。选一张 PNG 上传后即可在这里查看。'
+      byId('total').textContent = '共 ' + result.total + ' 个'
+      byId('page').textContent = number + ' / ' + pages
+      page = number
+      previous.disabled = page <= 1
+      next.disabled = page >= pages
+      byId('library').scrollTop = 0
+    } catch (error) {
+      if (version === listVersion) empty.textContent = message(error)
+    }
+  }
+  previous.onclick = () => loadPage(page - 1)
+  next.onclick = () => loadPage(page + 1)
+  byId('files').onclick = () => {
+    drawer.showModal()
+    void loadPage(1)
+  }
+  byId('close').onclick = () => drawer.close()
+  drawer.onclose = () => {
+    clearFiles()
+    fileForm.reset()
+    notify('')
+  }
+  fileForm.onsubmit = async event => {
+    event.preventDefault()
+    if (upload.disabled) return
+    if (!validId.test(assetId.value)) {
+      notify('请输入 1–12 位正整数。')
+      return
+    }
+    const file = assetFile.files?.[0]
+    if (!file || file.type !== 'image/png' || !file.size || file.size > 2 * 1024 * 1024) {
+      notify('请选择不超过 2 MiB 的 PNG 图片。')
+      return
+    }
+    const current = session
+    upload.disabled = true
+    notify('正在上传…', true)
+    try {
+      await request('assets/' + encodeURIComponent(assetId.value), {
+        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: file,
+      })
+      if (current.signal.aborted || !drawer.open) return
+      fileForm.reset()
+      notify('上传成功。', true)
+      await loadPage(1)
+    } catch (error) {
+      if (!current.signal.aborted && drawer.open) notify(message(error))
+    } finally {
+      if (!current.signal.aborted) upload.disabled = false
+    }
+  }
+  void sync()
+}
