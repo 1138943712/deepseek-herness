@@ -1,0 +1,140 @@
+import {randomUUID} from 'node:crypto'
+import type {IncomingMessage,ServerResponse} from 'node:http'
+import type {PoolClient} from 'pg'
+import {AuditAction,AuditOutcome,Reason} from '../../packages/contracts/enums.ts'
+import {imageModel,imagePath,ImageMode,isImageInput,isImageTask,lookupKey,taskIdPattern,
+  type ImageInput,type ImageTask,type MessageKey} from '../../packages/contracts/image.ts'
+import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
+import {readInput} from './memory-api.ts'
+import {digest} from './memory-store.ts'
+import {inputDigest} from './image-builder.ts'
+import {consumed,permitted,readPolicy,type ImagePolicy} from './image-policy.ts'
+import {Rejected,type Binding,type Store} from './store.ts'
+
+const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
+  ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
+  ' t.failure_code AS "failureCode", t.output_asset_id::text AS "assetId", f.public_id AS "publicId",'+
+  ' t.created_at AS "createdAt", t.execution_mode_code AS "executionModeCode", t.input_type_code AS "inputTypeCode",'+
+  ' t.progress, COALESCE(a.memory_refs,\'[]\'::jsonb) AS "memoryRefs", t.model_id AS "modelId"'
+const source=' FROM app.image_task t LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)'+
+  ' LEFT JOIN app.image_attempt a ON (t.employee_id,t.task_id)=(a.employee_id,a.task_id) WHERE t.employee_id=$1 '
+const keys=(input:MessageKey)=>[digest('chat',input.sessionId),digest('chat',input.sessionId,input.sourceMessageId)]
+const original=' AND t.session_key=$2 AND t.event_key=$3 AND t.output_no=1'
+
+function decode(row:unknown):ImageTask {
+  if(!row) throw new Rejected(Reason.NotFound)
+  if(!isImageTask(row)) throw new Rejected(Reason.Unavailable)
+  return row
+}
+async function get(db:PoolClient,employee:string,by:string|MessageKey) {
+  const result=await db.query('SELECT row_to_json(s) AS task FROM (SELECT '+projection+source+
+    (typeof by==='string'?' AND t.task_id=$2':original)+') s',[employee,...typeof by==='string'?[by]:keys(by)])
+  return decode(result.rows[0]?.task)
+}
+async function list(db:PoolClient,employee:string,cursor:string|null) {
+  let filter=''
+  if(cursor) {
+    await get(db,employee,cursor)
+    filter=' AND (t.created_at,t.task_id)<(SELECT created_at,task_id FROM app.image_task WHERE employee_id=$1 AND task_id=$2)'
+  }
+  const result=await db.query('SELECT row_to_json(s) AS task FROM (SELECT '+projection+source+filter+
+    ' ORDER BY t.created_at DESC,t.task_id DESC LIMIT 21) s',cursor?[employee,cursor]:[employee])
+  const items=result.rows.slice(0,20).map(x=>decode(x.task))
+  return {items,nextCursor:result.rows.length>20 ? items[19].taskId:null}
+}
+
+export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,policy:ImagePolicy,verified:boolean) {
+  const {employeeId:id}=who
+  const [session,event]=keys(input)
+  const ref=input.referenceAssetIds[0]??null
+  const version:string|null=ref?(await db.query('SELECT sha256 FROM app.asset WHERE employee_id=$1 AND asset_id=$2',
+    [id,ref])).rows[0]?.sha256??null:null
+  if(ref&&!version) throw new Rejected(Reason.NotFound)
+  const fingerprint=inputDigest(input,version)
+  await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[id])
+  const prior=await db.query('SELECT t.fingerprint FROM app.image_task t WHERE t.employee_id=$1'+original,[id,session,event])
+  if(prior.rowCount) {
+    if(prior.rows[0].fingerprint!==fingerprint) throw new Rejected(Reason.Conflict)
+    return {task:await get(db,id,input),created:false}
+  }
+  if(!verified) throw new Rejected(Reason.Forbidden)
+  if(policy.mode===ImageMode.Live) {
+    if(!permitted(id,input,version,policy)) throw new Rejected(Reason.Forbidden)
+    if(consumed(id)) throw new Rejected(Reason.OverLimit)
+    const decision=(await db.query('SELECT app.check_image_quota() AS code')).rows[0]?.code
+    if(decision!==200) throw new Rejected(decision===42940?Reason.OverLimit:Reason.LimitUnavailable)
+  }
+  const task=randomUUID()
+  await db.query('INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,'+
+    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code) '+
+    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10)',
+    [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version])
+  return {task:await get(db,id,task),created:true}
+}
+
+const hints:Record<number,string>={
+  40001:'请核对生图参数',40030:'当前模型不支持该组合',40101:'请重新登录',40301:'没有生图或素材外发权限',
+  40401:'找不到该内容',40901:'同一原消息已有其他参数的任务',42940:'额度不足',50340:'暂时无法核算额度',
+}
+
+/** POST 仅在与插件独享的 Unix 连接接受。浏览器只能查询，不接受员工、模型或任意提示词。 */
+export function imageApi(store:Store,wake:()=>void) {
+  const proofs=new Map<string,number>()
+  const proof=(who:Binding,input:ImageInput)=>digest(who.employeeId,String(who.version),...keys(input),inputDigest(input,null))
+  function authorize(who:Binding,sessionId:string,eventId:string,text:string) {
+    const intent=parseImageIntent(text)
+    if(!intent) return
+    for(const [key,expiry] of proofs) if(expiry<=Date.now()) proofs.delete(key)
+    proofs.set(proof(who,{...intent,sessionId,sourceMessageId:eventId,outputIndex:1,
+      inputTypeCode:intent.referenceAssetIds.length?20:10}),Date.now()+60000)
+  }
+  async function handle(req:IncomingMessage,res:ServerResponse,url:URL,binding?:Binding) {
+    const request=randomUUID()
+    res.setHeader('X-Request-Id',request)
+    res.setHeader('Cache-Control','private, no-store')
+    const send=(status:number,data:unknown,message:string,code=200)=>res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'})
+      .end(JSON.stringify({code,data,message}))
+    const write=req.method==='POST'
+    const action=write?AuditAction.ImageSubmit:AuditAction.Reconcile
+    const who=binding??await store.current()
+    try {
+      if(!who) throw new Rejected()
+      const {pathname,searchParams:q}=url
+      if(write) {
+        if(binding || pathname!==imagePath || q.size) throw new Rejected(Reason.Forbidden)
+        const input=await readInput(req)
+        if(!isImageInput(input)) throw new Rejected(Reason.InvalidField)
+        const key=proof(who,input)
+        const result=await store.transaction(who,async db=>{
+          const entry=await registerImage(db,who,input,readPolicy(),(proofs.get(key)??0)>Date.now())
+          await db.query('SELECT app.audit($1,$2,10,$3,NULL)',[request,action,entry.task.taskId])
+          return entry
+        })
+        proofs.delete(key)
+        send(result.created?202:200,result.task,result.created?'生图任务已登记':'已找到原任务')
+        if(result.created) wake()
+        return
+      }
+      if(req.method!=='GET') throw new Rejected(Reason.InvalidField)
+      const data=await store.transaction(who,async db=>{
+        const id=who.employeeId
+        if(pathname===imagePath+'/mode' && !q.size) return {executionModeCode:readPolicy().mode}
+        if(pathname===imagePath && (q.size===0 || q.size===1 && taskIdPattern.test(q.get('cursor')??'')))
+          return list(db,id,q.get('cursor'))
+        const key=pathname===imagePath+'/lookup'?lookupKey(q):pathname.slice(imagePath.length+1)
+        if(!key || typeof key==='string' && (q.size||!taskIdPattern.test(key))) throw new Rejected(Reason.InvalidField)
+        const task=await get(db,id,key)
+        await db.query('SELECT app.audit($1,$2,10,$3,NULL)',[request,action,task.taskId])
+        return task
+      })
+      send(200,data,'查询成功')
+    } catch(e) {
+      req.resume()
+      const code=e instanceof Rejected?e.code:Reason.Unavailable
+      if(who) await store.audit(who,request,action,AuditOutcome.Denied,code).catch(()=>console.error('生图审计失败',request))
+      send(Math.floor(code/100),null,hints[code]??'暂时无法核实，请查原单',code)
+    }
+  }
+  return {authorize,handle}
+}
+export type ImageApi=ReturnType<typeof imageApi>
