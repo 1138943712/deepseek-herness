@@ -64,6 +64,12 @@ test('只向固定 IP 与原 TLS 主机发无凭据的 GET，保留 PNG 像素�
   assert.deepEqual(await sharp(raw).raw().toBuffer(), await sharp(result.bytes).raw().toBuffer())
   const plain = await fixture().png().toBuffer()
   assert.deepEqual((await downloadImage(source, resolve, async () => response(plain))).bytes, plain)
+  const shard = source.replace('file1.', 'file8.')
+  assert.deepEqual((await downloadImage(shard, resolve, async options => {
+    assert.equal(options.servername, 'file8.aitohumanize.com')
+    return response(plain)
+  })).bytes, plain)
+  await assert.rejects(downloadImage(shard.replace('file8.', 'file80.'), resolve, async () => response(plain)), invalid)
 })
 
 test('系统全为虚拟地址时仅将域名交给指定 DoH，校验证书和问题、答案、真实连接，绝不直连虚拟地址', async () => {

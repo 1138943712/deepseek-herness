@@ -8,7 +8,8 @@ import sharp from 'sharp'
 import { pngLimits, validDimensions } from '../../packages/contracts/assets.ts'
 
 const maxBytes = 8 * 1024 * 1024
-const allowedHosts = new Set(['file1.aitohumanize.com'])
+// 仅包含协议示例与已从认证原单核实的具体存储节点，不放行通配子域。
+const allowedHosts = new Set(['file1.aitohumanize.com','file8.aitohumanize.com'])
 const blocked = new BlockList()
 // 仅直连公网 IPv4。排除回环、私网、运营商共享、链路本地、云平台保留、测试、组播与保留网段。
 for (const [address, prefix] of [
