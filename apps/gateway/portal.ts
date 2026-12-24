@@ -119,9 +119,9 @@ ${imageStyle}
       <div><h2>工作区 ${label}</h2><p>本机测试环境</p></div>
     </section>
     <form id="signIn" method="post">
-      <h1>登录工作台</h1><p class="muted">请使用此工作区绑定的企业账号。</p>
+      <h1>登录工作台</h1><p class="muted">工作区 ${label} 仅使用 pilot-${slot} 登录，请填写终端中 ${label} 对应的密码。</p>
       <label for="username">账号</label>
-      <input id="username" name="username" autocomplete="username" required spellcheck="false" autocapitalize="none" placeholder="输入账号">
+      <input id="username" name="username" autocomplete="username" value="pilot-${slot}" required spellcheck="false" autocapitalize="none" placeholder="输入账号">
       <label for="password">密码</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
       <button id="login" class="primary" type="submit">登录</button>
@@ -250,7 +250,8 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     byId('checking').hidden = true
     byId('gate').hidden = false
     loginNote.textContent = message
-    username.focus()
+    if (username.value) password.focus()
+    else username.focus()
   }
 
   function record(value: unknown): value is Record<string, unknown> {

@@ -61,8 +61,15 @@ if (import.meta.main) {
     if (!process.stdout.isTTY) throw Error('仅允许在本机交互式终端显示初始测试密码')
     for (const slot of slots) {
       const account = credentials(slot)
-      console.log(slot.toUpperCase(), account.username, account.password)
+      const host = slot === 'a' ? '127.0.0.1:18681' : 'localhost:18682'
+      console.log('\n工作区 ' + slot.toUpperCase() + '  http://' + host + '/portal')
+      console.log('账号  ' + account.username + '\n密码  ' + account.password)
     }
+  } else if (action === 'copy-a' || action === 'copy-b') {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('仅限本机交互终端操作')
+    const slot = action === 'copy-a' ? 'a' : 'b'
+    execFileSync('/usr/bin/pbcopy', [], { input: credentials(slot).password })
+    console.log('已复制工作区 ' + slot.toUpperCase() + ' 的密码。粘贴后请用其他内容覆盖剪贴板。')
   } else if (action === 'open') {
     execFileSync('/usr/bin/open', ['http://127.0.0.1:18681/portal','http://localhost:18682/portal'])
   } else throw Error('未知操作')
