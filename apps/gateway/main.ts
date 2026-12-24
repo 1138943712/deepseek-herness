@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths } from '../../packages/contracts/session.ts'
 import { handleAssets } from './assets.ts'
+import { memoryRequest } from './memory-api.ts'
 import { createAuth } from './auth.ts'
 import { portal } from './portal.ts'
 import { createRelay } from './relay.ts'
@@ -66,6 +67,10 @@ async function serve(req: IncomingMessage, res: ServerResponse, requestId: strin
     return relay.http(req,res,session)
   }
   if (req.method !== 'GET') auth.requireCsrf(req,session)
+  if (/^\/api\/v1\/memories(?:\/|$)/.test(path)) {
+    const result=await memoryRequest(req,url,db,session,requestId)
+    return reply(res,result.data,result.message)
+  }
   if (path === authPaths.logout && req.method === 'POST') {
     if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? 0) !== 0) throw new Rejected(Reason.InvalidField)
     await auth.logout(session,res,requestId)
@@ -88,6 +93,7 @@ const hints: Record<number,string> = {
   [Reason.Unauthenticated]:'登录无效，请检查账号和密码后重新登录',
   [Reason.Forbidden]:'无权访问此入口',
   [Reason.NotFound]:'找不到该内容',
+  [Reason.StaleVersion]:'记忆已变化，请刷新后核对最新版本',
   [Reason.TooFrequent]:'操作过于频繁，请稍后再试',
   [Reason.Unavailable]:'服务暂不可用，请核对原操作',
 }
