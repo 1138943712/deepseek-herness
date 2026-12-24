@@ -1,0 +1,226 @@
+\set ON_ERROR_STOP on
+-- 只在专用空库执行，不读取服务商凭据。模拟一次 A、B 双账号验收，所有写入回滚。
+BEGIN;
+DO $$
+DECLARE
+    expr text;
+    s integer;
+    r integer;
+    allowed boolean;
+    accepted integer:=0;
+BEGIN
+    IF EXISTS (SELECT 1 FROM app.image_task) OR EXISTS (SELECT 1 FROM app.asset)
+       OR EXISTS (SELECT 1 FROM app.employee_binding WHERE status_code<>10 OR auth_version<>1)
+    THEN RAISE EXCEPTION '生图回归仅限未使用的独立空库'; END IF;
+    SELECT pg_get_expr(conbin,conrelid) INTO STRICT expr FROM pg_constraint
+        WHERE conrelid='app.image_task'::regclass AND conname='ck_image_task_pair';
+    FOREACH s IN ARRAY ARRAY[10,20,30,40,50] LOOP
+        FOREACH r IN ARRAY ARRAY[10,20,30,NULL] LOOP
+            EXECUTE 'SELECT ('||expr||') IS NOT FALSE FROM (SELECT $1 AS stage_code,$2 AS result_code) t'
+                INTO allowed USING s,r;
+            IF allowed IS DISTINCT FROM (CASE WHEN s=50 THEN COALESCE(r IN (10,20),false)
+                WHEN s=30 THEN r IS NULL OR r=30 ELSE r IS NULL END)
+            THEN RAISE EXCEPTION '状态组合校验异常 % %',s,r; END IF;
+            IF allowed THEN accepted:=accepted+1; END IF;
+        END LOOP;
+    END LOOP;
+    IF accepted<>7 THEN RAISE EXCEPTION '状态组合数不对'; END IF;
+END $$;
+
+INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,byte_size,width,height)
+VALUES (101,812,gen_random_uuid(),repeat('a',64),25,4,4),
+       (102,812,gen_random_uuid(),repeat('b',64),25,4,4),
+       (102,814,gen_random_uuid(),repeat('b',64),25,4,4);
+INSERT INTO app.memory_version(employee_id,memory_id,version_no,status_code,kind_code,topic_code,rule_text,support_count)
+VALUES (101,812,1,20,20,110,'试点 A',2),(102,814,1,20,20,110,'试点 B',2);
+-- 本次金额上限与上界恰好相同，未知回执保留预占。
+UPDATE app.image_quota SET day_amount=0.5,month_amount=0.5,upper_cost=0.5,version_no=2 WHERE employee_id=101;
+
+SET LOCAL ROLE pilot_app;
+DO $$
+DECLARE
+    subject bigint;
+    key uuid;
+    session_hash text:=repeat('1',64);
+    sample_hash text:=repeat('3',64);
+    execution uuid;
+    attempt uuid;
+    code integer;
+    prefix text;
+BEGIN
+    IF app.check_image_quota()<>50340 THEN RAISE EXCEPTION '无身份预检通过'; END IF;
+    FOREACH subject IN ARRAY ARRAY[101,102] LOOP
+        PERFORM set_config('app.employee_id',subject::text,true);
+        key:=gen_random_uuid();
+        execution:=gen_random_uuid();
+        attempt:=gen_random_uuid();
+        prefix:=CASE WHEN subject=101 THEN 'a' ELSE 'b' END;
+        PERFORM set_config('test.'||prefix||'_image',key::text,true);
+        PERFORM set_config('test.'||prefix||'_execution',execution::text,true);
+        IF app.check_image_quota()<>200 THEN RAISE EXCEPTION '额度预检误拒'; END IF;
+        INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,
+            model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code)
+        VALUES (subject,key,1,session_hash,sample_hash,sample_hash,'gpt-image-2.6',20,
+            CASE WHEN subject=101 THEN 10 ELSE 20 END,'测试',
+            CASE WHEN subject=102 THEN 812 END,CASE WHEN subject=102 THEN repeat('b',64) END,10);
+        BEGIN
+            INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,
+                model_id,execution_mode_code,input_type_code,request_text,stage_code)
+            VALUES (subject,gen_random_uuid(),1,session_hash,sample_hash,sample_hash,'gpt-image-2.6',10,10,'重复',10);
+            RAISE EXCEPTION '重复原消息未被拒绝';
+        EXCEPTION WHEN unique_violation THEN NULL; END;
+        BEGIN
+            INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,
+                model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code)
+            VALUES (subject,gen_random_uuid(),1,session_hash,repeat('4',64),sample_hash,'gpt-image-2.6',10,20,
+                '同号错图',812,repeat(CASE WHEN subject=101 THEN 'b' ELSE 'a' END,64),10);
+            RAISE EXCEPTION '跨员工同号素材摘要未拒绝';
+        EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+        BEGIN
+            UPDATE app.image_task SET execution_mode_code=10;
+            RAISE EXCEPTION '运行角色能更换外发模式';
+        EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        BEGIN
+            UPDATE app.image_task SET employee_id=203-subject;
+            RAISE EXCEPTION '允许更改归属';
+        EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        BEGIN
+            UPDATE app.image_quota SET day_count=10;
+            RAISE EXCEPTION '运行角色能修改额度';
+        EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        BEGIN
+            UPDATE app.image_task SET stage_code=50,result_code=10,output_asset_id=812;
+            RAISE EXCEPTION '排队任务跳到成功';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+        BEGIN
+            UPDATE app.image_task SET result_code=99;
+            RAISE EXCEPTION '非法结果码被接受';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+        BEGIN
+            UPDATE app.image_task SET stage_code=NULL;
+            RAISE EXCEPTION '允许空阶段';
+        EXCEPTION WHEN not_null_violation OR check_violation THEN NULL; END;
+        UPDATE app.image_task SET execution_id=execution,lease_until=clock_timestamp()+interval '30 seconds'
+            WHERE employee_id=subject AND task_id=key;
+        BEGIN
+            code:=app.reserve_image(key,execution,attempt,'account-v1','mock',sample_hash,
+                jsonb_build_array(jsonb_build_object('memoryId',CASE WHEN subject=101 THEN '814' ELSE '812' END,'versionNo',1)));
+            RAISE EXCEPTION '采用他人记忆';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+        code:=app.reserve_image(key,execution,attempt,'account-v1','mock',sample_hash,
+            jsonb_build_array(jsonb_build_object('memoryId',CASE WHEN subject=101 THEN '812' ELSE '814' END,'versionNo',1)));
+        IF code<>200 OR app.check_image_quota()<>42940
+           OR (SELECT count(*) FROM app.image_attempt)<>1 OR (SELECT count(*) FROM app.image_task)<>1
+           OR EXISTS (SELECT 1 FROM app.image_task WHERE stage_code<>20 OR request_text IS NOT NULL)
+        THEN RAISE EXCEPTION '提交权或隔离异常'; END IF;
+        BEGIN
+            PERFORM app.reserve_image(key,execution,gen_random_uuid(),'account-v1','mock',sample_hash,'[]');
+            RAISE EXCEPTION '可登记第二笔';
+        EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        UPDATE app.image_task SET stage_code=30,result_code=30,next_at=NULL WHERE task_id=key;
+        BEGIN
+            UPDATE app.image_attempt SET provider_task_id='00012';
+            RAISE EXCEPTION '无凭据可绑定原单';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+        INSERT INTO app.image_evidence(employee_id,attempt_id,provider_task_id,receipt_digest)
+        VALUES (subject,attempt,'00012',sample_hash) ON CONFLICT DO NOTHING;
+        INSERT INTO app.image_evidence(employee_id,attempt_id,provider_task_id,receipt_digest)
+        VALUES (subject,attempt,'00012',sample_hash) ON CONFLICT DO NOTHING;
+        IF (SELECT count(*) FROM app.image_evidence)<>1 THEN RAISE EXCEPTION '证据未去重'; END IF;
+        IF EXISTS (SELECT 1 FROM app.image_attempt WHERE cost IS NOT NULL OR
+                    (subject=101 AND reserved_cost IS DISTINCT FROM 0.5))
+        THEN RAISE EXCEPTION '未知费用被填实或预占丢失'; END IF;
+        IF subject=101 THEN
+            UPDATE app.image_attempt SET provider_task_id='00012';
+            UPDATE app.image_task SET result_code=NULL WHERE task_id=key;
+            UPDATE app.image_task SET stage_code=40 WHERE task_id=key;
+        ELSE
+            BEGIN
+                UPDATE app.image_attempt SET provider_task_id='00012';
+                RAISE EXCEPTION '同一原单被关联两次';
+            EXCEPTION WHEN unique_violation THEN NULL; END;
+        END IF;
+        INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,
+            model_id,execution_mode_code,input_type_code,request_text,stage_code)
+        VALUES (subject,gen_random_uuid(),1,session_hash,repeat('2',64),sample_hash,'gpt-image-2.6',10,10,'排队',10);
+    END LOOP;
+    PERFORM set_config('app.employee_id','',true);
+    IF EXISTS (SELECT 1 FROM app.image_task) OR EXISTS (SELECT 1 FROM app.image_attempt)
+       OR EXISTS (SELECT 1 FROM app.image_evidence)
+    THEN RAISE EXCEPTION '无身份能查看任务或费用'; END IF;
+END $$;
+RESET ROLE;
+-- 用保存点检查明确免费与费用未知的区别，不影响后续超额测试。
+SAVEPOINT free_check;
+SET LOCAL ROLE pilot_app;
+SELECT set_config('app.employee_id','101',true);
+UPDATE app.image_attempt SET cost=0;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.image_attempt WHERE cost=0) THEN RAISE EXCEPTION '明确零费用未保留'; END IF;
+END $$;
+ROLLBACK TO free_check;
+UPDATE app.employee_binding SET status_code=20 WHERE employee_id=101;
+SET LOCAL ROLE pilot_app;
+SELECT set_config('app.employee_id','101',true);
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM app.image_task) OR EXISTS (SELECT 1 FROM app.image_attempt)
+    THEN RAISE EXCEPTION '停用账号还能查看原单'; END IF;
+    PERFORM set_config('app.reconcile','1',true);
+    IF (SELECT count(*) FROM app.image_task)<>1 OR EXISTS (SELECT 1 FROM app.asset)
+       OR EXISTS (SELECT 1 FROM app.image_task WHERE stage_code<>40)
+    THEN RAISE EXCEPTION '停用保全范围错误'; END IF;
+    PERFORM app.archive_disabled_image(current_setting('test.a_image')::uuid,current_setting('test.a_execution')::uuid,
+        888,gen_random_uuid(),repeat('f',64),85,8,8);
+    IF EXISTS (SELECT 1 FROM app.asset) OR EXISTS (SELECT 1 FROM app.image_task)
+    THEN RAISE EXCEPTION '保全后停用账号可见成品'; END IF;
+    PERFORM set_config('app.reconcile','',true);
+END $$;
+RESET ROLE;
+UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
+SET LOCAL ROLE pilot_app;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.asset WHERE asset_id=888)
+       OR NOT EXISTS (SELECT 1 FROM app.image_task WHERE stage_code=10 AND frozen_at IS NOT NULL AND request_text IS NULL)
+       OR NOT EXISTS (SELECT 1 FROM app.image_task WHERE stage_code=50 AND result_code=10 AND output_asset_id=888)
+    THEN RAISE EXCEPTION '冻结或归档失效'; END IF;
+    BEGIN
+        UPDATE app.image_task SET stage_code=50,result_code=20,failure_code=50001 WHERE stage_code=50;
+        RAISE EXCEPTION '迟到失败覆盖成功';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    UPDATE app.image_attempt SET cost=0.7;
+    UPDATE app.image_attempt SET cost=0.7;
+    BEGIN
+        UPDATE app.image_attempt SET cost=0;
+        RAISE EXCEPTION '账单被覆盖';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+RESET ROLE;
+DO $$
+DECLARE
+    q app.image_quota;
+    day_key date;
+    i integer;
+BEGIN
+    SELECT * INTO q FROM app.image_quota WHERE employee_id=101;
+    IF q.paused_at IS NULL OR (SELECT count(*) FROM app.audit_event WHERE audit_action_code=80
+       AND audit_outcome_code=30 AND employee_id=101)<>1 THEN RAISE EXCEPTION '超预占未暂停或重复结算'; END IF;
+    q.paused_at:=NULL;
+    SELECT business_date INTO day_key FROM app.image_attempt WHERE employee_id=101;
+    q.day_count:=2; q.month_count:=2; q.day_amount:=1.2; q.month_amount:=1.2; q.upper_cost:=0.5;
+    IF app.image_limit(q,day_key)<>200 THEN RAISE EXCEPTION '刚好等于上限未通过'; END IF;
+    FOR i IN 1..4 LOOP
+        CASE i
+            WHEN 1 THEN q.day_count:=1;
+            WHEN 2 THEN q.month_count:=1;
+            WHEN 3 THEN q.day_amount:=1.19;
+            WHEN 4 THEN q.month_amount:=1.19;
+        END CASE;
+        IF app.image_limit(q,day_key)<>42940 OR app.image_limit(q,(day_key+interval '1 month')::date)<>200
+        THEN RAISE EXCEPTION '额度 % 或跨月归属异常',i; END IF;
+        q.day_count:=2; q.month_count:=2; q.day_amount:=1.2; q.month_amount:=1.2;
+    END LOOP;
+    q.upper_cost:=NULL;
+    IF app.image_limit(q,day_key)<>50340 THEN RAISE EXCEPTION '金额上界未知仍通过'; END IF;
+END $$;
+ROLLBACK;
+\echo 'PASS 20 种组合、跨账号隔离、冻结、保全、原单、额度与超额结算'

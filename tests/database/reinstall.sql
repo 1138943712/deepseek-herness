@@ -11,17 +11,28 @@ END $$;
 SELECT set_config('test.first_install', 'app.asset'::regclass::oid::text, false);
 SELECT set_config('test.first_memory', 'app.memory_version'::regclass::oid::text, false);
 SELECT set_config('test.first_review', 'app.memory_review'::regclass::oid::text, false);
+SELECT set_config('test.first_image', 'app.image_task'::regclass::oid::text, false);
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF current_setting('test.first_install') <> 'app.asset'::regclass::oid::text
        OR current_setting('test.first_memory') <> 'app.memory_version'::regclass::oid::text
        OR current_setting('test.first_review') <> 'app.memory_review'::regclass::oid::text
+       OR current_setting('test.first_image') <> 'app.image_task'::regclass::oid::text
        OR (SELECT count(*) FROM app.employee_binding) <> 2
     THEN RAISE EXCEPTION '重入重建了表或重复登记员工'; END IF;
 END $$;
 \ir rls.sql
 \ir memory.sql
 \ir review.sql
+\ir image.sql
+\ir ../../db/rollback-image.sql
+\ir ../../db/rollback-image.sql
+DO $$ BEGIN
+    IF current_setting('test.first_review') <> 'app.memory_review'::regclass::oid::text
+       OR to_regclass('app.image_task') IS NOT NULL OR to_regclass('app.image_attempt') IS NOT NULL
+       OR (SELECT count(*) FROM app.schema_migration) <> 3
+    THEN RAISE EXCEPTION '生图回退未保留 v3 或残留 v4 对象'; END IF;
+END $$;
 \ir ../../db/rollback-review.sql
 \ir ../../db/rollback-review.sql
 DO $$ BEGIN
@@ -51,6 +62,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-image.sql
 \ir ../../db/rollback-review.sql
 \ir ../../db/rollback-memory.sql
 INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,byte_size,width,height)
@@ -67,6 +79,7 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
+\ir ../../db/rollback-image.sql
 \ir ../../db/rollback-review.sql
 INSERT INTO app.memory_version(employee_id,memory_id,version_no,status_code,kind_code,topic_code,rule_text,support_count)
 VALUES (101,812,1,20,10,10,'合成清单',2);
@@ -76,4 +89,17 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
 END $$;
 \ir review.sql
-\echo 'PASS 安装、重入、v3 到 v1 独立回退、重装、带数据升级和隔离测试'
+\ir ../../db/rollback-image.sql
+BEGIN;
+SET LOCAL ROLE pilot_app;
+SELECT set_config('app.employee_id','102',true);
+INSERT INTO app.memory_review(employee_id,event_key,session_key,auth_version,status_code,model_id,template_version)
+VALUES (102,repeat('f',64),repeat('f',64),1,30,'mock',1);
+COMMIT;
+\ir ../../db/migrate.sql
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
+       OR (SELECT count(*) FROM app.schema_migration) <> 4
+    THEN RAISE EXCEPTION 'v4 升级丢失 v3 整理记录'; END IF;
+END $$;
+\echo 'PASS 安装、重入、v4 到 v1 独立回退、重装、带数据升级和隔离测试'

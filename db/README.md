@@ -1,6 +1,6 @@
 # 试点数据库与受限作业
 
-本目录用于独立 PostgreSQL 18 集群里的 `pilot` 数据库。迁移使用 `postgres`，对象归无登录权限的 `pilot_owner`。入口使用 `pilot_app`，作业使用 `pilot_worker`。两个运行角色均不能改绑定、读取审计或直接操作任务表。
+本目录用于独立 PostgreSQL 18 集群里的 `pilot` 数据库。迁移使用 `postgres`，对象归无登录权限的 `pilot_owner`。入口使用 `pilot_app`，作业使用 `pilot_worker`。两个运行角色均不能改绑定、读取审计或直接操作素材核验队列。
 
 ## 初始化与复查
 
@@ -49,3 +49,17 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [增量迁移 3](./migrations/003-review.sql) 在 v2 之后建立整理任务与逐次用量。业务层仅提交本地过滤后的候选对象。数据库限制为 1 至 16 项，处理中的任务必须有租约，完成、跳过、失败和取消都必须清空候选和租约。停用账号会在同一事务中取消未结束的任务。重新启用不会恢复旧任务。用量以尝试序号去重，未确认的 token 数和费用保存为 NULL。
 
 [review.sql](../tests/database/review.sql) 在没有整理任务的独立测试集群执行，使用合成候选并回滚全部写入。它验证状态、授权、计量和清除规则，不连接模型。完整的 [reinstall.sql](../tests/database/reinstall.sql) 同时验证带 v2 数据的升级。停止整理服务并确认两张表都为空后，使用 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-review.sql` 单独撤回 v3，保留 v2 和 v1。已存在任务或用量时保留数据并向前修复。
+
+## 第四阶段的生图任务
+
+[增量迁移 4](./migrations/004-image.sql) 由同一迁移入口安装，不回填旧素材。事务锁等待上限 5 秒，语句上限 30 秒。新增 4 张启用行级隔离的表，初始任务、尝试和证据均为空。每个试点账号各有 1 条额度策略。账号和素材继续沿用 v1，授权变更和已用次数在重入时保留。
+
+- `app.image_task` 按员工、原会话摘要、原消息摘要和序号唯一。登记时明确指定阶段 10，模式、指纹和素材版本不可修改。后台按本人领取任务，更新条件须同时限定任务、阶段、执行编号及有效租约。数据库递增版本。停用同事务冻结阶段 10 的任务，释放领取信息，清除待发指令。旧单永不解冻，需由本人重新发起新消息。
+- `app.check_image_quota()` 只读预检真实额度。登记提交前调用 `app.reserve_image(task_id,execution_id,attempt_id,account_ref,node_ref,request_digest,memory_refs)`。预检和预占均以 200 表示通过，42940 表示上限或名额不足，50340 表示无法核算。只有预占事务成功提交后才允许一次网络提交。预占核验本人的有效记忆编号、版本及租约，成功会清除指令并进入阶段 20。拒绝时调用方应将任务转为 50 / 20 并登记错误和审计。
+- `app.image_attempt` 按任务只保留一笔尝试及单项费用。只可追加 `app.image_evidence` 后再绑定账号内唯一原单号。尝试和证据均按员工隔离，缺少原单号只能待核对，不能取得新的付费提交权。已绑定原单和已确认费用不能覆盖。实付和预占按原业务日期归集，统计有效金额用 `COALESCE(cost,reserved_cost)`，两者均空时另计未知笔数。
+- `app.image_quota` 只允许运维修改。每名员工锁同一行，按上海自然日和自然月核算。两个账号各限日 1 次、月 1 次。按试点约定，两项人民币金额限制显式关闭，费用未知时记 NULL。调整要递增版本，任一上限为 0 表示禁止，启用金额限制前须设置可靠单次上界，超出预占时保留实付并暂停。试点另以固定批次和每名员工全期 1 次的唯一索引限制真实模式，A 仅文生图、B 仅参考图。具体请求和参考图授权由受信后台校验。模拟单不占用真实名额。恢复旧快照前仍需在库外核对已付费记录，不允许凭旧库剩余量开放真实提交。
+- 停用后只有受信后台的原单核对事务同时设置本人身份和 `set_config('app.reconcile','1',true)` 时才能读取阶段 20、30、40 的任务、尝试和回执。已保存私有文件后，在该事务调用 `app.archive_disabled_image(task_id,execution_id,asset_id,public_id,sha256,byte_size,width,height)`。函数只对本人归档中的确证原单生效，检查有效租约、登记素材及成功状态，不开放素材读取。普通访问继续执行既有启用和授权版本检查。
+
+运行 `node --test tests/database/image-codes.test.ts` 核对共享字典、列约束和中文注释。运行 `sh scripts/test-image-db.sh` 验证[状态、隔离和计费](../tests/database/image.sql)、重新安装、带数据升级、迁移中断、双进程名额争用和回退保护。脚本只创建并清理无外网的临时数据库，使用合成数据、临时凭据，全程无服务商调用。
+
+停写并备份后，只有 v4 未产生记录且额度未调整时，才能运行 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-image.sql` 撤回 v4。回退后保留 v3 的记忆、素材和授权。已产生任务、尝试或回执时保持停发，保留现有版本，核对原单后前向修复。
