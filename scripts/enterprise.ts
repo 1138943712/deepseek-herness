@@ -1,20 +1,87 @@
-import { createHmac, randomBytes, scryptSync } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync } from 'node:crypto'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
 const secrets = '.local/enterprise'
 const slots = ['a','b'] as const
 const rootKey = secrets + '/test-account-root'
+const override = secrets + '/test-password'
 
-/** 只在本机按需恢复随机测试密码。根密钥不挂载到任何容器。 */
+// 账号工具和本机验收需要取回测试密码。容器只接收独立的带盐哈希。
+function passwordKey() {
+  return createHmac('sha256', readFileSync(rootKey)).update('pilot-test-password').digest()
+}
+
+function sharedPassword() {
+  const data = readFileSync(override)
+  if (data.length <= 28) throw Error('测试密码配置无效')
+  const cipher = createDecipheriv('aes-256-gcm', passwordKey(), data.subarray(0,12))
+  cipher.setAuthTag(data.subarray(12,28))
+  return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString('utf8')
+}
+
 export function credentials(slot: typeof slots[number]) {
   const username = 'pilot-' + slot
-  const password = createHmac('sha256', readFileSync(rootKey)).update(username).digest('base64url').slice(0,22)
+  const password = existsSync(override) ? sharedPassword()
+    : createHmac('sha256', readFileSync(rootKey)).update(username).digest('base64url').slice(0,22)
   return { username, password }
 }
 
-function create(file: string, value: string) {
+function create(file: string, value: string | Buffer) {
   writeFileSync(file, value, { mode: 0o600, flag: 'wx' })
+}
+
+function loginHash(password: string) {
+  const salt = randomBytes(16).toString('hex')
+  const hash = scryptSync(password, salt, 64, { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 * 1024 })
+  return salt + '.' + hash.toString('hex')
+}
+
+/** 只在本机显式设置。先准备完整文件再替换，重建工作区服务后生效。 */
+function setTestPassword() {
+  process.umask(0o077)
+  const value = readFileSync(0, 'utf8').replace(/\r?\n$/u, '')
+  if (value.length < 6 || value.length > 256 || /[\p{Cc}]/u.test(value)) throw Error('测试密码格式无效')
+  for (const path of [rootKey, ...slots.map(slot => secrets + '/login_' + slot), override]) {
+    if (path === override && !existsSync(path)) continue
+    const info = lstatSync(path)
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.mode & 0o077) {
+      throw Error('请检查本机凭据文件的权限与归属')
+    }
+  }
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', passwordKey(), iv)
+  const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
+  const files = [
+    ...slots.map(slot => ({ path: secrets + '/login_' + slot, data: loginHash(value) })),
+    { path: override, data: Buffer.concat([iv, cipher.getAuthTag(), encrypted]) },
+  ]
+  const suffix = '.' + randomBytes(12).toString('hex')
+  const staged: string[] = []
+  const previous = new Map<string, Buffer>()
+  const changed: string[] = []
+  try {
+    for (const { path, data } of files) {
+      if (existsSync(path)) previous.set(path, readFileSync(path))
+      create(path + suffix, data)
+      staged.push(path + suffix)
+    }
+    for (const { path } of files) {
+      renameSync(path + suffix, path)
+      changed.push(path)
+    }
+  } catch (error) {
+    for (const path of changed.reverse()) {
+      const data = previous.get(path)
+      if (!data) throw Error('请核对测试密码配置')
+      create(path + suffix, data)
+      renameSync(path + suffix, path)
+    }
+    throw error
+  } finally {
+    for (const file of staged) if (existsSync(file)) unlinkSync(file)
+  }
+  console.log('双账号测试密码已更新。重建两个工作区服务后生效。')
 }
 
 function prepare() {
@@ -26,7 +93,7 @@ function prepare() {
     chmodSync(dir, 0o700)
   }
   if (!existsSync(rootKey)) {
-    if (slots.some(slot => existsSync(secrets + '/login_' + slot))) throw Error('测试根密钥丢失，请恢复原凭据')
+    if (existsSync(override) || slots.some(slot => existsSync(secrets + '/login_' + slot))) throw Error('测试根密钥丢失，请恢复原凭据')
     create(rootKey, randomBytes(32).toString('hex'))
   }
   for (const db of ['db_admin', 'db_app', 'db_worker']) {
@@ -47,9 +114,7 @@ function prepare() {
     if (!existsSync(token)) create(token, randomBytes(32).toString('hex'))
     const path = secrets + '/login_' + slot
     if (existsSync(path)) continue
-    const salt = randomBytes(16).toString('hex')
-    const hash = scryptSync(credentials(slot).password, salt, 64, { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 * 1024 })
-    create(path, salt + '.' + hash.toString('hex'))
+    create(path, loginHash(credentials(slot).password))
   }
   console.log('两套测试登录配置已就绪。仅测试环境使用。')
 }
@@ -57,6 +122,7 @@ function prepare() {
 if (import.meta.main) {
   const action = process.argv[2]
   if (action === 'prepare') prepare()
+  else if (action === 'set-test-password') setTestPassword()
   else if (action === 'accounts') {
     if (!process.stdout.isTTY) throw Error('仅允许在本机交互式终端显示初始测试密码')
     for (const slot of slots) {

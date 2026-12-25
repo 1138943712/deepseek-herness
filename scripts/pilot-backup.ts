@@ -1,7 +1,7 @@
 /** 只为本机双账号试点创建离线恢复点。无覆盖或原地恢复入口。 */
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { readPolicy } from '../apps/gateway/image-policy.ts'
 
@@ -36,7 +36,8 @@ function secure(path:string,dir=false) {
 function config() {
   secure('.local/enterprise',true)
   const result:Record<string,string>={}
-  for(const name of secrets) {
+  const files = existsSync('.local/enterprise/test-password') ? [...secrets, 'test-password'] : secrets
+  for(const name of files) {
     const path='.local/enterprise/'+name
     secure(path)
     result[name]=digest(readFileSync(path))
@@ -129,6 +130,7 @@ export function loadPoint(id:string) {
   check(bundle.id===id && Date.parse(bundle.expires)>Date.now(),'恢复点过期或编号不符')
   for(const part of ['db',...volumes])readPart(bundle,part)
   for(const name of secrets)check(/^[a-f0-9]{64}$/.test(bundle.config[name]??''),'配置版本缺失')
+  if(bundle.config['test-password']!==undefined)check(/^[a-f0-9]{64}$/.test(bundle.config['test-password']),'测试密码版本缺失')
   return bundle
 }
 function snapshot() {
