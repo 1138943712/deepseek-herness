@@ -64,11 +64,12 @@ function fixture() {
   return { get, copies, calls, responses }
 }
 
-test('生图面板按实时模式提示计费，复制绘画、商品图与参考图例句只发只读请求，关闭即清空选择', async () => {
+test('真实生图隐藏提示栏，复制绘画、商品图与参考图例句只发只读请求，关闭即清空选择', async () => {
   const { get, copies, calls, responses } = fixture()
   await tick()
-  assert.match(get('imageMode').textContent, /真实生图/)
-  assert.match(get('imageCost').textContent, /直接提交.*计费/)
+  assert.equal(get('imageHelp').hidden, true)
+  assert.equal(get('imageMode').textContent, '')
+  assert.equal(get('imageCost').textContent, '')
   await get('imageTextCopy').onclick?.()
   assert.deepEqual(parseImageIntent(copies[0]), { instruction: '生成一张白色水杯主图', referenceAssetIds: [] })
   await get('imageSceneCopy').onclick?.()
@@ -94,6 +95,7 @@ test('生图面板按实时模式提示计费，复制绘画、商品图与参�
   get('images').onclick?.()
   await tick()
   assert.match(get('imageMode').textContent, /模拟生图/)
+  assert.equal(get('imageHelp').hidden, false)
   assert.match(get('imageCost').textContent, /不产生生图费用/)
 })
 
@@ -111,6 +113,7 @@ test('异常模式禁止复制且不阻塞任务，关闭后忽略旧模式回�
   stale.resolve({ executionModeCode: ImageMode.Live })
   await tick()
   assert.match(get('imageMode').textContent, /未能确认/)
+  assert.equal(get('imageHelp').hidden, false)
   assert.match(get('imageNotice').textContent, /暂无生图任务/)
   await get('imageTextCopy').onclick?.()
   await get('imageSceneCopy').onclick?.()

@@ -18,7 +18,6 @@ export const imageStyle = `
 #imagePanel .quiet{padding:4px 8px}
 #imageRefresh{margin-left:auto;color:var(--blue);border:0}
 #imageHelp{background:#f1f5ff;color:#2446a8;border-block:1px solid #dce5ff;padding-block:12px}
-#imageHelp.live{background:#fff5e5;color:#874109;border-color:#f4deba}
 #imageHelp.error{background:#fff2f1;color:#9d2d35;border-color:#ffd9d9}
 #imageHelp p,#imageExamples p{margin-top:4px;font-size:13px}
 #imageBody{flex:1;min-height:0;padding-block:0;overflow:auto}
@@ -80,7 +79,7 @@ export const imageMarkup = `
     <button id="imageRefresh">刷新</button>
     <button class="quiet" id="imageClose" aria-label="关闭生图面板">×</button>
   </section>
-  <section id="imageHelp" role="status" aria-atomic="true">
+  <section id="imageHelp" role="status" aria-atomic="true" hidden>
     <h3 id="imageMode"></h3>
     <p id="imageCost"></p>
   </section>
@@ -173,28 +172,28 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     asset.disabled = true
     more.hidden = node('imageWithAsset').hidden = true
     node('imageHelp').className = ''
+    node('imageHelp').hidden = true
     node('imageMode').textContent = node('imageCost').textContent = ''
     node('imageReferencePrompt').textContent = feedback.textContent = ''
   }
   async function loadMode() {
     resetGuide()
     const version = guide
-    node('imageMode').textContent = '正在核对生图模式…'
     try {
       const data = await request('image-tasks/mode')
       if (guide !== version) return
       if (!record(data) || Object.keys(data).length !== 1 ||
         data.executionModeCode !== mode.Live && data.executionModeCode !== mode.Mock) throw Error(invalid)
-      const live = data.executionModeCode === mode.Live
-      node('imageHelp').className = live ? 'live' : ''
-      node('imageMode').textContent = live ? '真实生图 · GPT Image 2.6' : '模拟生图'
-      node('imageCost').textContent = live
-        ? '发送生图指令后直接提交给 Grsai，按服务商规则计费。请勿重复发送。'
-        : '仅演示流程，不调用生图服务商，不产生生图费用。'
+      if (data.executionModeCode === mode.Mock) {
+        node('imageHelp').hidden = false
+        node('imageMode').textContent = '模拟生图'
+        node('imageCost').textContent = '仅演示流程，不调用生图服务商，不产生生图费用。'
+      }
       examples.hidden = false
     } catch {
       if (guide !== version) return
       node('imageHelp').className = 'error'
+      node('imageHelp').hidden = false
       node('imageMode').textContent = '未能确认生图模式'
       node('imageCost').textContent = '新指令可能产生费用，请先点「刷新」核对。仍可查看已有任务。'
     }
