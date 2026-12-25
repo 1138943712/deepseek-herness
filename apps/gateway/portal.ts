@@ -264,7 +264,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
 
   // 请求和当前会话一起失效。所有写操作只发送一次。
   async function request(path: string, init: RequestInit = {}, binary = false): Promise<unknown> {
-    const signal = AbortSignal.any([session.signal, AbortSignal.timeout(15_000)])
+    const signal = AbortSignal.any([session.signal, AbortSignal.timeout(15_000), ...(init.signal ? [init.signal] : [])])
     const headers = new Headers(init.headers)
     if (csrf && path !== 'session') headers.set('X-CSRF-Token', csrf)
     const response = await fetch('/api/v1/' + path, { ...init, headers, signal,
@@ -319,26 +319,46 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   function bindImageLinks(doc: Document) {
     const local = imageEnums.receiptPrefix
     const current = location.origin + '/portal#image-'
-    if (current === local) return
     const taskId = new RegExp(imageEnums.uuid)
-    const selector = 'a[href^="' + local + '"]'
+    const selector = 'a[href^="' + local + '"],a[href^="' + current + '"]'
+    const cards = new Map<HTMLAnchorElement, { id: string; card: HTMLElement; controller: AbortController }>()
+    function detach(link: HTMLAnchorElement) {
+      cards.get(link)?.controller.abort()
+      cards.delete(link)
+    }
     function update(root: Element) {
       const links = root.querySelectorAll(selector)
       for (const link of root.matches(selector) ? [root, ...links] : links) {
-        const id = link.getAttribute('href')?.slice(local.length)
-        if (id && taskId.test(id)) link.setAttribute('href', current + id)
+        const href = link.getAttribute('href') ?? ''
+        const id = href.slice(href.startsWith(local) ? local.length : current.length)
+        if (!taskId.test(id)) continue
+        if (href !== current + id) link.setAttribute('href', current + id)
+        if (link.tagName !== 'A' || !link.closest('[data-chat-flow-kind="assistant-step"]')
+          || link.textContent?.trim() !== '查看进度和成品') continue
+        const anchor = link as HTMLAnchorElement
+        if (cards.get(anchor)?.id === id) continue
+        detach(anchor)
+        const controller = new AbortController()
+        cards.set(anchor, { id, controller, card: images.showInline(anchor, id, controller.signal) })
       }
     }
     update(doc.documentElement)
     const observer = new MutationObserver(records => {
+      for (const [link, item] of cards) {
+        if (!link.isConnected || !item.card.isConnected || link.getAttribute('href') !== current + item.id) detach(link)
+      }
       for (const change of records) {
         if (change.type === 'attributes') update(change.target as Element)
         for (const item of change.addedNodes) if (item.nodeType === 1) update(item as Element)
       }
     })
     observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] })
-    session.signal.addEventListener('abort', () => observer.disconnect(), {once:true})
-    doc.defaultView?.addEventListener('pagehide', () => observer.disconnect(), {once:true})
+    function dispose() {
+      observer.disconnect()
+      for (const link of cards.keys()) detach(link)
+    }
+    session.signal.addEventListener('abort', dispose, {once:true})
+    doc.defaultView?.addEventListener('pagehide', dispose, {once:true})
     // 官方聊天视图点击时会使用渲染前的链接。拦截本工作区回执并在当前页展示相应任务。
     doc.addEventListener('click', event => {
       const href = (event.target as Element | null)?.closest?.('a[href]')?.getAttribute('href')

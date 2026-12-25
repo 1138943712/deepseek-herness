@@ -343,6 +343,71 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
   }
 
   type Task = ReturnType<typeof read>
+
+  /** 对话中的回执只读原单。切换会话、移除消息或退出时停止轮询并释放私有图片。 */
+  function showInline(link: HTMLAnchorElement, id: string, signal: AbortSignal) {
+    const doc = link.ownerDocument
+    const card = doc.createElement('span')
+    card.dataset.imageTask = id
+    card.style.cssText = 'display:block;max-width:460px;margin:10px 0 14px;line-height:1.6'
+    const status = doc.createElement('span')
+    status.setAttribute('role', 'status')
+    status.style.cssText = 'display:block;font-size:14px;opacity:.85'
+    status.textContent = '正在查询生图进度…'
+    const bar = doc.createElement('progress')
+    bar.setAttribute('aria-label', '生图进度')
+    bar.style.cssText = 'display:block;width:100%;height:6px;accent-color:#4b70df;margin:6px 0'
+    bar.max = 100
+    bar.hidden = true
+    card.append(status, bar)
+    link.after(card)
+    let timer = 0
+    let url = ''
+    let failures = 0
+    function release() {
+      window.clearTimeout(timer)
+      if (url) URL.revokeObjectURL(url)
+      url = ''
+    }
+    signal.addEventListener('abort', () => { release(); card.remove() }, { once: true })
+    async function refresh() {
+      if (signal.aborted) return
+      try {
+        const task = read(await request('image-tasks/' + id, { signal }))
+        if (signal.aborted) return
+        if (task.id !== id) throw Error(invalid)
+        status.textContent = task.status.title
+        bar.hidden = !task.status.poll
+        if (task.progress) bar.value = task.progress
+        if (task.status.available) {
+          const blob = await request(task.path + '/preview', { signal }, true)
+          if (signal.aborted) return
+          if (!(blob instanceof Blob) || !blob.size || !blob.type.startsWith('image/')) throw Error(invalid)
+          const img = doc.createElement('img')
+          img.alt = '本次生成的图片'
+          img.style.cssText = 'display:block;width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:12px;margin-top:8px'
+          url = URL.createObjectURL(blob)
+          img.src = url
+          await img.decode()
+          if (signal.aborted) return
+          status.textContent = task.live ? '已生成' : '模拟成品'
+          card.append(img)
+        }
+        failures = 0
+        if (task.status.poll) timer = window.setTimeout(refresh, 3000)
+      } catch (error) {
+        if (signal.aborted) return
+        release()
+        bar.hidden = true
+        status.textContent = message(error)
+        if (record(error) && (error.code === 40401 || error.code === 40301)) return
+        if (++failures <= 3) timer = window.setTimeout(refresh, 4000)
+      }
+    }
+    void refresh()
+    return card
+  }
+
   async function download(path: string, expected: number) {
     const blob = await request(path, {}, true)
     if (generation !== expected) return
@@ -512,6 +577,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
   preview.oncancel = event => { event.preventDefault(); clearPreview() }
   window.addEventListener('hashchange', fromHash)
   return {
+    showInline,
     start() { active = true; fromHash() },
     openTask(id: string) { if (uuid.test(id)) show(id) },
     reset() { active = false; close() },
