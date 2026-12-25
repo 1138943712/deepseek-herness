@@ -4,11 +4,11 @@ import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
 import { fields, isMemory, type Memory } from '../../packages/contracts/memory.ts'
 import { credentials } from '../../scripts/enterprise.ts'
+import { pilotOrigin, portalUrl } from '../../packages/contracts/session.ts'
 import { parseImageIntent } from '../../packages/contracts/image-intent.ts'
 
 const slots = ['a', 'b'] as const
 type Slot = typeof slots[number]
-const origins = { a: 'http://127.0.0.1:18681', b: 'http://localhost:18682' }
 const examples = {
   a: { input: '以后水杯主图用浅灰背景，清单先给汇总', background: '浅灰背景', order: '清单先给汇总' },
   b: { input: '以后水杯主图用暖白背景，清单先列明细', background: '暖白背景', order: '清单先列明细' },
@@ -25,7 +25,7 @@ async function login(context: BrowserContext, slot: Slot) {
   stage = slot + ' 登录本机测试工作区'
   const page = await context.newPage()
   page.setDefaultTimeout(20_000)
-  await page.goto(origins[slot] + '/portal')
+  await page.goto(portalUrl)
   const account = credentials(slot)
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
@@ -33,20 +33,20 @@ async function login(context: BrowserContext, slot: Slot) {
   await page.locator('#chat-mode').filter({ hasText: '本地模拟对话' }).waitFor({timeout: 5000})
   const frame = page.frameLocator('iframe#workspace')
   await frame.locator(composer).first().waitFor()
-  assert.equal(page.url(), origins[slot] + '/portal')
+  assert.equal(page.url(), portalUrl)
   assert.equal(await page.locator('#identity').textContent(), account.username)
   const next = frame.getByText('继续', { exact: true }).first()
   if (await next.isVisible()) await next.click()
   return page
 }
 
-async function list(page: Page, slot: Slot, deadline: number) {
+async function list(page: Page, deadline: number) {
   const result: Memory[] = []
   let total: number | undefined
   for (let number = 1; total === undefined || result.length < total; number++) {
     const remaining = deadline - Date.now()
     assert.ok(remaining > 0)
-    const response = await page.request.get(origins[slot] + '/api/v1/memories?pageSize=100&pageNum=' + number,
+    const response = await page.request.get(pilotOrigin + '/api/v1/memories?pageSize=100&pageNum=' + number,
       { maxRedirects: 0, maxRetries: 0, timeout: Math.min(remaining, 10_000) })
     try {
       assert.equal(response.status(), 200)
@@ -79,7 +79,7 @@ function isOrder(item: Memory) {
 
 async function preflight(page: Page, slot: Slot) {
   stage = slot + ' 核对既有规则，已有同范围记忆时禁止写入'
-  const before = await list(page, slot, Date.now() + 20_000)
+  const before = await list(page, Date.now() + 20_000)
   // 停用和待观察版本也属于已有记忆，提交新偏好可能改变其状态，因此同样避开。
   const found=before.filter(item=>isOrder(item)||isBackground(item))
   if(!resume) assert.equal(found.length,0)
@@ -113,7 +113,7 @@ async function waitForSaved(page: Page, slot: Slot, queued: boolean) {
   const deadline = Date.now() + 50_000
   const expected = examples[slot]
   for (;;) {
-    const rows = await list(page, slot, deadline)
+    const rows = await list(page, deadline)
     const background = rows.find(isBackground)
     const order = rows.find(isOrder)
     if (background && order) {
@@ -208,9 +208,9 @@ async function main() {
   assert.ok(process.argv.slice(2).every(arg => arg === '--recheck' || arg === '--resume') && !(resume && recheck))
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
-    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 940 } })
+    const context = () => browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 940 } })
     try {
-      const pages = { a: await login(context, 'a'), b: await login(context, 'b') }
+      const pages = { a: await login(await context(), 'a'), b: await login(await context(), 'b') }
       if (!recheck) {
         // 必须先把两边都查完，避免发现 B 已有规则时已经改了 A。
         const prior={a:await preflight(pages.a,'a'),b:await preflight(pages.b,'b')}
@@ -224,12 +224,11 @@ async function main() {
         console.log('通过 · 临时背景覆盖仅影响本轮，两套合成记忆已保留供重启复查')
       }
     } finally {
-      const results = await Promise.allSettled(context.pages().map(logout))
+      const results = await Promise.allSettled(browser.contexts().flatMap(context => context.pages()).map(logout))
       if (results.some(result => result.status === 'rejected')) {
         console.error('未确认所有浏览器测试会话都已退出')
         process.exitCode = 1
       }
-      await context.close()
     }
   } finally {
     await browser.close()

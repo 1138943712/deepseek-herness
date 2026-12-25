@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { randomInt, randomUUID } from 'node:crypto'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core'
 import { credentials } from '../../scripts/enterprise.ts'
+import { pilotOrigin, portalUrl } from '../../packages/contracts/session.ts'
 
 const slots = ['a', 'b'] as const
 type Slot = typeof slots[number]
-const origins = { a: 'http://127.0.0.1:18681', b: 'http://localhost:18682' }
 const run = randomUUID().slice(0, 8)
 const prompts = { a: '甲组附件核对' + run, b: '乙组文字核对' + run }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
@@ -19,8 +19,8 @@ function context(browser: Browser) {
   return browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 940 } })
 }
 
-async function checkRoot(session: BrowserContext, slot: Slot, expected: 200 | 401) {
-  const response = await session.request.get(origins[slot] + '/', { maxRedirects: 0, timeout: 10_000 })
+async function checkRoot(session: BrowserContext, expected: 200 | 401) {
+  const response = await session.request.get(pilotOrigin + '/', { maxRedirects: 0, timeout: 10_000 })
   try {
     assert.equal(response.status(), expected)
   } finally {
@@ -32,9 +32,9 @@ async function workspace(page: Page, slot: Slot) {
   const frame = page.frameLocator(iframe)
   await frame.locator(input).first().waitFor()
   assert.equal(await page.locator(iframe).count(), 1)
-  assert.equal(page.url(), origins[slot] + '/portal')
+  assert.equal(page.url(), portalUrl)
   assert.equal(await page.locator('#identity').textContent(), credentials(slot).username)
-  const child = page.mainFrame().childFrames().find(candidate => candidate.url().startsWith(origins[slot] + '/'))
+  const child = page.mainFrame().childFrames().find(candidate => candidate.url().startsWith(pilotOrigin + '/'))
   assert.ok(child && !new URL(child.url()).searchParams.has('token'))
   const next = frame.getByText('继续', { exact: true }).first()
   if (await next.isVisible()) await next.click()
@@ -43,11 +43,12 @@ async function workspace(page: Page, slot: Slot) {
 
 async function login(session: BrowserContext, slot: Slot) {
   stage = slot + ' 访客访问'
-  await checkRoot(session, slot, 401)
+  await checkRoot(session, 401)
   const page = await session.newPage()
   page.setDefaultTimeout(20_000)
-  await page.goto(origins[slot] + '/portal')
+  await page.goto(portalUrl)
   await page.locator('#login').waitFor()
+  assert.equal(await page.locator('#username').inputValue(), '')
   assert.equal(await page.locator('iframe').count(), 0)
   stage = slot + ' 登录与内嵌工作区'
   const account = credentials(slot)
@@ -105,6 +106,31 @@ async function refresh(page: Page, slot: Slot) {
   await history(page, slot)
 }
 
+/** 同一浏览器内切换账号时，连缓存中尚未发送的输入也只能由原账号读取。 */
+async function draft(page: Page) {
+  const frame = page.frameLocator(iframe)
+  await frame.getByText('新会话', { exact: true }).first().click()
+  const editor = frame.locator(input).first()
+  await editor.waitFor()
+  const marker = '未发送草稿' + run
+  await editor.fill(marker)
+  const child = page.mainFrame().childFrames()[0]
+  const handle = await child.waitForFunction(value =>
+    Object.keys(localStorage).find(key => localStorage.getItem(key)?.includes(value)), marker)
+  const key = await handle.jsonValue()
+  assert.ok(key)
+  return { key, marker }
+}
+
+async function checkDraft(page: Page, sample: {key: string; marker: string}, expected: boolean) {
+  for (const frame of [page.mainFrame(), page.mainFrame().childFrames()[0]]) {
+    const found = await frame.evaluate(({key, marker}) =>
+      localStorage.getItem(key)?.includes(marker) ?? false, sample)
+    assert.equal(found, expected)
+    if (!expected) assert.equal(await frame.evaluate(key => Object.keys(localStorage).includes(key), sample.key), false)
+  }
+}
+
 async function drawer(page: Page, slot: Slot, id: string) {
   stage = slot + ' 文件抽屉'
   await page.locator('#files').click()
@@ -136,10 +162,10 @@ async function logout(browser: Browser, page: Page, slot: Slot) {
   // 只在临时上下文内保留注销前的 Cookie，先确认同一份 Cookie 能访问，排除空会话误判。
   const before = await context(browser)
   try {
-    const cookies = await page.context().cookies(origins[slot] + '/')
+    const cookies = await page.context().cookies(pilotOrigin + '/')
     assert.ok(cookies.length > 0)
     await before.addCookies(cookies)
-    await checkRoot(before, slot, 200)
+    await checkRoot(before, 200)
     stage = slot + ' 注销后清空页面'
     await page.locator('#logout').click()
     await page.locator('#login').waitFor()
@@ -148,10 +174,10 @@ async function logout(browser: Browser, page: Page, slot: Slot) {
     assert.equal(await page.locator('#list li').count(), 0)
     assert.equal(await page.locator('#drawer').isVisible(), false)
     stage = slot + ' 注销后原会话失效'
-    await checkRoot(page.context(), slot, 401)
+    await checkRoot(page.context(), 401)
     await before.clearCookies()
     await before.addCookies(cookies)
-    await checkRoot(before, slot, 401)
+    await checkRoot(before, 401)
   } finally {
     await before.close()
   }
@@ -160,29 +186,40 @@ async function logout(browser: Browser, page: Page, slot: Slot) {
 async function main() {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
-    // 首次登录在同一临时浏览器内并存，验证两个本机来源不会互相覆盖。
-    const first = await context(browser)
-    const pages = { a: await login(first, 'a'), b: await login(first, 'b') }
+    // 两个独立浏览器上下文在同一地址同时登录，再在同一上下文内依次切换。
+    const pages = { a: await login(await context(browser), 'a'), b: await login(await context(browser), 'b') }
     for (const slot of slots) await submit(pages[slot], slot)
-    console.log('通过 · 双入口登录，A 带图和下一轮无图，B 纯文字，均收到动态上下文与工具回执')
+    console.log('通过 · 同一入口双账号登录，A 带图和下一轮无图，B 纯文字，均收到动态上下文与工具回执')
     const id = String(randomInt(100_000_000_000, 1_000_000_000_000))
     for (const slot of slots) await drawer(pages[slot], slot, id)
     console.log('通过 · A 的合成 PNG 可解码预览，B 的文件首页未出现该素材')
     for (const slot of slots) await refresh(pages[slot], slot)
     console.log('通过 · 工作区与入口刷新后保持登录，两边仅找到自己的会话标记')
     for (const slot of slots) await logout(browser, pages[slot], slot)
-    await first.close()
+    for (const slot of slots) await pages[slot].context().close()
     console.log('通过 · 注销后移除内嵌页面，原会话和访客均无法访问工作区')
     // 清空浏览器缓存、站点存储和 Cookie 后再查，避免把本地缓存当作持久化证据。
     const fresh = await context(browser)
+    let sample: Awaited<ReturnType<typeof draft>> | undefined
     for (const slot of slots) {
       const page = await login(fresh, slot)
       stage = slot + ' 重新登录后核对本人历史'
       await history(page, slot)
+      stage = slot + ' 验证未发送草稿隔离'
+      if (slot === 'a') sample = await draft(page)
+      else {
+        assert.ok(sample)
+        await checkDraft(page, sample, false)
+      }
       await logout(browser, page, slot)
+      await page.close()
     }
+    assert.ok(sample)
+    const again = await login(fresh, 'a')
+    await checkDraft(again, sample, true)
+    await logout(browser, again, 'a')
     await fresh.close()
-    console.log('通过 · 新浏览器上下文重新登录可恢复本人历史，已退出两边的测试会话')
+    console.log('通过 · 重新登录恢复本人历史，A、B、A 依次登录时仅本人可访问草稿缓存')
   } finally {
     await browser.close()
   }

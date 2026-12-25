@@ -2,13 +2,15 @@ import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse } from 'node:http'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
-import { loginFields, type SessionData } from '../../packages/contracts/session.ts'
+import { accounts, loginFields, type SessionData, type Slot } from '../../packages/contracts/session.ts'
 import { type Binding, type Store, Rejected } from './store.ts'
 
 const nonce = () => randomBytes(32).toString('base64url')
 const idle = 30 * 60_000
-const lifetime = 8 * 60 * 60_000
+export const lifetime = 8 * 60 * 60_000
 const cookieBase = '; HttpOnly; Path=/; SameSite=Strict'
+export const sid = 'pilot_sid'
+export const challenge = 'pilot_csrf'
 interface Login extends Binding {
   id: string
   csrf: string
@@ -17,7 +19,7 @@ interface Login extends Binding {
   valid(): Promise<boolean>
 }
 
-function cookie(req: IncomingMessage, key: string) {
+export function cookie(req: IncomingMessage, key: string) {
   const parts = req.headers.cookie?.split(';').map(x => x.trim()).filter(x => x.startsWith(key + '=')) ?? []
   if (parts.length !== 1) return ''
   const value = parts[0].slice(key.length + 1)
@@ -33,7 +35,7 @@ export async function verifyPassword(password: string, stored: string) {
   return timingSafeEqual(key, Buffer.from(expected,'hex'))
 }
 
-async function fields(req: IncomingMessage) {
+export async function readLogin(req: IncomingMessage) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new Rejected(Reason.InvalidField)
   let body = ''
   req.setEncoding('utf8')
@@ -44,12 +46,20 @@ async function fields(req: IncomingMessage) {
   try { return loginFields(JSON.parse(body)) } catch { return null }
 }
 
-export function createAuth(slot: 'a' | 'b', db: Store, disconnect: (id: string) => void) {
-  const username = 'pilot-' + slot
+export function describeVisitor(req: IncomingMessage, res: ServerResponse): SessionData {
+  const csrf = cookie(req, challenge) || nonce()
+  res.setHeader('Set-Cookie', challenge + '=' + csrf + cookieBase)
+  return { csrf, username: null }
+}
+
+export function expireCookie(name: string) {
+  return name + '=; Max-Age=0' + cookieBase
+}
+
+export function createAuth(slot: Slot, db: Store, disconnect: (id: string) => void) {
+  const username = accounts[slot]
   const password = readFileSync('/run/secrets/login_' + slot,'utf8').trim()
   const sessions = new Map<string,Login>()
-  const sid = 'pilot_sid_' + slot
-  const challenge = 'pilot_csrf_' + slot
   const attempts: number[] = []
   let checking = false
   function revoke(id: string) {
@@ -69,11 +79,8 @@ export function createAuth(slot: 'a' | 'b', db: Store, disconnect: (id: string) 
     return s
   }
 
-  function describe(req: IncomingMessage, res: ServerResponse, s?: Login): SessionData {
-    if (s) return { csrf: s.csrf, username }
-    const csrf = cookie(req, challenge) || nonce()
-    res.setHeader('Set-Cookie', challenge + '=' + csrf + cookieBase)
-    return { csrf, username:null }
+  function describe(s: Login, liveChat: boolean): SessionData {
+    return { csrf: s.csrf, username, liveChat }
   }
 
   function requireCsrf(req: IncomingMessage, s?: Login) {
@@ -82,9 +89,9 @@ export function createAuth(slot: 'a' | 'b', db: Store, disconnect: (id: string) 
   }
 
   async function login(req: IncomingMessage, res: ServerResponse, requestId: string) {
-    const data = await fields(req)
+    const data = await readLogin(req)
     if (!data) throw new Rejected(Reason.InvalidField)
-    // 每个入口只有一个固定账号，所有来源共用同一限额，无法通过伪造转发头扩大额度。
+    // 每个工作区只有一个固定账号，所有来源共用同一限额，无法通过伪造转发头扩大额度。
     while (attempts.length && attempts[0] <= Date.now()-60_000) attempts.shift()
     if (checking || attempts.length >= 6) throw new Rejected(Reason.TooFrequent)
     attempts.push(Date.now())
@@ -110,13 +117,13 @@ export function createAuth(slot: 'a' | 'b', db: Store, disconnect: (id: string) 
         },
       }
       sessions.set(s.id,s)
-      res.setHeader('Set-Cookie', [sid + '=' + s.id + cookieBase, challenge + '=; Max-Age=0' + cookieBase])
+      res.setHeader('Set-Cookie', sid + '=' + s.id + cookieBase)
     } finally { checking = false }
   }
 
   async function logout(s: Login, res: ServerResponse, requestId: string) {
     revoke(s.id)
-    res.setHeader('Set-Cookie', sid + '=; Max-Age=0' + cookieBase)
+    res.setHeader('Set-Cookie', expireCookie(sid))
     await db.audit(s,requestId,AuditAction.Logout,AuditOutcome.Success,null)
   }
   return { read, login, logout, describe, requireCsrf }

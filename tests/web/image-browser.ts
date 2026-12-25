@@ -16,13 +16,14 @@ import { Reason } from '../../packages/contracts/enums.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel, isImageTask, type ImageTask } from '../../packages/contracts/image.ts'
 import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
 import { fields, isMemory, type Reference } from '../../packages/contracts/memory.ts'
+import { pilotOrigin, portalUrl } from '../../packages/contracts/session.ts'
 
 const slots = ['a', 'b'] as const
 type Slot = typeof slots[number]
-interface User { slot: Slot; page: Page; origin: string; background: Reference }
+interface User { slot: Slot; page: Page; background: Reference }
 const samples = {
-  a: { origin: 'http://127.0.0.1:18681', order: '清单先给汇总', color: '浅灰背景', instruction: '生成一张白色水杯主图' },
-  b: { origin: 'http://localhost:18682', order: '清单先列明细', color: '暖白背景',
+  a: { order: '清单先给汇总', color: '浅灰背景', instruction: '生成一张白色水杯主图' },
+  b: { order: '清单先列明细', color: '暖白背景',
     instruction: '保留杯身颜色和把手形状，换个背景生成一张主图' },
 }
 const output = '.local/phase4'
@@ -36,8 +37,8 @@ const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 const short = (task: ImageTask) => task.taskId.slice(0, 8)
 let stage = '核对运行参数'
 
-async function read(user: Pick<User, 'origin' | 'page'>, path: string, refused = false) {
-  const response = await user.page.request.get(user.origin + '/api/v1/' + path, {
+async function read(user: Pick<User, 'page'>, path: string, refused = false) {
+  const response = await user.page.request.get(pilotOrigin + '/api/v1/' + path, {
     maxRetries: 0, maxRedirects: 0, timeout: 10_000,
   })
   try {
@@ -72,9 +73,8 @@ async function login(context: BrowserContext, slot: Slot): Promise<User> {
   stage = slot + ' 登录工作区'
   const page = await context.newPage()
   const sample = samples[slot]
-  const { origin } = sample
   page.setDefaultTimeout(20_000)
-  await page.goto(origin + '/portal')
+  await page.goto(portalUrl)
   const account = credentials(slot)
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
@@ -87,7 +87,7 @@ async function login(context: BrowserContext, slot: Slot): Promise<User> {
   if (await next.isVisible()) await next.click()
 
   stage = slot + ' 核对既有个人记忆和生图偏好'
-  const result = await read({ page, origin }, 'memories?pageSize=100&pageNum=1')
+  const result = await read({ page }, 'memories?pageSize=100&pageNum=1')
   assert.ok(fields(result, ['pageNum', 'pageSize', 'list', 'total']))
   assert.ok(Array.isArray(result.list) && result.list.every(isMemory) && result.total === result.list.length)
   const active = result.list.filter(item => item.statusCode === MemoryStatus.Active)
@@ -98,7 +98,7 @@ async function login(context: BrowserContext, slot: Slot): Promise<User> {
   assert.ok(active.some(item => item.kindCode === MemoryKind.Personal && item.topicCode === MemoryTopic.Order &&
     item.ruleText === sample.order))
   const { memoryId, versionNo } = image[0]
-  return { slot, page, origin, background: { memoryId, versionNo } }
+  return { slot, page, background: { memoryId, versionNo } }
 }
 
 async function tasks(user: User) {
@@ -240,7 +240,7 @@ async function run(user: User) {
   stage = slot + ' 核对官方 Web 回执'
   const link = answer.getByRole('link', { name: '查看进度和成品' }).first()
   await link.waitFor()
-  assert.equal(await link.getAttribute('href'), user.origin + '/portal#image-' + task.taskId)
+  assert.equal(await link.getAttribute('href'), portalUrl + '#image-' + task.taskId)
   return waitForTask(user, task.taskId)
 }
 
@@ -271,7 +271,7 @@ async function owned(user: User, task: ImageTask) {
   }
   await writeFile(file + '.png', bytes, { mode: 0o600 })
   stage = slot + ' 通过深链预览和浏览器下载成品'
-  await page.goto(user.origin + '/portal#image-' + task.taskId)
+  await page.goto(portalUrl + '#image-' + task.taskId)
   const panel = page.locator('#imagePanel[open]')
   const row = panel.locator('li[data-task-id="' + task.taskId + '"]')
   await row.locator('[data-action=preview]').click()
@@ -323,9 +323,9 @@ async function main() {
   await mkdir(output, { recursive: true, mode: 0o700 })
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
-    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 940 } })
+    const context = () => browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 940 } })
     try {
-      const users = { a: await login(context, 'a'), b: await login(context, 'b') }
+      const users = { a: await login(await context(), 'a'), b: await login(await context(), 'b') }
       for (const slot of slots) await guard(users[slot])
       stage = 'B 独有的参考图必须可下载，A 无权读取素材及其文件'
       const reference = await read(users.b, 'assets/8412')
@@ -368,12 +368,11 @@ async function main() {
         assert.notEqual(first.publicId, second.publicId)
       }
     } finally {
-      const results = await Promise.allSettled(context.pages().map(logout))
+      const results = await Promise.allSettled(browser.contexts().flatMap(context => context.pages()).map(logout))
       if (results.some(r => r.status === 'rejected')) {
         console.error('部分测试会话未能确认退出')
         process.exitCode = 1
       }
-      await context.close()
     }
   } finally {
     await browser.close()

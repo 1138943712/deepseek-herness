@@ -72,7 +72,7 @@ const inputHeaders = [
 ]
 const handshakeHeaders = ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions']
 
-function upstreamHeaders(req: IncomingMessage, host: string, cookie: string, upgrade: boolean) {
+export function upstreamHeaders(req: IncomingMessage, host: string, cookie: string, upgrade: boolean) {
   const headers: OutgoingHttpHeaders = { host, cookie }
   for (const name of upgrade ? [...inputHeaders, ...handshakeHeaders] : inputHeaders) {
     const value = req.headers[name]
@@ -82,7 +82,7 @@ function upstreamHeaders(req: IncomingMessage, host: string, cookie: string, upg
   return headers
 }
 
-function downstreamHeaders(response: IncomingMessage, base: URL): OutgoingHttpHeaders {
+export function downstreamHeaders(response: IncomingMessage, base: URL): OutgoingHttpHeaders {
   const drop = new Set([
     'set-cookie', 'set-cookie2', 'cache-control', 'expires', 'connection', 'keep-alive', 'transfer-encoding',
     'upgrade', 'te', 'trailer', 'proxy-authenticate', 'proxy-authorization', 'x-request-id',
@@ -99,11 +99,12 @@ function downstreamHeaders(response: IncomingMessage, base: URL): OutgoingHttpHe
   return headers
 }
 
-/** 仅连接本实例的 Unix 套接字。独立连接，禁止环境代理、跳转和隐式重放。 */
-function send(path: string, headers: OutgoingHttpHeaders, signal: AbortSignal, req?: IncomingMessage): Promise<Reply> {
+/** 在调用方选定的私有套接字上建立独立连接。禁止环境代理、跳转和隐式重放。 */
+export function send(path: string, headers: OutgoingHttpHeaders, signal: AbortSignal, req?: IncomingMessage,
+  socketPath = '/run/relay/web.sock', body?: string): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const outgoing = http.request({
-      socketPath: '/run/relay/web.sock', agent: false, path, headers, signal, method: req?.method ?? 'GET',
+      socketPath, agent: false, path, headers, signal, method: req?.method ?? 'GET',
     })
     outgoing.setTimeout(req ? 60_000 : 5_000, () => outgoing.destroy(new Error('工作区响应超时')))
     outgoing.once('error', reject)
@@ -117,7 +118,8 @@ function send(path: string, headers: OutgoingHttpHeaders, signal: AbortSignal, r
       socket.once('error', () => socket.destroy())
       resolve({ response, upgrade: { socket, head } })
     })
-    if (req && req.method !== 'GET' && req.method !== 'HEAD') req.pipe(outgoing)
+    if (body !== undefined) outgoing.end(body)
+    else if (req && req.method !== 'GET' && req.method !== 'HEAD') req.pipe(outgoing)
     else outgoing.end()
   })
 }
@@ -163,7 +165,7 @@ function verifyChunks(check: () => Promise<void>) {
   })
 }
 
-function handshake(response: IncomingMessage) {
+export function handshake(response: IncomingMessage) {
   const headers = response.headers
   if (response.statusCode !== 101 || headers.upgrade?.toLowerCase() !== 'websocket' || !headers['sec-websocket-accept']) {
     throw unavailable

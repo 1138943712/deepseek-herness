@@ -30,8 +30,8 @@ test('两员工、授权变更和不同会话不共享上下文，临时排除�
 })
 
 test('工作区标签对应配置，非纯文本、空输入、凭据在记忆使用和计费前拦截', () => {
-  assert.match(portal('a',true),/id="chat-mode">DeepSeek · deepseek-flash/)
-  assert.match(portal('b'),/id="chat-mode">本地模拟对话/)
+  assert.match(portal(),/liveChat \? 'DeepSeek · deepseek-flash' : '本地模拟对话'/)
+  assert.doesNotMatch(portal(),/pilot-[ab]/)
   assert.ok(localNotice('读图',false,'synthetic'))
   assert.ok(localNotice('',true,'synthetic'))
   assert.ok(localNotice('请整理水杯主图清单。密码是测试',true,'synthetic'))

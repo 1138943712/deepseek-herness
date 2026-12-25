@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { rmSync, writeFileSync } from 'node:fs'
+import { pilotOrigin as origin } from '../../packages/contracts/session.ts'
 import { createModelServer, resolveChat } from './model.ts'
 import { localWebRelay } from './bridge.ts'
 import { startReports } from './monitor.ts'
 
 const slot = process.env.PILOT_SLOT
 if (slot !== 'a' && slot !== 'b') throw Error('工作区标识有误')
-const authority = slot === 'a' ? '127.0.0.1:18681' : 'localhost:18682'
-const origin = 'http://' + authority
+const authority = new URL(origin).host
 const socket = '/run/relay/web.sock'
 const linkFile = '/run/relay/launch.url'
 process.umask(0o077)

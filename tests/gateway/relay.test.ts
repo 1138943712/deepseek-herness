@@ -7,7 +7,7 @@ import net, { type Socket } from 'node:net'
 import { test, type TestContext } from 'node:test'
 import { createRelay } from '../../apps/gateway/relay.ts'
 
-const authority = 'localhost:18682'
+const authority = 'localhost:9000'
 const origin = 'http://' + authority
 const launch = origin + '/?token=' + Buffer.alloc(32, 1).toString('base64url')
 const cookieName = 'dsh-auth-' + createHash('sha256').update(authority).digest('base64url')

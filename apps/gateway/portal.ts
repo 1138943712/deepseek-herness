@@ -1,12 +1,10 @@
 import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
 import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
+import { scopeBrowserCache } from '../../packages/contracts/browser-cache.ts'
 
-/** 两个入口使用相同的模板。工作区字母只供识别，身份由当前来源的会话确定。 */
-export function portal(slot: 'a' | 'b', liveChat = false): string {
-  const label = slot === 'a' ? 'A' : 'B'
-  const contour = slot === 'a'
-    ? 'M36 235 122 29H168L254 235H198L181 191H108L91 235Z M124 149H165L145 94Z'
-    : 'M57 29H158C252 29 251 114 210 131C264 156 244 235 166 235H57Z M112 72V111H151C184 111 185 72 151 72Z M112 152V192H158C193 192 194 152 158 152Z'
+/** 登录页只显示企业入口，当前账号和对话模式由已验证的会话返回。 */
+export function portal(): string {
+  const contour = 'M56 29H110V106H183V29H237V235H183V152H110V235H56Z'
   const lines = Array.from({ length: 22 }, (_, index) =>
     `<path d="${contour}" transform="translate(${index * 2.5} ${-index * 1.6})" opacity="${0.17 + index * 0.035}"/>`).join('')
   const mark = '<svg aria-hidden="true" viewBox="0 0 28 28" fill="currentColor"><path d="M2 8 14 1l12 7-12 7zM2 12l12 7 12-7v5l-12 7-12-7z"/></svg>'
@@ -15,7 +13,7 @@ export function portal(slot: 'a' | 'b', liveChat = false): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>工作区 ${label} · DSH 企业版</title>
+<title>企业工作台 · DeepSeek Harness</title>
 <style>
 *{box-sizing:border-box}
 :root{font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17223c;background:#f1f4f9;--blue:#244ed9;--line:#dce3ee;--muted:#596982}
@@ -116,12 +114,12 @@ ${imageStyle}
     <section class="cover">
       <div class="brand">${mark} DSH 企业版</div>
       <svg class="art" aria-hidden="true" viewBox="0 -22 340 276" fill="none" stroke="#e2eeff" stroke-width="1.15" stroke-linejoin="round">${lines}</svg>
-      <div><h2>工作区 ${label}</h2><p>本机测试环境</p></div>
+      <div><h2>DeepSeek Harness</h2><p>企业工作台</p></div>
     </section>
     <form id="signIn" method="post">
-      <h1>登录工作台</h1><p class="muted">工作区 ${label} 仅使用 pilot-${slot} 登录，请填写终端中 ${label} 对应的密码。</p>
+      <h1>登录工作台</h1><p class="muted">使用你的企业账号和密码登录。</p>
       <label for="username">账号</label>
-      <input id="username" name="username" autocomplete="username" value="pilot-${slot}" required spellcheck="false" autocapitalize="none" placeholder="输入账号">
+      <input id="username" name="username" autocomplete="username" required spellcheck="false" autocapitalize="none" placeholder="输入账号">
       <label for="password">密码</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
       <button id="login" class="primary" type="submit">登录</button>
@@ -131,8 +129,8 @@ ${imageStyle}
 </main>
 <main id="desk" hidden>
   <header>
-    <div class="brand">${mark}工作区 ${label}</div>
-    <span id="chat-mode">${liveChat ? 'DeepSeek · deepseek-flash' : '本地模拟对话'}</span>
+    <div class="brand">${mark}个人工作区</div>
+    <span id="chat-mode"></span>
     <span id="identity" class="muted"></span>
     <button id="images" aria-haspopup="dialog" aria-controls="imagePanel">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 3H20Q21 3 21 4V20Q21 21 20 21H4Q3 21 3 20V4Q3 3 4 3ZM3 17L9 11L14 16L17 13L21 17"/><circle cx="16" cy="8" r="1.5"/></svg>
@@ -171,14 +169,14 @@ ${imageStyle}
 </dialog>
 ${memoryMarkup}
 ${imageMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)})</script>
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()})</script>
 </body>
 </html>`
 }
 
 /** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
 function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes,
-  mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes): void {
+  mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -211,6 +209,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   let session = new AbortController()
   let csrf = ''
   let identity: string | null = null
+  scopeCache(() => identity)
   let page = 1
   let listVersion = 0
   let checking = false
@@ -234,6 +233,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     frameBox.querySelector('iframe')?.remove()
     desk.hidden = true
     byId('identity').textContent = ''
+    byId('chat-mode').textContent = ''
     byId('gate').hidden = true
     byId('checking').hidden = false
     drawer.close()
@@ -266,7 +266,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   async function request(path: string, init: RequestInit = {}, binary = false): Promise<unknown> {
     const signal = AbortSignal.any([session.signal, AbortSignal.timeout(15_000)])
     const headers = new Headers(init.headers)
-    if (init.method && init.method !== 'GET') headers.set('X-CSRF-Token', csrf)
+    if (csrf && path !== 'session') headers.set('X-CSRF-Token', csrf)
     const response = await fetch('/api/v1/' + path, { ...init, headers, signal,
       credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store' })
       .catch(() => { throw new Error('连接中断，请刷新核对处理结果。') })
@@ -296,11 +296,12 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   const memories = mountMemory({ get, request, record, message }, codes)
   const images = mountImages({ get, request, record, message }, imageEnums)
 
-  function openWorkspace(name: string): void {
+  function openWorkspace(name: string, liveChat: boolean): void {
     identity = name
     memories.start()
     images.start()
     byId('identity').textContent = name
+    byId('chat-mode').textContent = liveChat ? 'DeepSeek · deepseek-flash' : '本地模拟对话'
     byId('checking').hidden = byId('gate').hidden = true
     desk.hidden = false
     byId('opening').hidden = false
@@ -329,13 +330,14 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
       if (current.signal.aborted) return
       if (!record(data) || typeof data.csrf !== 'string' || !data.csrf ||
         !(data.username === null || (typeof data.username === 'string' && data.username))) throw new Error(invalid)
-      if (identity !== null && identity !== data.username) {
+      if (identity !== null && (identity !== data.username || csrf !== data.csrf)) {
         reset()
         reason = expired
       }
       csrf = data.csrf
       if (data.username === null) showLogin(reason)
-      else if (identity === null) openWorkspace(data.username)
+      else if (typeof data.liveChat !== 'boolean') throw new Error(invalid)
+      else if (identity === null) openWorkspace(data.username, data.liveChat)
     } catch (error) {
       if (!current.signal.aborted) {
         reset()
@@ -358,6 +360,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
       await request('login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.value.trim(), password: password.value }) })
       if (current.signal.aborted) return
+      channel.postMessage('login')
       reset()
       await sync()
     } catch (error) {
@@ -395,9 +398,9 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     }
   })
   channel.onmessage = event => {
-    if (event.data === 'logout') {
+    if (event.data === 'logout' || event.data === 'login') {
       reset()
-      void sync(expired)
+      void sync(event.data === 'logout' ? expired : '')
     }
   }
   window.addEventListener('pagehide', reset)

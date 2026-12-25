@@ -97,8 +97,7 @@ services:
       migrate: {condition: service_completed_successfully}
     networks: [entry-a, data-a]
     secrets: [db_app, login_a, deepseek, grsai, {source: memory_a, target: memory_token}]
-    ports: ["127.0.0.1:18681:8080"]
-    volumes: ["relay-a:/run/relay:ro", "assets-a:/opt/private-assets", "memory-a:/run/memory", "ledger-a:/opt/image-ledger"]
+    volumes: ["entry-socket-a:/run/entry", "relay-a:/run/relay:ro", "assets-a:/opt/private-assets", "memory-a:/run/memory", "ledger-a:/opt/image-ledger"]
   entry-b:
     <<: *entry
     environment: {PILOT_SLOT: b}
@@ -108,8 +107,21 @@ services:
       migrate: {condition: service_completed_successfully}
     networks: [entry-b, data-b]
     secrets: [db_app, login_b, deepseek, grsai, {source: memory_b, target: memory_token}]
-    ports: ["127.0.0.1:18682:8080"]
-    volumes: ["relay-b:/run/relay:ro", "assets-b:/opt/private-assets", "memory-b:/run/memory", "ledger-b:/opt/image-ledger"]
+    volumes: ["entry-socket-b:/run/entry", "relay-b:/run/relay:ro", "assets-b:/opt/private-assets", "memory-b:/run/memory", "ledger-b:/opt/image-ledger"]
+  portal:
+    <<: *isolation
+    image: dsh-enterprise-pilot-entry:0.3.0
+    pull_policy: never
+    command: ["node", "dist/apps/gateway/entry.js"]
+    depends_on:
+      entry-a: {condition: service_healthy}
+      entry-b: {condition: service_healthy}
+    networks: [portal]
+    ports: ["127.0.0.1:18681:8080"]
+    volumes: ["entry-socket-a:/run/entry/a:ro", "entry-socket-b:/run/entry/b:ro"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "node", "dist/apps/pilot/health.js", "portal"]
 
 networks:
   data-a: {internal: true}
@@ -117,6 +129,7 @@ networks:
   control: {internal: true}
   entry-a:
   entry-b:
+  portal:
 
 secrets:
   grsai: {file: ./.local/enterprise/grsai.env}
@@ -130,6 +143,8 @@ secrets:
   db_worker: {file: ./.local/enterprise/db_worker}
 
 volumes:
+  entry-socket-a:
+  entry-socket-b:
   ledger-a:
   ledger-b:
   memory-a:

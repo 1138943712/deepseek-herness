@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { imageModel, ImageMode, ImageResult, taskIdPattern } from '../packages/contracts/image.ts'
 import { ImageScope } from '../packages/contracts/image-scope.ts'
 import { fields } from '../packages/contracts/memory.ts'
+import { pilotOrigin } from '../packages/contracts/session.ts'
 import { credentials } from './enterprise.ts'
 import { check, databaseVersion, docker, execute, fingerprint, idle, live, loadPoint, pilotBatch, readPart, selfBatch, sql, volumes } from './pilot-backup.ts'
 
@@ -80,7 +81,7 @@ function isolatedConfig(work:string) {
   // 重新分配所有命名资源。禁止发布端口、继承外部网络、复用原卷或真实配置。
   const remap=(src:object,body:(name:string)=>object)=>Object.fromEntries(Object.keys(src).map(name=>[name,body(name)]))
   const services=config.services
-  check(Object.keys(services).sort().join()==='db,entry-a,entry-b,migrate,web-a,web-b,worker','未知服务')
+  check(Object.keys(services).sort().join()==='db,entry-a,entry-b,migrate,portal,web-a,web-b,worker','未知服务')
   delete services.worker
   for(const [name,service] of Object.entries(services) as [string,typeof services.db][]){
     check(!service.privileged && !service.container_name && !service.volumes_from &&
@@ -174,6 +175,7 @@ async function drill() {
     stage='启动还原后的 Web 和企业入口'
     up('web-a','web-b')
     up('entry-a','entry-b')
+    up('portal')
     const source=readFileSync('tests/web/recovery-client.ts','utf8')
     const assets=(slot:Slot)=>JSON.parse(query(`SELECT json_agg(json_build_object(
       'id',asset_id::text,'publicId',public_id,'size',byte_size,'hash',sha256) ORDER BY asset_id)
@@ -185,9 +187,9 @@ async function drill() {
     const probe=(slot:Slot,action:string,cookie='')=>{
       stage='复查 '+slot+' '+action
       const other=slot==='a'?'b':'a'
-      const data={login:account(slot),action,cookie,marker,mine:files[slot],foreign:files[other].map(row=>row.publicId),
+      const data={origin:pilotOrigin,slot,login:account(slot),action,cookie,marker,mine:files[slot],foreign:files[other].map(row=>row.publicId),
         task:task[slot],otherTask:task[other],foreignAsset:slot==='a'?'814':'813',memory:slot==='a'?'浅灰背景':'暖白背景'}
-      return execute('docker',[...prefix,'exec','-T','entry-'+slot,'node','--input-type=module-typescript','-e',source],
+      return execute('docker',[...prefix,'exec','-T','portal','node','--input-type=module-typescript','-e',source],
         JSON.stringify(data)).toString()
     }
     const before={a:probe('a','verify'),b:probe('b','verify')}

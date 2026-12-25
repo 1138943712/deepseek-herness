@@ -1,3 +1,9 @@
+/** 本机唯一登录来源。官方 Web、插件回执、入口和测试共用。 */
+export const pilotOrigin = 'http://127.0.0.1:18681'
+export const portalUrl = pilotOrigin + '/portal'
+export const accounts = { a: 'pilot-a', b: 'pilot-b' } as const
+export type Slot = keyof typeof accounts
+
 /** 入口仅接收账号和密码。客户端不能声明员工编号或目标实例。 */
 export function loginFields(input: unknown): {username: string, password: string} | null {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2) return null
@@ -14,4 +20,5 @@ export const authPaths = {
 export interface SessionData {
   csrf: string
   username: string | null
+  liveChat?: boolean
 }

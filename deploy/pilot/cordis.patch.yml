@@ -27,6 +27,8 @@
     provider: local-mock
     model: local-chat
 - insert:
+    - id: enterprise-browser-cache
+      name: /opt/pilot/dist/plugins/harness/browser-cache.js
     - id: enterprise-phase-one
       name: /opt/pilot/dist/plugins/harness/phase-one.js
     - id: enterprise-memory

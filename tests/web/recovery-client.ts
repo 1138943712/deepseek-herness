@@ -6,15 +6,15 @@ import assert from 'node:assert/strict'
 
 type FileRow={id:string; publicId:string; hash:string; size:number}
 type Probe={
+  origin:string; slot:'a'|'b'
   login:{username:string;password:string}; cookie?:string; action:'verify'|'stale'|'outage'|'denied'|'missing'
   marker:string
   mine:FileRow[]; foreign:string[]; task:string; otherTask:string; foreignAsset:string; memory:string
 }
 const input:Probe=JSON.parse(readFileSync(0,'utf8'))
-const slot=process.env.PILOT_SLOT
+const {slot,origin:url}=input
 assert.ok(slot==='a'||slot==='b')
-const host=slot==='a'?'127.0.0.1:18681':'localhost:18682'
-const url='http://'+host
+const host=new URL(url).host
 let cookie=input.cookie??''
 let csrf=''
 async function call(path:string,status=200,body?:object) {
@@ -82,7 +82,7 @@ async function verify(){
   for(const file of input.foreign){
     for(const path of ['preview','thumbnail','download'])await api('files/'+file+'/'+path,40401)
   }
-  assert.match(cookie,/^pilot_sid_[ab]=[a-zA-Z0-9_-]{43}$/)
+  assert.match(cookie,/^pilot_sid=[a-zA-Z0-9_-]{43}$/)
   // 输出只由父进程读取来复测撤权或重启。绝不写入报告或日志。
   process.stdout.write(cookie)
 }

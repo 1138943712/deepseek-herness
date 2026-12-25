@@ -6,6 +6,7 @@
 !plugins/harness/memory.ts
 !plugins/harness/image.ts
 !plugins/harness/gateway.ts
+!plugins/harness/browser-cache.ts
 !apps/pilot/*.ts
 !apps/gateway/*.ts
 !apps/worker/*.ts

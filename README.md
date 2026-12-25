@@ -4,13 +4,19 @@
 
 ## 本机试用
 
-**六阶段本机试点已通过最终验收。** [第六阶段最终验收与交付](./第六阶段最终验收与交付.md)列出了双账号入口、版本、原单核验和恢复结果。 登录后点“记忆”管理本人规则，点“生图”查看任务、预览或下载成品。A 文生图和 B 参考图换背景均用 Grsai GPT Image 2.6 各完成一次。两笔原单和成品已完成恢复复查，见[第四阶段生图验收](./第四阶段本机运行与验收.md)和[第五阶段联调与恢复演练](./第五阶段本机运行与恢复演练.md)。
+**六阶段本机试点已通过最终验收。** [第六阶段最终验收与交付](./第六阶段最终验收与交付.md)列出了双账号、版本、原单核验和恢复结果。登录后点“记忆”管理本人规则，点“生图”查看任务、预览或下载成品。A 文生图和 B 参考图换背景均用 Grsai GPT Image 2.6 各完成一次。两笔原单和成品已完成恢复复查，见[第四阶段生图验收](./第四阶段本机运行与验收.md)和[第五阶段联调与恢复演练](./第五阶段本机运行与恢复演练.md)。
 
 本机使用免密备份。先停止真实生图提交，确认没有在途任务，再运行 `node scripts/pilot-backup.ts --pause-and-backup`。备份期间会短暂停写，完成后重启原服务。使用 `node scripts/pilot-restore-drill.ts --isolated 恢复点编号` 在独立 Docker 副本还原和演练。脚本不会覆盖在用库，账号配置和服务商密钥单独保管。
 
 本机两个测试账号已启用[真实 DeepSeek 文字对话](./DeepSeek真实对话与双账号验收.md)，登录后可在顶栏确认 `DeepSeek · deepseek-flash`。普通对话和[记忆复核](./第三阶段本机运行与验收.md)分别开关、分别计量。新安装默认关闭外发。请只用合成数据试用。
 
-服务启动后，在 Mac 上双击[查看测试账号.command](./查看测试账号.command)，输入 `A` 或 `B` 后回车即可单独复制对应密码。双击[打开工作区.command](./打开工作区.command)打开两套入口。A 使用 `pilot-a` 访问 `http://127.0.0.1:18681/portal`，B 使用 `pilot-b` 访问 `http://localhost:18682/portal`。请保留各自的主机名。登录页会预填本入口的账号。提示登录无效时，刷新页面并核对入口和密码，避免浏览器自动填入另一账号。详见[第二阶段运行与验收](./第二阶段本机运行与验收.md)。
+**两个账号共用 `http://127.0.0.1:18681/portal`。** 在登录页输入 `pilot-a` 或 `pilot-b` 和对应密码。双击[打开工作区.command](./打开工作区.command)只打开这一页。[查看测试账号.command](./查看测试账号.command)可在本机终端显示凭据，输入 A 或 B 后回车即可复制密码。
+
+同一浏览器内点击“退出”后可换账号。要同时登录，使用两个独立的浏览器配置。退出后原会话和长连接失效。系统按账号分开保存草稿及最近会话。以前的生图回执若指向已下线的地址，可在“生图”面板查看对应成品。
+
+只有统一入口对本机回环地址开放。登录时由对应工作区校验密码和 PostgreSQL 员工绑定，验证通过后入口为会话登记路由。后续请求和 WebSocket 经各自的 Unix 套接字转发。每个工作区复查会话、授权版本和数据归属，各自挂载私有数据卷。
+
+首次安装默认生成独立的随机密码。仅在本机试点中，可向 `node scripts/enterprise.ts set-test-password` 的标准输入提供一个共同测试密码，再用 `docker compose up -d --no-build --force-recreate --no-deps --wait entry-a entry-b portal` 重新加载。账号工具需要的受保护文件和根密钥只保留在本机，工作区各自挂载独立的带盐哈希。
 
 ## 本机真实生图
 
@@ -45,7 +51,7 @@ git -C upstream/deepseek-harness rev-parse HEAD
 | 普通对话 | [工作区路由](./apps/pilot/model.ts)、[对话授权与上下文](./apps/gateway/chat-service.ts)、[DeepSeek 适配器](./apps/gateway/deepseek-chat.ts) |
 | 个人与生图记忆 | [会话插件](./plugins/harness/memory.ts)、[提取与召回](./packages/contracts/memory-rules.ts)、[版本与依据](./apps/gateway/memory-store.ts)、[整理队列](./apps/gateway/memory-review.ts) |
 | 生图与归档 | [生图工具](./plugins/harness/image.ts)、[请求构造器](./apps/gateway/image-builder.ts)、[Grsai 适配器](./apps/gateway/grsai.ts)、[异步执行](./apps/gateway/image-runner.ts)、[私有归档](./apps/gateway/image-archive.ts) |
-| 登录、素材和作业 | [企业入口](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |
+| 登录、素材和作业 | [统一入口](./apps/gateway/entry.ts)、[工作区服务](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |
 | 部署和验收 | [实施计划](./DeepSeek-Harness-企业版本地部署计划.md)、[第一阶段记录](./第一阶段本机运行与验收.md) |
 
 上游目录独立保留 [MIT 许可](./upstream/deepseek-harness/LICENSE)、[第三方声明](./upstream/deepseek-harness/THIRD_PARTY_NOTICES.md)、原始锁文件和补丁。企业改动优先在父仓库的插件及服务中维护。需要修改核心时，在父仓库保存可复现的补丁或引用可访问的修改版提交，不能只在本机子模块留下未提交改动。升级时同步核对提交号、构建和浏览器回归。

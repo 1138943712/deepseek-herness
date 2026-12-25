@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { accounts, portalUrl, type Slot } from '../packages/contracts/session.ts'
 
 const secrets = '.local/enterprise'
 const slots = ['a','b'] as const
@@ -20,8 +21,8 @@ function sharedPassword() {
   return Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString('utf8')
 }
 
-export function credentials(slot: typeof slots[number]) {
-  const username = 'pilot-' + slot
+export function credentials(slot: Slot) {
+  const username = accounts[slot]
   const password = existsSync(override) ? sharedPassword()
     : createHmac('sha256', readFileSync(rootKey)).update(username).digest('base64url').slice(0,22)
   return { username, password }
@@ -125,10 +126,10 @@ if (import.meta.main) {
   else if (action === 'set-test-password') setTestPassword()
   else if (action === 'accounts') {
     if (!process.stdout.isTTY) throw Error('仅允许在本机交互式终端显示初始测试密码')
+    console.log('统一登录地址  ' + portalUrl)
     for (const slot of slots) {
       const account = credentials(slot)
-      const host = slot === 'a' ? '127.0.0.1:18681' : 'localhost:18682'
-      console.log('\n工作区 ' + slot.toUpperCase() + '  http://' + host + '/portal')
+      console.log('\n工作区 ' + slot.toUpperCase())
       console.log('账号  ' + account.username + '\n密码  ' + account.password)
     }
   } else if (action === 'copy-a' || action === 'copy-b') {
@@ -137,6 +138,6 @@ if (import.meta.main) {
     execFileSync('/usr/bin/pbcopy', [], { input: credentials(slot).password })
     console.log('已复制工作区 ' + slot.toUpperCase() + ' 的密码。粘贴后请用其他内容覆盖剪贴板。')
   } else if (action === 'open') {
-    execFileSync('/usr/bin/open', ['http://127.0.0.1:18681/portal','http://localhost:18682/portal'])
+    execFileSync('/usr/bin/open', [portalUrl])
   } else throw Error('未知操作')
 }

@@ -5,9 +5,8 @@ import sharp from 'sharp'
 import { isAsset, type Asset, type FileUse } from '../../packages/contracts/assets.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { credentials } from '../../scripts/enterprise.ts'
+import { pilotOrigin as origin, type Slot } from '../../packages/contracts/session.ts'
 
-const origins = { a: 'http://127.0.0.1:18681', b: 'http://localhost:18682' }
-type Slot = keyof typeof origins
 type Client = { slot: Slot, api: APIRequestContext, csrf: string }
 type Options = { body?: Buffer | Record<string, string> | null, csrf?: string | false, headers?: Record<string, string> }
 type Fixture = Omit<Asset, 'publicId'> & { png: Buffer }
@@ -15,7 +14,6 @@ type Sample = Asset & { png: Buffer }
 let stage = '建立隔离的本机请求上下文'
 
 async function client(slot: Slot): Promise<Client> {
-  const origin = origins[slot]
   const api = await request.newContext({
     baseURL: origin + '/api/v1/', extraHTTPHeaders: { Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
     timeout: 10_000, maxRedirects: 0,
@@ -65,11 +63,13 @@ async function login(user: Client) {
   await session(user, null)
   for (const path of ['assets', 'assets/812']) await json(user, path, Reason.Unauthenticated)
   const account = credentials(user.slot)
-  // 每个入口只发一次非法登录表单，不试探其他凭据。
+  // 每个账号只发一次非法登录表单。
   stage = user.slot + ' 拒绝登录表单自报员工编号'
   await json(user, 'login', Reason.InvalidField, {
     body: { ...account, employeeId: user.slot === 'a' ? '102' : '101' },
   })
+  await json(user, 'login', Reason.Forbidden, { body: account, csrf: false })
+  await json(user, 'login', Reason.Unauthenticated, { body: { username: account.username, password: 'wrong-for-test' } })
   await session(user, null)
   stage = user.slot + ' 正常登录'
   await json(user, 'login', 200, { body: account })
@@ -209,10 +209,13 @@ async function invalidInput(user: Client, peer: Client, sample: Sample) {
     'assets?pageNum=1&cursor=x', 'assets?employeeId=' + foreignEmployee, 'assets/812?employeeId=' + foreignEmployee,
   ]) await json(user, path, Reason.InvalidField)
   // 网关可以剥离伪造头或拒绝请求。剥离时同号查询仍必须返回本人记录。
-  const spoof = await json(user, 'assets/812', [200, Reason.Forbidden], { headers: { 'X-Employee-Id': foreignEmployee } })
+  const spoof = await json(user, 'assets/812', [200, Reason.Forbidden], {
+    headers: { 'X-Employee-Id': foreignEmployee, 'X-Workspace': peer.slot, 'X-Forwarded-Host': 'invalid.local' },
+  })
   if (spoof.code === 200) assert.equal(metadata(spoof.data, sample).publicId, sample.publicId)
   stage = user.slot + ' 缺失和错用 CSRF 令牌'
   assert.notEqual(user.csrf, peer.csrf)
+  await json(user, 'assets/812', Reason.Forbidden, { headers: { 'X-CSRF-Token': peer.csrf } })
   for (const csrf of [false, peer.csrf] as const) {
     await json(user, 'assets/812', Reason.Forbidden, { body: sample.png, csrf })
   }

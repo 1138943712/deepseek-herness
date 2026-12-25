@@ -5,9 +5,8 @@ import { Reason } from '../../packages/contracts/enums.ts'
 import { fields, isMemory, type Input, type Memory } from '../../packages/contracts/memory.ts'
 import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
 import { credentials } from '../../scripts/enterprise.ts'
+import { pilotOrigin as origin, type Slot } from '../../packages/contracts/session.ts'
 
-const origins = { a: 'http://127.0.0.1:18681', b: 'http://localhost:18682' }
-type Slot = keyof typeof origins
 interface User { slot: Slot; api: APIRequestContext; csrf: string }
 interface Trial {
   user: User
@@ -19,7 +18,6 @@ interface Trial {
 let stage = '创建独立的本机请求上下文'
 
 async function client(slot: Slot): Promise<User> {
-  const origin = origins[slot]
   const api = await request.newContext({
     baseURL: origin + '/api/v1/', extraHTTPHeaders: { Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
     timeout: 10_000, maxRedirects: 0,
@@ -50,7 +48,7 @@ async function call(user: User, path: string, method = 'GET', data?: object, exp
 
 async function session(user: User) {
   const info = await call(user, 'session')
-  assert.ok(fields(info, ['csrf', 'username']))
+  assert.ok(fields(info, ['csrf', 'username']) || fields(info, ['csrf', 'username', 'liveChat']))
   assert.ok(typeof info.csrf === 'string' && info.csrf)
   user.csrf = info.csrf
   return info.username

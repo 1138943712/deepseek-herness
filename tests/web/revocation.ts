@@ -3,6 +3,7 @@ import { chromium, type WebSocket } from 'playwright-core'
 import { setTimeout as wait } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { credentials } from '../../scripts/enterprise.ts'
+import { pilotOrigin as origin } from '../../packages/contracts/session.ts'
 
 // 只在本机合成账号试点中显式运行，停用会中止 A 的所有有效会话。
 function sql(statement: string) {
@@ -10,7 +11,6 @@ function sql(statement: string) {
     '-v','ON_ERROR_STOP=1','-c',statement],{encoding:'utf8',timeout:15000}).trim()
 }
 
-const origin = 'http://127.0.0.1:18681'
 const where = 'employee_id=101 AND slot_code=10'
 let stage = '准备'
 

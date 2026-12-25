@@ -12,11 +12,11 @@ import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/
 import { analyze, relevant } from '../../packages/contracts/memory-rules.ts'
 import { fields, isMemory, type Memory } from '../../packages/contracts/memory.ts'
 import { credentials } from '../../scripts/enterprise.ts'
+import { pilotOrigin, portalUrl } from '../../packages/contracts/session.ts'
 
 const slots = ['a', 'b'] as const
 type Slot = typeof slots[number]
 interface User { page: Page; slot: Slot; rules: Memory[] }
-const origins = { a: 'http://127.0.0.1:18681', b: 'http://localhost:18682' }
 const expected = {
   a: { order: '清单先给汇总', color: '浅灰' },
   b: { order: '清单先列明细', color: '暖白' },
@@ -36,8 +36,8 @@ function prompt(slot: Slot, turn: 1 | 2) {
     '根据我已有的两条偏好，依次说出清单最先展示的内容和主图的底色。只答两个词，每个词用偏好里的两个汉字，顿号隔开，不写练习号。'
 }
 
-async function read(page: Page, slot: Slot, path: string, code = 200): Promise<unknown> {
-  const response = await page.request.get(origins[slot] + '/api/v1/' + path,
+async function read(page: Page, path: string, code = 200): Promise<unknown> {
+  const response = await page.request.get(pilotOrigin + '/api/v1/' + path,
     { maxRedirects: 0, maxRetries: 0, timeout: 10_000 })
   try {
     assert.equal(response.status(), code === 200 ? 200 : Math.floor(code / 100))
@@ -55,7 +55,7 @@ async function read(page: Page, slot: Slot, path: string, code = 200): Promise<u
 }
 
 async function rules(page: Page, slot: Slot): Promise<Memory[]> {
-  const result = await read(page, slot, 'memories?pageNum=1&pageSize=100')
+  const result = await read(page, 'memories?pageNum=1&pageSize=100')
   assert.ok(fields(result, ['list', 'total', 'pageNum', 'pageSize']))
   assert.ok(Array.isArray(result.list) && result.list.every(isMemory) && result.list.length === result.total)
   const active = result.list.filter(row => row.statusCode === MemoryStatus.Active)
@@ -73,7 +73,7 @@ async function login(context: BrowserContext, slot: Slot): Promise<User> {
   stage = slot + ' 登录与核对真实对话、生图停发及既有两条规则'
   const page = await context.newPage()
   page.setDefaultTimeout(20_000)
-  await page.goto(origins[slot] + '/portal')
+  await page.goto(portalUrl)
   const account = credentials(slot)
   await page.locator('#username').fill(account.username)
   await page.locator('#password').fill(account.password)
@@ -84,17 +84,16 @@ async function login(context: BrowserContext, slot: Slot): Promise<User> {
   assert.equal(await page.locator('#identity').textContent(), account.username)
   const next = frame.getByText('继续', { exact: true }).first()
   if (await next.isVisible()) await next.click()
-  const mode = await read(page, slot, 'image-tasks/mode')
+  const mode = await read(page, 'image-tasks/mode')
   assert.ok(fields(mode, ['executionModeCode']) && mode.executionModeCode === ImageMode.Mock)
   return { page, slot, rules: await rules(page, slot) }
 }
 
 async function preflight(user: User, peer: User) {
   const { page, slot } = user
-  stage = slot + ' 本人规则可读、对方规则隐藏、跨入口无登录态'
-  for (const item of user.rules) assert.deepEqual(await read(page, slot, 'memories/' + item.memoryId), item)
-  for (const item of peer.rules) await read(page, slot, 'memories/' + item.memoryId, Reason.NotFound)
-  await read(page, peer.slot, 'memories', Reason.Unauthenticated)
+  stage = slot + ' 本人规则可读、对方规则隐藏'
+  for (const item of user.rules) assert.deepEqual(await read(page, 'memories/' + item.memoryId), item)
+  for (const item of peer.rules) await read(page, 'memories/' + item.memoryId, Reason.NotFound)
   stage = slot + ' 检查合成问题只在首轮召回，不写偏好、不触发生图'
   for (const turn of [1, 2] as const) {
     const text = prompt(slot, turn)
@@ -163,6 +162,10 @@ async function main() {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
     const context = () => browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 940 } })
+    const guest = await context()
+    try {
+      await read(await guest.newPage(), 'memories', Reason.Unauthenticated)
+    } finally { await guest.close() }
     const users = { a: await login(await context(), 'a'), b: await login(await context(), 'b') }
     for (const slot of slots) await preflight(users[slot], users[other(slot)])
     console.log('通过 · 两套独立登录，个人和生图记忆双向交叉访问均拒绝，生图处于停发状态')
