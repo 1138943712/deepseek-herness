@@ -7,12 +7,14 @@ import { parseImageIntent } from '../../packages/contracts/image-intent.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
 import { sha256 } from './image-builder.ts'
+import {isGrsaiNode,type GrsaiNode} from './grsai.ts'
 
 export interface ImagePolicy {
   mode:10|20
   selfService?:boolean
   key?:string
   reference?:string
+  node?:GrsaiNode
 }
 export function readPolicy(path='/run/secrets/grsai'):ImagePolicy {
   const config=readFileSync(path,'utf8')
@@ -23,10 +25,12 @@ export function readPolicy(path='/run/secrets/grsai'):ImagePolicy {
   const selfService=scope==='true' && switchValue==='true'
   const key=env.GRSAI_API_KEY
   const reference=env.GRSAI_REFERENCE_SHA256
+  const host=env.GRSAI_NODE ?? node
+  if(!isGrsaiNode(host)) throw new Rejected(Reason.LimitUnavailable)
   if(config.length>8192 || !['true','false'].includes(switchValue??'') || env.GRSAI_MODEL!==imageModel ||
     key && !/^[a-zA-Z0-9._-]{1,512}$/.test(key) || reference && !/^[a-f0-9]{64}$/.test(reference) ||
     switchValue==='true' && (!key || !selfService && !reference)) throw new Rejected(Reason.LimitUnavailable)
-  return {mode:switchValue==='true'?ImageMode.Live:ImageMode.Mock,key,reference,selfService}
+  return {mode:switchValue==='true'?ImageMode.Live:ImageMode.Mock,key,reference,selfService,node:host}
 }
 export const account=(key:string)=>'grsai-v1-'+sha256(key)
 export const node='grsaiapi.com'

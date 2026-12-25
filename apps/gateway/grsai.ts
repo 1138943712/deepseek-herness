@@ -5,11 +5,13 @@ import { pngLimits, validDimensions } from '../../packages/contracts/assets.ts'
 import { imageModel, type ImageRequest } from '../../packages/contracts/image.ts'
 
 export type GrsaiNode = 'grsaiapi.com' | 'grsai.dakka.com.cn'
+export const isGrsaiNode = (value: unknown): value is GrsaiNode =>
+  value === 'grsaiapi.com' || value === 'grsai.dakka.com.cn'
 
 /** 适配器内部回执。原单号保留原文，url 仅供受控下载，禁止整体写日志或返回浏览器。 */
 export interface GrsaiReceipt {
   id: string | null
-  status: 'running' | 'succeeded' | 'failed' | 'violation' | 'unknown'
+  status: 'running' | 'succeeded' | 'failed' | 'violation' | 'unknown' | 'not-sent'
   progress: number | null
   url: string | null
   credits: number | null
@@ -22,11 +24,15 @@ interface Reply extends AsyncIterable<unknown> {
   destroy(): void
 }
 type Transport = (url: URL, options: RequestOptions, body?: string) => Promise<Reply>
+class BeforeHandshake extends Error {}
 
 // 单次独立 HTTPS 连接，不跟随重定向，不让客户端在收到异常状态后自动重放付费请求。
 const send: Transport = (url, options, body) => new Promise((resolve, reject) => {
   const req = request(url, options, resolve)
-  req.once('error', reject)
+  // 独立 TLS 连接未完成握手时，HTTP 请求尚未发出。握手后的断线仍须保留原单核对。
+  let connected = false
+  req.once('socket', socket => socket.once('secureConnect', () => { connected = true }))
+  req.once('error', error => reject(connected ? error : new BeforeHandshake()))
   req.end(body)
 })
 
@@ -102,7 +108,7 @@ async function cleanReference(reference: Buffer): Promise<string> {
 /** 由后台绑定原账号及节点。submit 只允许持有已提交发送权的进程调用一次，query 只核对原单。 */
 export function createGrsai(apiKey: string, node: GrsaiNode = 'grsaiapi.com', transport: Transport = send) {
   if (typeof apiKey !== 'string' || !/^[\x21-\x7e]{1,512}$/u.test(apiKey)
-    || node !== 'grsaiapi.com' && node !== 'grsai.dakka.com.cn') throw new Error('生图服务配置无效')
+    || !isGrsaiNode(node)) throw new Error('生图服务配置无效')
   const base = 'https://' + node + '/v1/api/'
   async function call(path: string, body?: string, expectedId?: string): Promise<GrsaiReceipt> {
     const headers = {
@@ -114,7 +120,8 @@ export function createGrsai(apiKey: string, node: GrsaiNode = 'grsaiapi.com', tr
         method: body ? 'POST' : 'GET', agent: false, headers, signal: AbortSignal.timeout(body ? 30_000 : 12_000),
       }, body)
       return await parse(response, expectedId)
-    } catch {
+    } catch (error) {
+      if (body && error instanceof BeforeHandshake) return { ...unknown(), status: 'not-sent' }
       // 异常可能含敏感参数，且连接失败不足以证明服务商未受理。
       return unknown()
     }

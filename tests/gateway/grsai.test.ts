@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
+import { EventEmitter } from 'node:events'
+import https from 'node:https'
+import { syncBuiltinESMExports } from 'node:module'
 import sharp from 'sharp'
 import { createGrsai } from '../../apps/gateway/grsai.ts'
 import { imageModel, type ImageRequest } from '../../packages/contracts/image.ts'
@@ -89,6 +92,30 @@ test('断线、重定向、非协议与超限响应均为未知，不重发、�
     assert.deepEqual(await provider.submit(request), unknown)
     assert.equal(calls, 1)
     if (response) assert.equal(response.destroyed, true)
+  }
+})
+
+test('握手前中断可确认未发送，握手后中断仍需查单，均只请求一次', async () => {
+  for (const secure of [false, true]) {
+    const spy = mock.method(https, 'request', () => {
+      const req = new EventEmitter()
+      const socket = new EventEmitter()
+      return Object.assign(req, { end() {
+        req.emit('socket', socket)
+        if (secure) socket.emit('secureConnect')
+        req.emit('error', new Error('合成断线'))
+      } })
+    })
+    syncBuiltinESMExports()
+    try {
+      const provider = createGrsai(key, 'grsai.dakka.com.cn')
+      assert.equal((await provider.submit(request)).status, secure ? 'unknown' : 'not-sent')
+      assert.equal(spy.mock.callCount(), 1)
+      assert.equal((await provider.query(id)).status, 'unknown')
+    } finally {
+      spy.mock.restore()
+      syncBuiltinESMExports()
+    }
   }
 })
 

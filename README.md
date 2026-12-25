@@ -44,6 +44,8 @@ A 和 B 均已启用 Grsai GPT Image 2.6。在对话里发送 `帮我画一只�
 
 运维时先核对[数据库迁移和员工额度](./db/README.md)，再核对本机私有配置 `.local/enterprise/grsai.env`。启用自助生图需要有效密钥、`GRSAI_MODEL=gpt-image-2.6`、`GRSAI_SELF_SERVICE_ENABLED=true` 和 `GRSAI_SUBMIT_ENABLED=true`。仅升级不会自动放开员工额度。停发时将 `GRSAI_SUBMIT_ENABLED` 设为 `false`，核对两端面板均为模拟模式后再做停发演练。恢复前检查旧单和人员授权，勿重复执行历史付费验收脚本。
 
+新任务可通过 `GRSAI_NODE` 选择国内节点 `grsai.dakka.com.cn` 或全球节点 `grsaiapi.com`，未配置时使用全球节点。查单和补归档使用原尝试登记的节点。握手前断开时显示未提交，握手后回执缺失时只核对原单。
+
 ## 获取完整源码
 
 全新克隆时执行以下命令。

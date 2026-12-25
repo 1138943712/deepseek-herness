@@ -4,7 +4,7 @@ import {ImageMode, type ImageInput, type ImageRequest} from '../../packages/cont
 import {ImageScope} from '../../packages/contracts/image-scope.ts'
 import {Reason} from '../../packages/contracts/enums.ts'
 import {MemoryKind} from '../../packages/contracts/memory-codes.ts'
-import {createGrsai,type GrsaiReceipt} from './grsai.ts'
+import {createGrsai,isGrsaiNode,type GrsaiReceipt} from './grsai.ts'
 import {downloadImage} from './image-download.ts'
 import {archive,existingImage,type ResultFile} from './image-archive.ts'
 import {account,assetContext,consumed,node,permitted,readPolicy,seal,sealSelf,type ImagePolicy} from './image-policy.ts'
@@ -39,11 +39,12 @@ const stub:Provider={
 const defaults:Options={root:'/opt/private-assets',policy:readPolicy,mock:stub}
 const limitMs=90*60*1000
 const backoff=(n:number)=>Math.min(18,2**Math.min(n,5))+Math.random()
-function provider(job:Job,options:Options) {
+function provider(job:Job,options:Options,originalNode?:string) {
   if(job.execution_mode_code===ImageMode.Mock) return {service:options.mock,owner:'mock',host:'offline'}
-  const {key}=options.policy()
-  if(!key) throw new Rejected(Reason.LimitUnavailable)
-  return {service:{...createGrsai(key,node),download:downloadImage},owner:account(key),host:node}
+  const policy=options.policy()
+  const host=originalNode ?? policy.node ?? node
+  if(!policy.key || !isGrsaiNode(host)) throw new Rejected(Reason.LimitUnavailable)
+  return {service:{...createGrsai(policy.key,host),download:downloadImage},owner:account(policy.key),host}
 }
 function reconstruct(job:Job):ImageInput {
   const input:ImageInput={sessionId:job.session_key,sourceMessageId:job.event_key,instruction:job.request_text??'',
@@ -100,7 +101,8 @@ async function submit(store:Store,job:Job,options:Options) {
       if(selfService) await sealSelf(job.task_id,job.event_key,attempt,plan.digest)
       else await seal(job.employee_id,job.task_id,job.event_key,attempt,plan.digest)
       const check=options.policy()
-      if(check.mode!==ImageMode.Live||!!check.selfService!==selfService||!check.key||account(check.key)!==channel.owner) throw new Error()
+      if(check.mode!==ImageMode.Live||!!check.selfService!==selfService||!check.key||
+        account(check.key)!==channel.owner||(check.node??node)!==channel.host) throw new Error()
     } catch {
       await store.reconcile(db=>endFailure(db,job,Reason.LimitUnavailable))
       return
@@ -117,6 +119,10 @@ async function submit(store:Store,job:Job,options:Options) {
   if(!held) return
   const receipt=await measureModel(imageProvider(job.execution_mode_code),'submit',false,
     ()=>channel.service.submit(plan.request), value=>!!value.id && value.status!=='unknown').catch(()=>undefined)
+  if(receipt?.status==='not-sent') {
+    await store.reconcile(db=>endFailure(db,job,Reason.Unavailable))
+    return
+  }
   if(receipt?.id) await evidence(store,job,attempt,receipt.id)
   await associate(store,job,channel,receipt)
 }
@@ -136,7 +142,17 @@ async function associate(store:Store,job:Job,channel:ReturnType<typeof provider>
 
 async function recover(store:Store,job:Job,options:Options,manual=false) {
   let channel:ReturnType<typeof provider>
-  try {channel=provider(job,options)} catch {
+  try {
+    // 新配置只作用于新单。查单和补归档始终绑定首次登记的节点。
+    const original=job.execution_mode_code===ImageMode.Live ? await store.reconcile(async db=>{
+      const result=await db.query<{node_ref:string}>('SELECT node_ref FROM app.image_attempt WHERE employee_id=$1 AND task_id=$2',
+        [job.employee_id,job.task_id])
+      const host=result.rows[0]?.node_ref
+      if(!isGrsaiNode(host)) throw new Rejected(Reason.Unavailable)
+      return host
+    }) : undefined
+    channel=provider(job,options,original)
+  } catch {
     await store.reconcile(db=>schedule(db,job,job.stage_code===40?40:30,job.stage_code!==40,null,job.progress))
     return
   }

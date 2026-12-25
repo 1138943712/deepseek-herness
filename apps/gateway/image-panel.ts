@@ -306,6 +306,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     if (s === stage.Finished && r === result.Failed) {
       if (task.failureCode === reason.OverLimit) return stop('未提交，额度不足', 'failed')
       if (task.failureCode === reason.LimitUnavailable) return stop('未提交，暂时无法核算额度', 'failed')
+      if (task.failureCode === reason.Unavailable) return stop('生图服务连接失败，未提交', 'failed')
       return stop('生图失败，原因码 ' + task.failureCode, 'failed')
     }
     if (s === stage.Finished && r === result.Success)
