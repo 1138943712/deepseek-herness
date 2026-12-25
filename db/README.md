@@ -89,3 +89,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 `app.check_self_image_quota()` 要求当前员工启用、额度版本大于 1 且额度核算通过。返回 200 表示可登记，42940 表示达到上限，50340 表示没有有效配置或无法核算。`app.reserve_image(...)` 沿用七参数，按已登记用途决定批次。在同一事务中核对本人授权、租约、素材和记忆版本，锁定本人的额度，登记唯一尝试和审计。A、B 都可文生图或使用自己的参考图。已有原验收记录不消耗自助名额，日月核算仍包含全部真实尝试。
 
 运行 `node --test tests/database/image-scope.test.ts` 核对字典，运行 `sh scripts/test-image-db.sh` 验证[双账号隔离和用量](../tests/database/image-scope.sql)、v6 升级冲突回滚、并发额度和降级保护。停写并确认恢复点后，未登记任何自助任务时可运行 `psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/db/rollback-image-scope.sql` 回退到 v6，额度及历史任务不变。已有自助记录时保留 v7 并向前修复。
+
+## 生图模板版本
+
+[增量迁移 8](./migrations/008-image-template.sql) 为 `app.reserve_image` 增加第八个参数 `p_template_version`。七参数调用仍记录版本 1。版本 2 仅用于模拟或本人自助文生图。提交权、额度、原单、模板版本和审计在同一事务登记。历史任务保留原版本，应用角色不能直接修改它。升级时先备份，确认业务空闲，运行 `docker compose run --rm --no-deps migrate`，再启动新版入口和工作区。
+
+备份和隔离恢复兼容 v5 至 v8。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8，旧入口可继续使用七参数函数。

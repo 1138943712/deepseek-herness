@@ -141,10 +141,10 @@ async function drill() {
     check(JSON.stringify(fingerprint(prefix))===JSON.stringify(point.tables),'还原内容不一致')
     idle(prefix)
     run('run','--rm','-T','--no-deps','migrate')
-    check(databaseVersion(prefix)===7,'未完成 v7 迁移')
+    check(databaseVersion(prefix)===8,'未完成 v8 迁移')
     fresh(point.tables,compare(prefix))
     check(query('SELECT app.prune_memory()')==='0','发现需清理的过期记忆，隔离等待复核')
-    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v7 迁移检查通过')
+    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v8 迁移检查通过')
     for(const name of volumes){
       stage='还原和比对 '+name
       const target=name.startsWith('home')?'/home/node':name.startsWith('assets')?'/opt/private-assets':'/opt/image-ledger'

@@ -44,7 +44,11 @@ run_sql /opt/pilot/tests/database/reinstall.sql
 query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
-run_sql /opt/pilot/db/rollback-image-scope.sql
+rollback_scope() {
+  run_sql /opt/pilot/db/rollback-image-template.sql
+  run_sql /opt/pilot/db/rollback-image-scope.sql
+}
+rollback_scope
 run_sql /opt/pilot/db/rollback-chat-usage.sql
 run_sql /opt/pilot/db/rollback-image-failure.sql
 run_sql /opt/pilot/db/rollback-image.sql
@@ -86,7 +90,7 @@ DO \$\$ DECLARE
     id uuid:=md5('$1')::uuid;
     decision integer;
 BEGIN
-    decision:=app.reserve_image(id,id,gen_random_uuid(),'mock-a','test',repeat('a',64),'[]');
+    decision:=app.reserve_image(id,id,gen_random_uuid(),'mock-a','test',repeat('a',64),'[]',${3:-1});
     IF decision=200 THEN
         PERFORM pg_sleep(0.3);
     ELSIF decision=42940 THEN
@@ -104,7 +108,7 @@ second=$!
 wait "$first"
 wait "$second"
 run_sql /opt/pilot/db/migrate.sql
-run_sql /opt/pilot/db/rollback-image-scope.sql
+rollback_scope
 run_sql /opt/pilot/db/rollback-chat-usage.sql
 run_sql /opt/pilot/db/rollback-image-failure.sql
 if run_sql /opt/pilot/db/rollback-image.sql >/dev/null 2>&1; then
@@ -124,7 +128,7 @@ SELECT 'PASS PostgreSQL '||current_setting('server_version')||' 迁移中断回�
 SQL
 
 # 保留 v5 在途图片和旧事件，检验升级既不回填对话，也不能丢失已有调用。
-run_sql /opt/pilot/db/rollback-image-scope.sql
+rollback_scope
 run_sql /opt/pilot/db/rollback-chat-usage.sql
 query_db <<'SQL'
 INSERT INTO app.memory_event(employee_id,event_key,session_key) VALUES (101,repeat('e',64),repeat('a',64));
@@ -162,13 +166,13 @@ register_chat &
 second=$!
 wait "$first"
 wait "$second"
-run_sql /opt/pilot/db/rollback-image-scope.sql
+rollback_scope
 if run_sql /opt/pilot/db/rollback-chat-usage.sql >/dev/null 2>&1; then
   echo '已有对话登记仍允许降级' >&2
   exit 1
 fi
 run_sql /opt/pilot/db/migrate.sql
-run_sql /opt/pilot/db/rollback-image-scope.sql
+rollback_scope
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.schema_migration)<>6 OR
@@ -196,6 +200,25 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-image-template.sql
+query_db <<'SQL'
+CREATE FUNCTION app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer) RETURNS integer LANGUAGE sql AS 'SELECT 0';
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '同名函数未阻止 v8 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>7 OR
+       EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.image_attempt'::regclass
+           AND conname='ck_image_attempt_template_version') OR
+       (SELECT count(*) FROM app.image_attempt WHERE template_version=1)<>1
+    THEN RAISE EXCEPTION 'v8 中断未回滚或原尝试已变更'; END IF;
+END $$;
+DROP FUNCTION app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer);
+SQL
+run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM app.image_task WHERE request_scope_code IS NOT NULL)
@@ -215,24 +238,24 @@ UPDATE app.image_task SET execution_id=task_id,lease_until=clock_timestamp()+int
     WHERE employee_id=102;
 COMMIT;
 SQL
-compete 3 102 &
+compete 3 102 2 &
 first=$!
-compete 4 102 &
+compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
-if run_sql /opt/pilot/db/rollback-image-scope.sql >/dev/null 2>&1; then
-  echo '已有自助任务仍允许降级' >&2
+if run_sql /opt/pilot/db/rollback-image-template.sql >/dev/null 2>&1; then
+  echo '已有通用生图尝试仍允许降级' >&2
   exit 1
 fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>7 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
-       (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1)<>1 OR
-       (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>8 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+       (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
+       (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
     THEN RAISE EXCEPTION 'v7 自助并发或重入后发现差异'; END IF;
 END $$;
-SELECT 'PASS v7 中断回滚、双进程自助额度复核、旧任务保留和降级保护';
+SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本、旧任务保留和降级保护';
 SQL

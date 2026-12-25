@@ -57,6 +57,10 @@ BEGIN
             UPDATE app.image_task SET request_scope_code=20 WHERE employee_id=subject AND task_id=id;
             RAISE EXCEPTION '可把验收单改成自助';
         EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+        BEGIN
+            PERFORM app.reserve_image(id,id,gen_random_uuid(),'test','node',repeat('b',64),'[]',2);
+            RAISE EXCEPTION '通用模板占用原验收名额';
+        EXCEPTION WHEN check_violation THEN NULL; END;
         IF app.reserve_image(id,id,gen_random_uuid(),'test','node',repeat('b',64),'[]')<>200
         THEN RAISE EXCEPTION '原验收单被错误拒绝'; END IF;
     END LOOP;
@@ -93,8 +97,22 @@ BEGIN
                 RAISE EXCEPTION '跨员工记忆被采用';
             EXCEPTION WHEN check_violation THEN NULL; END;
             refs:=jsonb_build_array(jsonb_build_object('memoryId',(712+subject)::text,'versionNo',1));
-            IF app.reserve_image(id,id,attempt,'test','node',repeat('e',64),refs)<>200
+            BEGIN
+                PERFORM app.reserve_image(id,id,attempt,'test','node',repeat('e',64),refs,99);
+                RAISE EXCEPTION '允许未知模板';
+            EXCEPTION WHEN check_violation THEN NULL; END;
+            IF i=5 THEN
+                BEGIN
+                    PERFORM app.reserve_image(id,id,attempt,'test','node',repeat('e',64),refs,2);
+                    RAISE EXCEPTION '参考图被误记为通用文生图';
+                EXCEPTION WHEN check_violation THEN NULL; END;
+            END IF;
+            IF app.reserve_image(id,id,attempt,'test','node',repeat('e',64),refs,CASE WHEN i=4 THEN 2 ELSE 1 END)<>200
             THEN RAISE EXCEPTION '自助分支未通过'; END IF;
+            BEGIN
+                UPDATE app.image_attempt SET template_version=1 WHERE employee_id=subject AND attempt_id=attempt;
+                RAISE EXCEPTION '应用角色能改写模板版本';
+            EXCEPTION WHEN insufficient_privilege THEN NULL; END;
             BEGIN
                 PERFORM app.reserve_image(id,id,gen_random_uuid(),'test','node',repeat('e',64),refs);
                 RAISE EXCEPTION '自助单可重发';
@@ -103,6 +121,8 @@ BEGIN
                 WHERE employee_id=subject AND attempt_id=attempt;
         END LOOP;
         IF (SELECT count(*) FROM app.image_attempt)<>4 OR
+           (SELECT count(*) FROM app.image_attempt WHERE template_version=2)<>1 OR
+           (SELECT count(*) FROM app.image_attempt WHERE template_version=1)<>3 OR
            (SELECT count(*) FROM app.image_attempt WHERE batch_id='87c432dc-4b70-48e3-8c1b-39fdf8fe229d'
                 AND quota_version=2 AND usage_data='{"credits":600}')<>3 OR
            (SELECT count(*) FROM app.image_attempt WHERE batch_id='b74e82d1-358d-48ec-918e-923b7e246a70'

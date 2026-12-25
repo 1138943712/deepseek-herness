@@ -50,26 +50,28 @@ export function databaseVersion(prefix:string[]) {
   const state=sql(prefix,`SELECT string_agg(version_no::text,',' ORDER BY version_no),
     to_regclass('app.chat_usage') IS NOT NULL,
     EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
-      AND attname='request_scope_code' AND NOT attisdropped)
+      AND attname='request_scope_code' AND NOT attisdropped),
+    to_regprocedure('app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)') IS NOT NULL
     FROM app.schema_migration`)
-  if(state==='1,2,3,4,5|f|f')return 5
-  if(state==='1,2,3,4,5,6|t|f')return 6
-  check(state==='1,2,3,4,5,6,7|t|t','迁移历史、对话用量表或生图范围列不匹配')
-  return 7
+  if(state==='1,2,3,4,5|f|f|f')return 5
+  if(state==='1,2,3,4,5,6|t|f|f')return 6
+  if(state==='1,2,3,4,5,6,7|t|t|f')return 7
+  check(state==='1,2,3,4,5,6,7,8|t|t|t','迁移历史、对话用量表或生图登记函数不匹配')
+  return 8
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
   if(version>=6)tables.push('chat_usage')
   // 旧恢复点只忽略新增的迁移行和旧任务的 NULL 列。已有自助请求必须保留，不能裁掉新字段让旧快照通过。
   const statements=tables.map(table=>{
-    const row=table==='image_task' && version===7 && target<7
+    const row=table==='image_task' && version>=7 && target<7
       ? "CASE WHEN t.request_scope_code IS NULL THEN to_jsonb(t)-'request_scope_code' ELSE to_jsonb(t) END"
       : 'to_jsonb(t)'
     return "SELECT '"+table+"',count(*),encode(sha256(convert_to("+

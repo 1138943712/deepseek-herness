@@ -29,6 +29,14 @@ END $$;
 \ir image.sql
 \ir chat.sql
 \ir image-scope.sql
+\ir ../../db/rollback-image-template.sql
+\ir ../../db/rollback-image-template.sql
+DO $$ BEGIN
+    IF to_regprocedure('app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)') IS NOT NULL
+       OR (SELECT count(*) FROM app.schema_migration)<>7
+       OR NOT has_function_privilege('pilot_app','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb)','EXECUTE')
+    THEN RAISE EXCEPTION '模板版本回退未保留原生图接口'; END IF;
+END $$;
 \ir ../../db/rollback-image-scope.sql
 \ir ../../db/rollback-image-scope.sql
 DO $$ BEGIN
@@ -93,6 +101,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-image-template.sql
 \ir ../../db/rollback-image-scope.sql
 \ir ../../db/rollback-chat-usage.sql
 \ir ../../db/rollback-image-failure.sql
@@ -113,6 +122,7 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
+\ir ../../db/rollback-image-template.sql
 \ir ../../db/rollback-image-scope.sql
 \ir ../../db/rollback-chat-usage.sql
 \ir ../../db/rollback-image-failure.sql
@@ -126,6 +136,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
 END $$;
 \ir review.sql
+\ir ../../db/rollback-image-template.sql
 \ir ../../db/rollback-image-scope.sql
 \ir ../../db/rollback-chat-usage.sql
 \ir ../../db/rollback-image-failure.sql
@@ -139,7 +150,7 @@ COMMIT;
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
-       OR (SELECT count(*) FROM app.schema_migration) <> 7
+       OR (SELECT count(*) FROM app.schema_migration) <> 8
     THEN RAISE EXCEPTION '升级丢失 v3 整理记录'; END IF;
 END $$;
-\echo 'PASS 安装、重入、v7 到 v1 独立回退、重装、带数据升级和隔离测试'
+\echo 'PASS 安装、重入、v8 到 v1 独立回退、重装、带数据升级和隔离测试'

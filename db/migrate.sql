@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=7))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=7)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=6))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=6)
@@ -215,6 +217,24 @@ DO $$ BEGIN
        OR NOT has_function_privilege('pilot_app','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb)','EXECUTE')
        OR has_function_privilege('pilot_worker','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb)','EXECUTE')
     THEN RAISE EXCEPTION '本人自助生图用途、授权或原验收名额保护不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8) AS add_image_template \gset
+\if :add_image_template
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/008-image-template.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8)
+       OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.image_attempt'::regclass
+           AND conname='ck_image_attempt_template_version' AND convalidated)
+       OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid='app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)'::regprocedure
+           AND proowner='pilot_owner'::regrole AND prosecdef)
+       OR has_column_privilege('pilot_app','app.image_attempt','template_version','UPDATE')
+       OR NOT has_function_privilege('pilot_app','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)','EXECUTE')
+       OR has_function_privilege('pilot_worker','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)','EXECUTE')
+    THEN RAISE EXCEPTION '生图模板权限或版本约束不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`
