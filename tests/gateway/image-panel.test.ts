@@ -43,6 +43,7 @@ function fixture() {
     return item
   }
   get('imageTextPrompt').textContent = imageMarkup.match(/id="imageTextPrompt">([^<]+)/u)?.[1] ?? ''
+  get('imageScenePrompt').textContent = imageMarkup.match(/id="imageScenePrompt">([^<]+)/u)?.[1] ?? ''
   const copies: string[] = []
   const calls: string[] = []
   const responses: Record<string, unknown> = {
@@ -63,13 +64,15 @@ function fixture() {
   return { get, copies, calls, responses }
 }
 
-test('生图面板按实时模式提示计费，复制两种有效例句只发只读请求，关闭即清空选择', async () => {
+test('生图面板按实时模式提示计费，复制绘画、商品图与参考图例句只发只读请求，关闭即清空选择', async () => {
   const { get, copies, calls, responses } = fixture()
   await tick()
   assert.match(get('imageMode').textContent, /真实生图/)
   assert.match(get('imageCost').textContent, /直接提交.*计费/)
   await get('imageTextCopy').onclick?.()
   assert.deepEqual(parseImageIntent(copies[0]), { instruction: '生成一张白色水杯主图', referenceAssetIds: [] })
+  await get('imageSceneCopy').onclick?.()
+  assert.deepEqual(parseImageIntent(copies[1]), { instruction: '帮我画一只橘猫', referenceAssetIds: [] })
   const item = { assetId: '467', byteSize: imageCodes.referenceBytes, width: 32, height: 48 }
   const list = [item, { ...item, assetId: '468', byteSize: item.byteSize + 1 }]
   responses['assets?pageNum=1&pageSize=100'] = { list, pageNum: 1, pageSize: 100, total: 2 }
@@ -82,7 +85,7 @@ test('生图面板按实时模式提示计费，复制两种有效例句只发�
   select.value = item.assetId
   select.onchange?.()
   await get('imageReferenceCopy').onclick?.()
-  assert.deepEqual(parseImageIntent(copies[1]), { instruction: '用这张图生成一张商品主图', referenceAssetIds: ['467'] })
+  assert.deepEqual(parseImageIntent(copies[2]), { instruction: '用这张图生成一张商品主图', referenceAssetIds: ['467'] })
   assert.deepEqual(calls, ['GET image-tasks/mode', 'GET image-tasks', 'GET assets?pageNum=1&pageSize=100'])
   get('imageClose').onclick?.()
   assert.equal(get('imageReferencePrompt').textContent, '')
@@ -110,5 +113,6 @@ test('异常模式禁止复制且不阻塞任务，关闭后忽略旧模式回�
   assert.match(get('imageMode').textContent, /未能确认/)
   assert.match(get('imageNotice').textContent, /暂无生图任务/)
   await get('imageTextCopy').onclick?.()
+  await get('imageSceneCopy').onclick?.()
   assert.equal(copies.length, 0)
 })

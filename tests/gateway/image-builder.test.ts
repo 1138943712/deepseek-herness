@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {buildImage,inputDigest} from '../../apps/gateway/image-builder.ts'
-import type {ImageInput} from '../../packages/contracts/image.ts'
+import {ImageTemplate, type ImageInput} from '../../packages/contracts/image.ts'
 
 const sample:ImageInput={sessionId:'s',sourceMessageId:'m',outputIndex:1,inputTypeCode:10,
   instruction:'生成一张白色水杯主图',referenceAssetIds:[]}
@@ -16,16 +16,34 @@ test('统一请求仅带图片偏好，保留版本，屏蔽失效、异店和�
   assert.match(plan.request.prompt,/白色水杯主图.*浅灰背景/)
   assert.doesNotMatch(plan.request.prompt,/一号店|932184|工具|表格|鞋子/)
   assert.deepEqual(plan.refs,[{memoryId:'932184',versionNo:2}])
+  assert.equal(plan.templateVersion,ImageTemplate.Product)
   assert.equal('reference' in plan.request,false)
   assert.equal(plan.digest,buildImage(sample,[rule]).digest)
   const override=buildImage({...sample,instruction:'生成一张白色水杯主图，用蓝色背景'},[rule])
   assert.deepEqual(override.refs,[])
   assert.doesNotMatch(override.request.prompt,/浅灰背景/)
 })
+test('普通画面使用独立模板，只合并适用的生图记忆，显式选项优先',()=>{
+  const global={...rule,category:'',purpose:'',memoryId:'932185',ruleText:'暖白背景'}
+  for (const instruction of ['给我生成一个兔子的图','帮我画一只橘猫','生成一张兔子在水杯旁的图']) {
+    const plan=buildImage({...sample,instruction},[rule,global])
+    assert.equal(plan.templateVersion,ImageTemplate.General)
+    assert.match(plan.request.prompt,/兔子|橘猫/u)
+    assert.match(plan.request.prompt,/暖白背景/u)
+    assert.doesNotMatch(plan.request.prompt,/商品|棚拍|浅灰|93218/u)
+    assert.deepEqual(plan.refs,[{memoryId:global.memoryId,versionNo:global.versionNo}])
+    assert.equal(plan.request.reference,undefined)
+  }
+  const plan=buildImage({...sample,instruction:'画一只橘猫，蓝色背景'},[global])
+  assert.deepEqual(plan.refs,[])
+  assert.match(plan.request.prompt,/橘猫，蓝色背景/u)
+  assert.doesNotMatch(plan.request.prompt,/暖白/u)
+})
 test('同一参考图换背景时沿用已核实的类目，未知类目不跨用，输入摘要绑定素材版本',()=>{
   const reference=Buffer.from('opaque')
   const warm={...rule,ruleText:'暖白背景'}
   const plan=buildImage(change,[warm],reference,{category:'水杯'})
+  assert.equal(plan.templateVersion,ImageTemplate.Product)
   assert.match(plan.request.prompt,/把手形状.*暖白背景/)
   assert.doesNotMatch(plan.request.prompt,/8412/)
   assert.equal(plan.request.reference,reference)

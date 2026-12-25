@@ -6,7 +6,7 @@ import type {PoolClient} from 'pg'
 import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
 import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
 import {imagePath} from '../../packages/contracts/image.ts'
-import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
+import {needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import type {ImageApi} from './image-api.ts'
 import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
 import type {DeepSeekKeys} from './deepseek.ts'
@@ -69,9 +69,11 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       }
       if(blocked) {
         ticket.notice=blocked
-      } else if(parseImageIntent(text)) {
+      } else if(pureText && parseImageIntent(text)) {
         // 请求在取得提交权之前才按本人最新有效版本召回，避免模拟对话提前记使用次数。
         authorized=true
+      } else if(pureText && needsImageDetails(text)) {
+        ticket.notice='本次未提交生图。请在一条消息里描述一张图的内容，例如“帮我画一只橘猫”。'
       } else if(manage) {
         const target=previous && await focus(db,employee,previous.eventKey)
         const current=target && (await memory.current(target.memoryId)).find(x=>x.versionNo===target.versionNo)

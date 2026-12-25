@@ -82,6 +82,21 @@ test('动态规则只在活动会话生效，工具仅展示本人当轮的脱�
   await assert.rejects(host.run(agent), /本人 Web 输入/)
 })
 
+test('口语文生图只向本地路由提供标记，附图或下一轮讨论不能沿用该标记', async () => {
+  const host = mount()
+  const agent = makeAgent('A')
+  host.start(agent)
+  const text = '给我生成一个兔子的图'
+  host.message(agent, input(text))
+  const result = await host.run(agent)
+  assert.equal(JSON.parse(result).imageReady, true)
+  assert.doesNotMatch(result, /兔子/u)
+  host.message(agent, input(text, image))
+  assert.equal(JSON.parse(await host.run(agent)).imageReady, undefined)
+  host.message(agent, input('如何生成一个兔子的图'))
+  assert.equal(JSON.parse(await host.run(agent)).imageReady, undefined)
+})
+
 test('会话并行、同号重建和调用身份不一致时不会串用原消息', async () => {
   const host = mount()
   const a = makeAgent('A')

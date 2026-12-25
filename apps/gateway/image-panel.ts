@@ -88,6 +88,10 @@ export const imageMarkup = `
     <div id="imageExamples" hidden>
       <h3>复制例句，粘贴到对话里发送</h3>
       <div class="row example">
+        <span id="imageScenePrompt">帮我画一只橘猫</span>
+        <button id="imageSceneCopy" aria-label="复制绘画例句">复制</button>
+      </div>
+      <div class="row example">
         <span id="imageTextPrompt">生成一张白色水杯主图</span>
         <button id="imageTextCopy" aria-label="复制文生图例句">复制</button>
       </div>
@@ -249,6 +253,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       if (version === guide) feedback.textContent = '请手动选中例句复制，再粘贴到对话里。'
     }
   }
+  button('imageSceneCopy').onclick = () => copy('imageScenePrompt')
   button('imageTextCopy').onclick = () => copy('imageTextPrompt')
   button('imageReferenceCopy').onclick = () => copy('imageReferencePrompt')
 

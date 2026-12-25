@@ -77,8 +77,8 @@ async function prepare(store:Store,job:Job,options:Options) {
     const rules=await memory.recall({sessionKey:job.session_key,eventKey:job.event_key},input.instruction,scope,true)
     const plan=buildImage(input,rules,bytes,context)
     if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
-    const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb) AS code',
-      [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs)])
+    const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb,$8::integer) AS code',
+      [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs),plan.templateVersion])
     const code=decision.rows[0]?.code
     if(code!==200) {
       await endFailure(db,job,code===42940?Reason.OverLimit:Reason.LimitUnavailable)

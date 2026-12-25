@@ -23,7 +23,7 @@ import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import { jobSnapshot } from '../../apps/gateway/monitor.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
-import { ImageInputType, ImageMode, ImageResult, ImageStage, imagePath, isImageTask,
+import { ImageInputType, ImageMode, ImageResult, ImageStage, ImageTemplate, imagePath, isImageTask,
   type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
 import { analyze } from '../../packages/contracts/memory-rules.ts'
 
@@ -728,9 +728,12 @@ async function selfService(stores: Store[]) {
       const register=(req:ImageInput,verified=true)=>store.transaction(binding,db=>registerImage(db,binding,req,opts.policy(),verified))
       await assert.rejects(register(input(),false),{code:Reason.Forbidden})
       await assert.rejects(register(input(employee==='101'?'9222':'9111')),{code:Reason.NotFound})
-      const requests=[{...input(),instruction:'生成一张红色雨伞商品图'},
-        {...input(privateId),instruction:'用这张图生成一张商品图'}]
-      for(const req of requests) {
+      const requests=[
+        {req:{...input(),instruction:'生成一张红色雨伞商品图'},template:ImageTemplate.Product},
+        {req:{...input(privateId),instruction:'用这张图生成一张商品图'},template:ImageTemplate.Product},
+        {req:{...input(),instruction:employee==='101'?'给我生成一个兔子的图':'帮我画一只橘猫'},template:ImageTemplate.General},
+      ]
+      for(const {req,template} of requests) {
         stage='自助生图 '+employee+' 输入方式 '+req.inputTypeCode
         await store.transaction(binding,db=>memoryStore(db,employee,randomUUID()).claim({
           sessionKey:digest('chat',req.sessionId),eventKey:digest('chat',req.sessionId,req.sourceMessageId)}))
@@ -740,6 +743,11 @@ async function selfService(stores: Store[]) {
         const calls=intercepted.mock.callCount()
         assert.ok(await runNext(store,opts))
         assert.equal(intercepted.mock.callCount(),calls+1)
+        assert.equal(String(intercepted.mock.calls[calls].arguments[0]),'https://grsaiapi.com/v1/api/generate')
+        const attempts=await store.transaction(binding,db=>db.query(
+          'SELECT template_version FROM app.image_attempt WHERE employee_id=$1 AND task_id=$2',
+          [employee,original.task.taskId]))
+        assert.deepEqual(attempts.rows,[{template_version:template}])
         const current=await register(req)
         assert.equal(current.created,false)
         assert.equal(current.task.taskId,original.task.taskId)
@@ -749,8 +757,8 @@ async function selfService(stores: Store[]) {
         assert.equal(intercepted.mock.callCount(),calls+1)
       }
     }
-    assert.equal(intercepted.mock.callCount(),4)
-    console.log('PASS 两人原验收名额已用完仍各可自助提交文生图和本人参考图，拦截 4 次合成请求，断线与旧消息不重发，实际外发 0 次')
+    assert.equal(intercepted.mock.callCount(),6)
+    console.log('PASS 两人各提交商品图、本人参考图和通用文生图，拦截 6 次生成请求，模板版本一致，断线与旧消息不重发，实际外发 0 次')
   } finally {
     intercepted.mock.restore()
     syncBuiltinESMExports()

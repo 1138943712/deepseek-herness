@@ -5,6 +5,8 @@ export const ImageStage = { Registered: 10, Submitting: 20, Checking: 30, Archiv
 export const ImageResult = { Success: 10, Failed: 20, Unknown: 30 } as const
 export const ImageInputType = { Text: 10, Reference: 20 } as const
 export const ImageMode = { Mock: 10, Live: 20 } as const
+/** 构造模板版本随每次提交记录。旧版商品图和参考图沿用原模板。 */
+export const ImageTemplate = { Product: 1, General: 2 } as const
 export const imageModel = 'gpt-image-2.6'
 export const imagePath = '/api/v1/image-tasks'
 export const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
