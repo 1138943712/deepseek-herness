@@ -8,8 +8,9 @@ import sharp from 'sharp'
 import { pngLimits, validDimensions } from '../../packages/contracts/assets.ts'
 
 const maxBytes = 8 * 1024 * 1024
-// 仅包含协议示例与已从认证原单核实的具体存储节点，不放行通配子域。
-const allowedHosts = new Set(['file1.aitohumanize.com', 'file3.aitohumanize.com', 'file8.aitohumanize.com'])
+// 仅使用已认证原单返回的 HTTPS 域名，不依赖服务商的存储节点名单。
+const publicName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/u
+const localName = /\.(?:localhost|local|internal|invalid|test|home|onion|arpa)$/u
 const blocked = new BlockList()
 // 仅直连公网 IPv4。排除回环、私网、运营商共享、链路本地、云平台保留、测试、组播与保留网段。
 for (const [address, prefix] of [
@@ -95,7 +96,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-// 本机网络可能为所有域名分配 198.18/15 虚拟地址。只把允许的公共域名发给固定的 DoH 地址，
+// 本机网络可能为所有域名分配 198.18/15 虚拟地址。只把公共域名发给固定的 DoH 地址，
 // 不发送路径、查询参数、原单号或密钥。拒绝截断、混合来源、别名和非 A 记录。
 async function publicAnswers(hostname: string, transport: Transport, signal: AbortSignal) {
   const resolver = '1.1.1.1'
@@ -130,7 +131,7 @@ export async function downloadImage(source: string, addresses = resolve, transpo
     if (typeof source !== 'string' || source.length > 4096 || /[\s\\]/u.test(source)) throw invalid
     const url = new URL(source)
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash
-      || !allowedHosts.has(url.hostname) || url.pathname.startsWith('//')) throw invalid
+      || !publicName.test(url.hostname) || localName.test(url.hostname) || url.pathname.startsWith('//')) throw invalid
     let ips = await Promise.race([addresses(url.hostname), timeout.promise])
     if (ips.length && ips.every(ip => isIPv4(ip) && /^198\.(18|19)\./u.test(ip))) {
       ips = await Promise.race([publicAnswers(url.hostname, transport, controller.signal), timeout.promise])

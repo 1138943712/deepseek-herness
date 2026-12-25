@@ -20,7 +20,7 @@ function response(bytes: Buffer) {
   })
 }
 
-test('拒绝未约定的来源和非公网地址，包括混合解析结果，不发下载请求', async () => {
+test('拒绝内部域名和非公网地址，包括混合解析结果，不发下载请求', async () => {
   let resolutions = 0
   let requests = 0
   const send = async () => {
@@ -29,7 +29,8 @@ test('拒绝未约定的来源和非公网地址，包括混合解析结果，�
   }
   for (const value of ['https://localhost/info', 'https://127.0.0.1/file', 'data:image/png;base64,YQ==',
     'https://[::1]/', 'http://' + hostname, 'https://actor@' + hostname, 'https://' + hostname + '.invalid/',
-    'https://' + hostname + ':8443/file', source + '#private', 'invalid']) {
+    'https://' + hostname + ':8443/file', 'https://svc.internal/file', 'https://printer.local/file',
+    source + '#private', 'invalid']) {
     await assert.rejects(downloadImage(value, async () => { resolutions++; return [publicIp] }, send), invalid)
   }
   assert.equal(resolutions, 0)
@@ -64,14 +65,13 @@ test('只向固定 IP 与原 TLS 主机发无凭据的 GET，保留 PNG 像素�
   assert.deepEqual(await sharp(raw).raw().toBuffer(), await sharp(result.bytes).raw().toBuffer())
   const plain = await fixture().png().toBuffer()
   assert.deepEqual((await downloadImage(source, resolve, async () => response(plain))).bytes, plain)
-  for (const host of ['file3', 'file8']) {
-    const shard = source.replace('file1.', host + '.')
+  for (const host of ['file3.aitohumanize.com', 'file6.aitohumanize.com', 'cdn.example.org']) {
+    const shard = source.replace(hostname, host)
     assert.deepEqual((await downloadImage(shard, resolve, async options => {
-      assert.equal(options.servername, host + '.aitohumanize.com')
+      assert.equal(options.servername, host)
+      assert.deepEqual(options.headers,{Host:host,Accept:'image/png','Accept-Encoding':'identity'})
       return response(plain)
     })).bytes, plain)
-    const other = source.replace('file1.', host + '0.')
-    await assert.rejects(downloadImage(other, resolve, async () => response(plain)), invalid)
   }
 })
 
