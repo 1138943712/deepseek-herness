@@ -242,11 +242,14 @@ async function run(user: User) {
   await link.waitFor()
   assert.equal(await link.getAttribute('href'), portalUrl + '#image-' + task.taskId)
   const inline = answer.locator('[data-image-task="' + task.taskId + '"]')
-  await inline.getByRole('status').waitFor()
+  const status = inline.getByRole('status')
+  await status.waitFor()
+  assert.doesNotMatch(await status.innerText(), /生成图片 · 0%/u)
   const completed = await waitForTask(user, task.taskId)
   const image = inline.locator('img[src^="blob:"]')
   await image.waitFor({ timeout: 15000 })
   assert.ok(await image.evaluate(node => node instanceof HTMLImageElement && node.naturalWidth > 0))
+  assert.equal(await inline.evaluate(node => node.getAnimations({ subtree: true }).length), 0)
   assert.equal(await user.page.locator('#imagePanel').isVisible(), false)
   return completed
 }

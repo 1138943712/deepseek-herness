@@ -297,13 +297,14 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     const stop = (title: string, color = 'blocked') => ({ title, color, poll: false, available: false })
     const wait = (title: string) => ({ title, color: '', poll: true, available: false })
     if (task.frozenAt) return stop('已冻结，不会自动提交')
-    if (s === stage.Registered && r === null) return wait('已登记，等待提交')
-    if (s === stage.Submitting && r === null) return wait('正在提交，请勿重复生成')
+    if (s === stage.Registered && r === null) return wait('正在准备图片')
+    if (s === stage.Submitting && r === null) return wait('正在提交生图请求')
     if (s === stage.Checking && r === result.Unknown && !task.isReconciling && task.executionModeCode === mode.Live
       && time(task.reviewedAt)) return stop('已核对 · 未查到原单或扣费记录')
     if (s === stage.Checking && r === result.Unknown)
       return task.isReconciling ? wait('正在核对原任务，请勿重复生成') : stop('结果待人工核对，请保留任务号，勿重复生成')
-    if (s === stage.Checking && r === null) return wait('生成中 · ' + task.progress + '%')
+    if (s === stage.Checking && r === null)
+      return wait('正在生成图片' + (integer(task.progress) && task.progress > 0 ? ' · ' + task.progress + '%' : ''))
     if (s === stage.Archiving && r === null) return wait('成品归档中')
     if (s === stage.Finished && r === result.Failed) {
       if (task.failureCode === reason.OverLimit) return stop('未提交，额度不足', 'failed')
@@ -357,18 +358,21 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     status.setAttribute('role', 'status')
     status.style.cssText = 'display:block;font-size:14px;opacity:.85'
     status.textContent = '正在查询生图进度…'
-    const bar = doc.createElement('progress')
-    bar.setAttribute('aria-label', '生图进度')
-    bar.style.cssText = 'display:block;width:100%;height:6px;accent-color:#4b70df;margin:6px 0'
-    bar.max = 100
-    bar.hidden = true
-    card.append(status, bar)
+    // 预留成品的方形空间，等待时只显示柔和的动态光带。百分比只取服务商回报的进度。
+    const surface = doc.createElement('span')
+    surface.style.cssText = 'display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:14px;margin-top:9px;background:linear-gradient(110deg,rgba(130,142,165,.10),rgba(135,155,204,.22),rgba(130,142,165,.10));background-size:240% 100%'
+    const reduced = doc.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const animation = reduced ? undefined : surface.animate(
+      [{ backgroundPosition: '100% 0' }, { backgroundPosition: '0 0' }],
+      { duration: 2200, iterations: Infinity, easing: 'ease-in-out' })
+    card.append(status, surface)
     link.after(card)
     let timer = 0
     let url = ''
     let failures = 0
     function release() {
       window.clearTimeout(timer)
+      animation?.cancel()
       if (url) URL.revokeObjectURL(url)
       url = ''
     }
@@ -380,31 +384,38 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
         if (signal.aborted) return
         if (task.id !== id) throw Error(invalid)
         status.textContent = task.status.title
-        bar.hidden = !task.status.poll
-        if (task.progress) bar.value = task.progress
+        if (!task.status.poll && !task.status.available) {
+          animation?.cancel()
+          surface.remove()
+        }
         if (task.status.available) {
           const blob = await request(task.path + '/preview', { signal }, true)
           if (signal.aborted) return
           if (!(blob instanceof Blob) || !blob.size || !blob.type.startsWith('image/')) throw Error(invalid)
           const img = doc.createElement('img')
           img.alt = '本次生成的图片'
-          img.style.cssText = 'display:block;width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:12px;margin-top:8px'
+          img.style.cssText = 'display:block;width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:14px;margin-top:9px'
           url = URL.createObjectURL(blob)
           img.src = url
           await img.decode()
           if (signal.aborted) return
           status.textContent = task.live ? '已生成' : '模拟成品'
-          card.append(img)
+          animation?.cancel()
+          surface.replaceWith(img)
         }
         failures = 0
         if (task.status.poll) timer = window.setTimeout(refresh, 3000)
       } catch (error) {
         if (signal.aborted) return
         release()
-        bar.hidden = true
+        surface.remove()
         status.textContent = message(error)
         if (record(error) && (error.code === 40401 || error.code === 40301)) return
-        if (++failures <= 3) timer = window.setTimeout(refresh, 4000)
+        if (++failures <= 3) {
+          card.append(surface)
+          animation?.play()
+          timer = window.setTimeout(refresh, 4000)
+        }
       }
     }
     void refresh()
@@ -436,7 +447,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       const progress = element('progress')
       progress.setAttribute('aria-label', '生图进度')
       progress.max = 100
-      if (task.progress > 0) progress.value = task.progress
+      if (task.progress > 0 && task.progress < 100) progress.value = task.progress
       detail.append(progress)
     }
     const info = element('details', '', 'meta')
