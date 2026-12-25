@@ -77,6 +77,8 @@ test('一次提交，两次同时请求复用回执，丢失时仅按同一消�
     assert.deepEqual(JSON.parse(first), { taskId: task.taskId, inputTypeCode: task.inputTypeCode,
       executionModeCode: task.executionModeCode })
     assert.equal(imageReply(first, 'b'), imageReply(first, 'a'))
+    assert.doesNotMatch(imageReply(first, 'a'), /任务编号/u)
+    assert.ok(!imageReply(first, 'a').endsWith('\n'+task.taskId))
     assert.match(imageReply(first, 'b'), /模拟参考图生图任务已登记.*127\.0\.0\.1:18681\/portal#image-/u)
   }
 })

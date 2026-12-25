@@ -336,6 +336,9 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         if (link.tagName !== 'A' || !link.closest('[data-chat-flow-kind="assistant-step"]')
           || link.textContent?.trim() !== '查看进度和成品') continue
         const anchor = link as HTMLAnchorElement
+        // 旧回执的编号是独立段落。只隐藏与同一回执链接完全匹配的编号。
+        const number = anchor.closest('p')?.nextElementSibling
+        if (number?.tagName === 'P' && number.textContent?.trim() === '任务编号 ' + id) number.setAttribute('hidden','')
         if (cards.get(anchor)?.id === id) continue
         detach(anchor)
         const controller = new AbortController()
@@ -349,7 +352,12 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
       }
       for (const change of records) {
         if (change.type === 'attributes') update(change.target as Element)
-        for (const item of change.addedNodes) if (item.nodeType === 1) update(item as Element)
+        for (const item of change.addedNodes) if (item.nodeType === 1) {
+          const element = item as Element
+          update(element)
+          if (element.tagName === 'P' && element.textContent?.trim().startsWith('任务编号 '))
+            update(element.previousElementSibling ?? element)
+        }
       }
     })
     observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] })

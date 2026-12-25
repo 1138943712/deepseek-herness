@@ -241,6 +241,7 @@ async function run(user: User) {
   const link = answer.getByRole('link', { name: '查看进度和成品' }).first()
   await link.waitFor()
   assert.equal(await link.getAttribute('href'), portalUrl + '#image-' + task.taskId)
+  assert.ok(!(await answer.innerText()).includes(task.taskId))
   const inline = answer.locator('[data-image-task="' + task.taskId + '"]')
   const status = inline.getByRole('status')
   await status.waitFor()
