@@ -34,13 +34,13 @@ export async function jobSnapshot(store: Store) {
         count(*) FILTER (WHERE t.result_code=20)::int AS failed,
         count(*) FILTER (WHERE t.result_code=30)::int AS unknown,
         count(t.frozen_at)::int AS frozen,
-        count(*) FILTER (WHERE t.stage_code<>50 AND t.frozen_at IS NULL)::int AS pending,
+        count(*) FILTER (WHERE t.stage_code<>50 AND t.frozen_at IS NULL AND t.reviewed_at IS NULL)::int AS pending,
         count(*) FILTER (WHERE t.stage_code=40 AND t.next_at IS NULL AND t.execution_id IS NULL)::int
           AS "archivePaused",
         round(1000 * extract(epoch FROM max(now()-t.created_at)
-          FILTER (WHERE t.stage_code<>50 AND t.frozen_at IS NULL)))::float8 AS "oldestPendingMs",
+          FILTER (WHERE t.stage_code<>50 AND t.frozen_at IS NULL AND t.reviewed_at IS NULL)))::float8 AS "oldestPendingMs",
         round(1000 * extract(epoch FROM max(now()-t.created_at)
-          FILTER (WHERE t.stage_code IN (20,30))))::float8 AS "oldestUnconfirmedMs",
+          FILTER (WHERE t.stage_code IN (20,30) AND t.reviewed_at IS NULL)))::float8 AS "oldestUnconfirmedMs",
         round(1000 * extract(epoch FROM percentile_disc(0.95)
           WITHIN GROUP (ORDER BY t.updated_at-t.created_at) FILTER (WHERE t.stage_code=50)))::float8
           AS "finishedP95Ms",

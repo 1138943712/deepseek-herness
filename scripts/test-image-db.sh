@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-image-review.sql
   run_sql /opt/pilot/db/rollback-image-template.sql
   run_sql /opt/pilot/db/rollback-image-scope.sql
 }
@@ -200,6 +201,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-image-review.sql
 run_sql /opt/pilot/db/rollback-image-template.sql
 query_db <<'SQL'
 CREATE FUNCTION app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer) RETURNS integer LANGUAGE sql AS 'SELECT 0';
@@ -244,6 +246,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-image-review.sql
 if run_sql /opt/pilot/db/rollback-image-template.sql >/dev/null 2>&1; then
   echo '已有通用生图尝试仍允许降级' >&2
   exit 1
@@ -251,7 +254,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>8 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>9 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1

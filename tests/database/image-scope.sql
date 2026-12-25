@@ -160,5 +160,73 @@ DO $$ BEGIN
        (SELECT count(*) FROM app.audit_event WHERE audit_action_code=60 AND audit_outcome_code=10)<>8
     THEN RAISE EXCEPTION '审计或尝试次数不符'; END IF;
 END $$;
+-- 模拟无回执的自助任务。核对只记时间和审计，后到凭据可继续查原单。
+SET LOCAL ROLE pilot_owner;
+SET LOCAL app.employee_id='101';
+DO $$ DECLARE
+    original app.image_attempt;
+BEGIN
+    SELECT * INTO STRICT original FROM app.image_attempt
+        WHERE employee_id=101 AND template_version=2;
+    BEGIN
+        PERFORM app.review_image_receipt(original.task_id,original.attempt_id,original.account_ref);
+        RAISE EXCEPTION '已有用量仍允许核对';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+RESET ROLE;
+UPDATE app.image_quota SET version_no=4,day_count=NULL WHERE employee_id=101;
+SET LOCAL ROLE pilot_app;
+DO $$ DECLARE
+    id uuid:=app.test_scope_task(8,10,20);
+    attempt uuid:=gen_random_uuid();
+BEGIN
+    IF app.reserve_image(id,id,attempt,'test','node',repeat('a',64),'[]',2)<>200
+    THEN RAISE EXCEPTION '未受理合成原单'; END IF;
+    UPDATE app.image_task SET stage_code=30,result_code=30,next_at=NULL,execution_id=NULL,lease_until=NULL
+        WHERE employee_id=101 AND task_id=id;
+    BEGIN
+        PERFORM app.review_image_receipt(id,attempt,'test');
+        RAISE EXCEPTION '应用角色可直接核对';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+SET LOCAL ROLE pilot_owner;
+DO $$ DECLARE
+    original app.image_attempt;
+BEGIN
+    SELECT * INTO STRICT original FROM app.image_attempt WHERE employee_id=101 AND quota_version=4;
+    BEGIN
+        PERFORM app.review_image_receipt(original.task_id,original.attempt_id,'wrong');
+        RAISE EXCEPTION '错误的服务商账号被接受';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    PERFORM app.review_image_receipt(original.task_id,original.attempt_id,original.account_ref);
+    IF NOT EXISTS (SELECT 1 FROM app.image_task WHERE employee_id=101 AND task_id=original.task_id
+        AND reviewed_at IS NOT NULL AND stage_code=30 AND result_code=30)
+       OR NOT EXISTS (SELECT 1 FROM app.audit_event WHERE employee_id=101 AND object_id=original.task_id::text
+        AND audit_action_code=90 AND audit_outcome_code=10 AND reason_code=40401)
+    THEN RAISE EXCEPTION '核对记录或审计缺失'; END IF;
+    BEGIN
+        PERFORM app.review_image_receipt(original.task_id,original.attempt_id,original.account_ref);
+        RAISE EXCEPTION '重复登记核对';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+SET LOCAL ROLE pilot_app;
+SET LOCAL app.employee_id='102';
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM app.image_task WHERE reviewed_at IS NOT NULL)
+    THEN RAISE EXCEPTION '跨账号读取核对时间'; END IF;
+END $$;
+SET LOCAL app.employee_id='101';
+DO $$ DECLARE
+    original app.image_attempt;
+BEGIN
+    SELECT * INTO STRICT original FROM app.image_attempt WHERE employee_id=101 AND quota_version=4;
+    INSERT INTO app.image_evidence(employee_id,attempt_id,provider_task_id,receipt_digest)
+    VALUES (101,original.attempt_id,'late',repeat('a',64));
+    UPDATE app.image_task SET execution_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '30 seconds'
+        WHERE employee_id=101 AND task_id=original.task_id;
+    IF EXISTS (SELECT 1 FROM app.image_task WHERE employee_id=101 AND task_id=original.task_id AND reviewed_at IS NOT NULL)
+    THEN RAISE EXCEPTION '迟到原单未恢复核对'; END IF;
+END $$;
+RESET ROLE;
 ROLLBACK;
 \echo 'PASS 双账号自助生图、图文输入、验收旧名额、逐单计量、额度复核和跨员工拒绝'

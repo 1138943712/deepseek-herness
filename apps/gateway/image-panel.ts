@@ -299,6 +299,8 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     if (task.frozenAt) return stop('已冻结，不会自动提交')
     if (s === stage.Registered && r === null) return wait('已登记，等待提交')
     if (s === stage.Submitting && r === null) return wait('正在提交，请勿重复生成')
+    if (s === stage.Checking && r === result.Unknown && !task.isReconciling && task.executionModeCode === mode.Live
+      && time(task.reviewedAt)) return stop('已核对 · 未查到原单或扣费记录')
     if (s === stage.Checking && r === result.Unknown)
       return task.isReconciling ? wait('正在核对原任务，请勿重复生成') : stop('结果待人工核对，请保留任务号，勿重复生成')
     if (s === stage.Checking && r === null) return wait('生成中 · ' + task.progress + '%')

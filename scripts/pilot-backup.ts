@@ -51,29 +51,34 @@ export function databaseVersion(prefix:string[]) {
     to_regclass('app.chat_usage') IS NOT NULL,
     EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
       AND attname='request_scope_code' AND NOT attisdropped),
-    to_regprocedure('app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)') IS NOT NULL
+    to_regprocedure('app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)') IS NOT NULL,
+    EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+      AND attname='reviewed_at' AND NOT attisdropped)
     FROM app.schema_migration`)
-  if(state==='1,2,3,4,5|f|f|f')return 5
-  if(state==='1,2,3,4,5,6|t|f|f')return 6
-  if(state==='1,2,3,4,5,6,7|t|t|f')return 7
-  check(state==='1,2,3,4,5,6,7,8|t|t|t','迁移历史、对话用量表或生图登记函数不匹配')
-  return 8
+  if(state==='1,2,3,4,5|f|f|f|f')return 5
+  if(state==='1,2,3,4,5,6|t|f|f|f')return 6
+  if(state==='1,2,3,4,5,6,7|t|t|f|f')return 7
+  if(state==='1,2,3,4,5,6,7,8|t|t|t|f')return 8
+  check(state==='1,2,3,4,5,6,7,8,9|t|t|t|t','迁移历史或业务对象不匹配')
+  return 9
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8,9].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
   if(version>=6)tables.push('chat_usage')
   // 旧恢复点只忽略新增的迁移行和旧任务的 NULL 列。已有自助请求必须保留，不能裁掉新字段让旧快照通过。
   const statements=tables.map(table=>{
-    const row=table==='image_task' && version>=7 && target<7
-      ? "CASE WHEN t.request_scope_code IS NULL THEN to_jsonb(t)-'request_scope_code' ELSE to_jsonb(t) END"
-      : 'to_jsonb(t)'
+    let row='to_jsonb(t)'
+    if(table==='image_task' && version>=9 && target<9)
+      row="CASE WHEN t.reviewed_at IS NULL THEN to_jsonb(t)-'reviewed_at' ELSE to_jsonb(t) END"
+    if(table==='image_task' && version>=7 && target<7)
+      row="CASE WHEN t.request_scope_code IS NULL THEN ("+row+")-'request_scope_code' ELSE "+row+" END"
     return "SELECT '"+table+"',count(*),encode(sha256(convert_to("+
       "coalesce(jsonb_agg("+row+" ORDER BY "+row+"),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t"+
       (table==='schema_migration'?' WHERE t.version_no<='+target:'')
@@ -96,7 +101,8 @@ export function idle(prefix:string[]) {
   const status=sql(prefix,`SELECT current_setting('server_version_num')::int/10000=18
     ${version>=6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
     AND (SELECT count(*) FROM app.employee_binding WHERE (employee_id,slot_code) IN ((101,10),(102,20)))=2
-    AND NOT EXISTS(SELECT FROM app.image_task WHERE stage_code<>50)
+    AND NOT EXISTS(SELECT FROM app.image_task t WHERE stage_code<>50
+      ${version>=9?'AND (t.reviewed_at IS NULL OR EXISTS (SELECT FROM app.image_evidence e JOIN app.image_attempt a USING(employee_id,attempt_id) WHERE a.employee_id=t.employee_id AND a.task_id=t.task_id))':''})
     AND NOT EXISTS(SELECT FROM app.memory_review WHERE payload IS NOT NULL)
     AND NOT EXISTS(SELECT FROM app.asset_check WHERE checked_at IS NULL AND frozen_at IS NULL)`)
   check(status==='t','核对数据库版本、绑定或在途业务，禁止带着未决任务切换')

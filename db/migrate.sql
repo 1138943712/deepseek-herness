@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=9)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=7))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=7)
@@ -235,6 +237,25 @@ DO $$ BEGIN
        OR NOT has_function_privilege('pilot_app','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)','EXECUTE')
        OR has_function_privilege('pilot_worker','app.reserve_image(uuid,uuid,uuid,text,text,text,jsonb,integer)','EXECUTE')
     THEN RAISE EXCEPTION '生图模板权限或版本约束不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=9) AS add_image_review \gset
+\if :add_image_review
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/009-image-review.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+           AND attname='reviewed_at' AND atttypid='timestamptz'::regtype AND NOT attnotnull AND NOT atthasdef)
+       OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.image_task'::regclass
+           AND conname='ck_image_task_reviewed_at' AND convalidated)
+       OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='app.image_task'::regclass
+           AND tgname='image_review_reopen' AND tgenabled IN ('A','O'))
+       OR has_column_privilege('pilot_app','app.image_task','reviewed_at','INSERT,UPDATE')
+       OR has_function_privilege('pilot_app','app.review_image_receipt(uuid,uuid,text)','EXECUTE')
+       OR has_function_privilege('pilot_worker','app.review_image_receipt(uuid,uuid,text)','EXECUTE')
+    THEN RAISE EXCEPTION '生图人工核对权限或约束不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

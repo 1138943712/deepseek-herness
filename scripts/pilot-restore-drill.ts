@@ -47,14 +47,15 @@ export function verifyLedger(slot:Slot,attempts:unknown,restored:string,current:
   const expected=new Map<string,object>()
   let original:string|undefined
   for(const item of attempts) {
-    check(fields(item,['owner','mode','scope','result','received','task','event','model','batch','attempt','request']),
+    check(fields(item,['owner','mode','scope','result','received','task','event','model','batch','attempt','request','reviewed']),
       '真实尝试记录异常')
     const {owner,mode,scope,result,received,task,event,model,batch,attempt,request}=item
     check(owner===employee.a||owner===employee.b,'真实尝试不属于预期员工')
     if(owner!==employee[slot])continue
     const success=result===ImageResult.Success && received===true
     const acceptance=batch===pilotBatch && scope===null && success
-    const self=batch===selfBatch && scope===ImageScope.SelfService && (success || result===ImageResult.Failed)
+    const reviewed=result===ImageResult.Unknown && item.reviewed===true && received===false
+    const self=batch===selfBatch && scope===ImageScope.SelfService && (success || result===ImageResult.Failed || reviewed)
     check(mode===ImageMode.Live && (acceptance||self) && model===imageModel &&
       typeof task==='string' && taskIdPattern.test(task) && typeof attempt==='string' && taskIdPattern.test(attempt) &&
       typeof event==='string' && /^[a-f0-9]{64}$/.test(event) && typeof request==='string' && /^[a-f0-9]{64}$/.test(request),
@@ -141,10 +142,10 @@ async function drill() {
     check(JSON.stringify(fingerprint(prefix))===JSON.stringify(point.tables),'还原内容不一致')
     idle(prefix)
     run('run','--rm','-T','--no-deps','migrate')
-    check(databaseVersion(prefix)===8,'未完成 v8 迁移')
+    check(databaseVersion(prefix)===9,'未完成 v9 迁移')
     fresh(point.tables,compare(prefix))
     check(query('SELECT app.prune_memory()')==='0','发现需清理的过期记忆，隔离等待复核')
-    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v8 迁移检查通过')
+    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v9 迁移检查通过')
     for(const name of volumes){
       stage='还原和比对 '+name
       const target=name.startsWith('home')?'/home/node':name.startsWith('assets')?'/opt/private-assets':'/opt/image-ledger'
@@ -157,6 +158,7 @@ async function drill() {
     const attempts:unknown=JSON.parse(query(`SELECT coalesce(json_agg(q),'[]'::json) FROM (
       SELECT t.employee_id AS owner,t.task_id AS task,t.event_key AS event,t.model_id AS model,
       t.execution_mode_code AS mode,t.request_scope_code AS scope,t.result_code AS result,
+      t.reviewed_at IS NOT NULL AS reviewed,
       a.provider_task_id IS NOT NULL AS received,
       a.batch_id AS batch,a.attempt_id AS attempt,a.request_digest AS request
       FROM app.image_attempt a JOIN app.image_task t USING(employee_id,task_id)

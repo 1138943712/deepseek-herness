@@ -32,4 +32,8 @@ test('七种阶段结果，未归档不返回图片，屏蔽上游链接',()=>{
     {stageCode:20,frozenAt:task.createdAt},{memoryRefs:[{memoryId:'2',versionNo:0}]}]) {
     assert.equal(isImageTask({...task,...extra}),false)
   }
+  const checked={...task,stageCode:30,resultCode:30,executionModeCode:20,reviewedAt:task.createdAt}
+  assert.ok(isImageTask(checked))
+  for(const change of [{isReconciling:true},{reviewedAt:null},{stageCode:20},{resultCode:null},{executionModeCode:10}])
+    assert.equal(isImageTask({...checked,...change}),false)
 })

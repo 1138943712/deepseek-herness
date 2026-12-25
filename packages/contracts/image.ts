@@ -19,6 +19,7 @@ export interface ImageTask {
   stageCode: 10|20|30|40|50
   resultCode: 10|20|30|null
   isReconciling: boolean
+  reviewedAt?: string
   frozenAt: string|null
   failureCode: number|null
   assetId: string|null
@@ -46,12 +47,13 @@ export function lookupKey(params:URLSearchParams):MessageKey|undefined {
   if(params.size===3 && sessionId && identifier(sessionId) && sourceMessageId && identifier(sourceMessageId)
     && params.get('outputIndex')==='1') return {sessionId,sourceMessageId,outputIndex:1}
 }
-function timestamp(x:unknown) {
+function timestamp(x:unknown): x is string {
   return typeof x==='string' && /(?:Z|[+-]\d\d:\d\d)$/.test(x) && Number.isFinite(Date.parse(x))
 }
 export function isImageTask(x:unknown):x is ImageTask {
-  if (!fields(x,['taskId','stageCode','resultCode','isReconciling','frozenAt','failureCode','assetId','publicId',
-    'createdAt','executionModeCode','inputTypeCode','progress','memoryRefs','modelId'])) return false
+  const keys=['taskId','stageCode','resultCode','isReconciling','frozenAt','failureCode','assetId','publicId',
+    'createdAt','executionModeCode','inputTypeCode','progress','memoryRefs','modelId']
+  if (!fields(x,keys) && !fields(x,[...keys,'reviewedAt'])) return false
   const {stageCode:s,resultCode:r}=x
   return typeof x.taskId==='string' && taskIdPattern.test(x.taskId) && timestamp(x.createdAt)
     && (x.frozenAt===null || s===10 && timestamp(x.frozenAt))
@@ -60,6 +62,8 @@ export function isImageTask(x:unknown):x is ImageTask {
       && taskIdPattern.test(x.publicId) : x.assetId===null && x.publicId===null)
     && (r===20 ? positive(x.failureCode) : x.failureCode===null)
     && typeof x.isReconciling==='boolean' && (!x.isReconciling || s===30)
+    && (!Object.hasOwn(x,'reviewedAt') || s===30 && r===30 && !x.isReconciling && x.executionModeCode===20
+      && timestamp(x.reviewedAt) && Date.parse(x.reviewedAt)>=Date.parse(x.createdAt))
     && (x.executionModeCode===10 || x.executionModeCode===20) && (x.inputTypeCode===10 || x.inputTypeCode===20)
     && typeof x.progress==='number' && Number.isInteger(x.progress) && x.progress>=0 && x.progress<=100
     && x.modelId===imageModel && Array.isArray(x.memoryRefs) && x.memoryRefs.length<=9
