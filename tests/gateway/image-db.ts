@@ -181,6 +181,22 @@ async function serve(a: Pick<Account,'store'>) {
   return {api,call,wakes:()=>wakes,close:()=>server.close()}
 }
 
+async function failedOptimization(a:Account) {
+  stage='优化失败时仅登记 DeepSeek 用量，不提交生图'
+  const req=input()
+  const {task}=await a.register(req)
+  const service=provider('no-submit',await png('#dddddd'))
+  const options={root:a.root,policy,mock:service.mock,chatKey:'fixture-only',
+    optimize:async()=>({inputTokens:17,outputTokens:5})}
+  assert.equal(await runNext(a.store,options),true)
+  assert.equal(await runNext(a.store,options),false)
+  assert.equal(service.submitted.length,0)
+  assert.equal((await a.ledger(task.taskId)).result,ImageResult.Failed)
+  const usage=await a.store.transaction(a.binding,db=>db.query(
+    'SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2',
+    [a.binding.employeeId,digest('image-prompt',digest('chat',req.sessionId,req.sourceMessageId))]))
+  assert.deepEqual(usage.rows,[{status_code:30,input_tokens:17,output_tokens:5}])
+}
 async function textFlow(a: Account, b: Account) {
   stage = 'J01 拒绝无本人事件的写入、同键并发、异参冲突、查回原任务'
   const request = input()
@@ -213,7 +229,14 @@ async function textFlow(a: Account, b: Account) {
   stage = 'J01 一次发送期间另一执行者不能领取，模拟重放不可升级'
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   mock.script.submit = async()=>{entered.resolve(); await release.promise; return receipt(mock.id,'running')}
-  const sent = step(a,mock)
+  let optimized=0
+  const sent = runNext(a.store,{root:a.root,policy,mock:mock.mock,chatKey:'fixture-only',
+    optimize:async(_,plan)=>{
+      optimized++
+      assert.match(plan.request.prompt,/浅灰背景/u)
+      assert.doesNotMatch(plan.request.prompt,/暖白/u)
+      return {detail:'柔光沿杯身边缘自然过渡，保持轮廓清晰。',inputTokens:20,outputTokens:10}
+    }})
   try {
     await Promise.race([entered.promise,sent.then(()=>assert.fail('没有进入提交'))])
     assert.equal(await step(a,mock),false)
@@ -226,6 +249,11 @@ async function textFlow(a: Account, b: Account) {
     assert.equal(replay.task.taskId,id)
   } finally { release.resolve(); await sent }
   assert.equal(mock.submitted.length,1)
+  assert.equal(optimized,1)
+  assert.match(mock.submitted[0].prompt,/柔光沿杯身边缘/u)
+  const usage=await a.store.transaction(a.binding,db=>db.query('SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE employee_id=$1 AND template_version=3',[a.binding.employeeId]))
+  assert.deepEqual(usage.rows,[{status_code:20,input_tokens:20,output_tokens:10}])
+  assert.equal((await b.store.transaction(b.binding,db=>db.query('SELECT 1 FROM app.chat_usage'))).rowCount,0)
   assert.match(mock.submitted[0].prompt,/浅灰背景/u)
   assert.doesNotMatch(mock.submitted[0].prompt,/暖白/u)
   stage = 'J02 查单异常不能重画，恢复只查原单'
@@ -268,8 +296,13 @@ async function referenceFlow(a: Account,b: Account) {
   assert.equal(registered[1].task.taskId,id)
   await assert.rejects(b.register({...request,referenceAssetIds:['812']}),{code:Reason.Conflict})
   const mock = provider('original-b',await png('#fcf9f2'))
-  await step(b,mock,b.store,selected.sha256)
+  await runNext(b.store,{root:b.root,policy:()=>({...policy(),reference:selected.sha256}),mock:mock.mock,
+    chatKey:'fixture-only',optimize:async(_,plan)=>{
+      assert.match(plan.request.prompt,/暖白背景/u)
+      return {detail:'背景光影沿杯沿柔和过渡，色调自然。',inputTokens:20,outputTokens:10}
+    }})
   assert.deepEqual(mock.submitted[0].reference,selected.bytes)
+  assert.match(mock.submitted[0].prompt,/背景光影沿杯沿/u)
   assert.match(mock.submitted[0].prompt,/暖白背景/u)
   assert.doesNotMatch(mock.submitted[0].prompt,/浅灰/u)
   stage = 'J03 下载失败仅补归档，损坏文件不入库'
@@ -678,7 +711,7 @@ async function quota(store:Store,phase:string) {
   const stats = await jobSnapshot(store)
   assert.equal(stats.scope,'累计')
   assert.equal(stats.frozen,useReference?1:0)
-  assert.equal(stats.failed,useReference?2:3)
+  assert.equal(stats.failed,useReference?2:4) // A 另有一笔优化失败、未提交的任务
   assert.ok(stats.succeeded>0 && stats.unknown>0)
   assert.equal(stats.tasks,stats.succeeded+stats.failed+stats.pending+stats.frozen)
   assert.equal(stats.pending,stats.unknown)
@@ -717,7 +750,8 @@ async function selfService(stores: Store[]) {
       const file=await png('#0078ac')
       const root=await mkdtemp('/tmp/test-self-')
       const bytes=await png(employee==='101'?'#ffffff':'#0078ac')
-      const opts={root,policy:()=>({mode:ImageMode.Live,key:'test-only',selfService:true}),mock:provider('never',file).mock}
+      const opts={root,policy:()=>({mode:ImageMode.Live,key:'test-only',selfService:true}),mock:provider('never',file).mock,
+        chatKey:'fixture-only',optimize:async()=>({detail:'主体边缘清晰，光线自然柔和。',inputTokens:20,outputTokens:10})}
       const privateId=employee==='101'?'9111':'9222'
       const own={assetId:privateId,publicId:randomUUID(),byteSize:bytes.bytes.length,
         width:bytes.width,height:bytes.height,sha256:bytes.sha256}
@@ -794,6 +828,7 @@ async function main() {
     const b = await account(second,'以后水杯主图都用暖白背景')
     const original = await textFlow(a,b)
     await referenceFlow(a,b)
+    await failedOptimization(a)
     await lateReceipt(a)
     await receiptWhileLocked(a)
     await recovery(a)

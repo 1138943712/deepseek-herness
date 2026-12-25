@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import sharp from 'sharp'
+import type {PoolClient} from 'pg'
 import {ImageMode, type ImageInput, type ImageRequest} from '../../packages/contracts/image.ts'
 import {ImageScope} from '../../packages/contracts/image-scope.ts'
 import {Reason} from '../../packages/contracts/enums.ts'
@@ -8,10 +9,14 @@ import {createGrsai,isGrsaiNode,type GrsaiReceipt} from './grsai.ts'
 import {downloadImage} from './image-download.ts'
 import {archive,existingImage,type ResultFile} from './image-archive.ts'
 import {account,assetContext,consumed,node,permitted,readPolicy,seal,sealSelf,type ImagePolicy} from './image-policy.ts'
-import {buildImage,imageScope,inputDigest,sha256} from './image-builder.ts'
+import {buildImage,imageScope,inputDigest,refineImage,sha256} from './image-builder.ts'
+import {readDeepSeek} from './deepseek.ts'
+import {imagePromptVersion,optimizePrompt,type Refinement} from './deepseek-image.ts'
+import {chatModel} from './deepseek-chat.ts'
+import {registerUsage,settleUsage} from './chat-service.ts'
 import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
 import {find,image} from './assets.ts'
-import {memoryStore} from './memory-store.ts'
+import {digest,memoryStore} from './memory-store.ts'
 import {Rejected,type Store} from './store.ts'
 import { imageProvider, measureModel } from './monitor-model.ts'
 
@@ -20,7 +25,7 @@ interface Provider {
   query(id:string):Promise<GrsaiReceipt>
   download(url:string):Promise<ResultFile>
 }
-interface Options { root:string; policy:()=>ImagePolicy; mock:Provider }
+interface Options { root:string; policy:()=>ImagePolicy; mock:Provider; chatKey?:string; optimize?:typeof optimizePrompt }
 const stub:Provider={
   async submit(input) {
     const id='mock-'+(input.reference?'ref-':'text-')+randomUUID()
@@ -36,7 +41,7 @@ const stub:Provider={
     return {width,height,bytes,sha256:sha256(bytes)}
   },
 }
-const defaults:Options={root:'/opt/private-assets',policy:readPolicy,mock:stub}
+const defaults:Options={root:'/opt/private-assets',policy:readPolicy,mock:stub,chatKey:readDeepSeek().chat}
 const limitMs=90*60*1000
 const backoff=(n:number)=>Math.min(18,2**Math.min(n,5))+Math.random()
 function provider(job:Job,options:Options,originalNode?:string) {
@@ -72,12 +77,43 @@ async function prepare(store:Store,job:Job,options:Options) {
   const context=assetContext(id,job.reference_sha256,policy)
   const scope=imageScope(input.instruction,context)
   const attempt=randomUUID()
-  return store.transaction(binding,async db=>{
-    if(!await owns(db,job)) return
+  const event={sessionKey:job.session_key,eventKey:job.event_key}
+  const usageEvent={...event,eventKey:digest('image-prompt',job.event_key)}
+  const key=options.chatKey
+  if(selfService && !key) throw new Rejected(Reason.Unavailable)
+  const construct=async (db:PoolClient,track:boolean)=>{
     const memory=memoryStore(db,id,job.execution_id)
     await memory.lock()
-    const rules=await memory.recall({sessionKey:job.session_key,eventKey:job.event_key},input.instruction,scope,true)
-    const plan=buildImage(input,rules,bytes,context,routed)
+    if(!await owns(db,job)) return
+    const rules=await memory.recall(event,input.instruction,scope,true,track)
+    return buildImage(input,rules,bytes,context,routed)
+  }
+  let preview:Awaited<ReturnType<typeof construct>>
+  let refinement:Refinement|undefined
+  if(key && (!live || selfService)) {
+    preview=await store.transaction(binding,async db=>{
+      const current=await construct(db,false)
+      if(!current) return
+      // 同一原消息的意图识别与画面优化分别计量，重启接管也不能重复外发。
+      if(!await memoryStore(db,id,job.execution_id).claim(usageEvent) || !await registerUsage(db,id,usageEvent.eventKey,imagePromptVersion))
+        throw new Rejected(Reason.Conflict)
+      return current
+    })
+    if(!preview) return
+    const base=preview
+    refinement=await measureModel(chatModel,'optimize',false,
+      ()=> (options.optimize??optimizePrompt)(key,base),value=>!!value.detail)
+      .catch(()=>({inputTokens:null,outputTokens:null}))
+    const usage=refinement
+    await store.transaction(binding,db=>settleUsage(db,id,usageEvent.eventKey,usage,!!usage.detail))
+    if(!refinement.detail) throw new Rejected(Reason.Unavailable)
+  }
+  return store.transaction(binding,async db=>{
+    const current=await construct(db,true)
+    if(!current) return
+    if(preview && (preview.digest!==current.digest || JSON.stringify(preview.refs)!==JSON.stringify(current.refs)))
+      throw new Rejected(Reason.StaleVersion)
+    const plan=refinement?.detail ? refineImage(current,refinement.detail) : current
     if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
     const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb,$8::integer) AS code',
       [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs),plan.templateVersion])

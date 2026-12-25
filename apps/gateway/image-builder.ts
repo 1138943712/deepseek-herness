@@ -27,6 +27,18 @@ export interface ImagePlan {
   digest: string
 }
 
+/** 补充画面细节时保留已核实的要求、记忆和素材，最终摘要绑定实际发送的完整参数。 */
+function requestDigest(templateVersion:number,request:ImageRequest) {
+  const {model,prompt,aspectRatio,reference}=request
+  return sha256(JSON.stringify([templateVersion,model,prompt,aspectRatio,reference?sha256(reference):null]))
+}
+export function refineImage(plan:ImagePlan,detail:string):ImagePlan {
+  const prompt=plan.request.prompt+'执行以上要求时，补充以下视觉细节，冲突时以上述要求为准。'+detail
+  if(prompt.length>4096) throw new Rejected(Reason.UnsupportedImageOptions)
+  const request={...plan.request,prompt}
+  return {...plan,request,digest:requestDigest(plan.templateVersion,request)}
+}
+
 /** 只合并已验权输入。候选值二次核实词表、版本和场景，不能传出记忆摘录、素材编号或私有路径。 */
 export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer,context:Partial<Scope>={},routed=false):ImagePlan {
   const prefix=input.referenceAssetIds.length?'【参考图 #'+input.referenceAssetIds[0]+'】':''
@@ -59,5 +71,5 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
     style.length?'在符合以上要求的前提下采用'+style.join('、')+'。':''].join('')
   const request:ImageRequest={model:imageModel,prompt,aspectRatio:'1:1',...(reference?{reference}:{})}
   const refs=selected.map(({memoryId,versionNo})=>({memoryId,versionNo}))
-  return {request,refs,templateVersion,digest:sha256(JSON.stringify([templateVersion,imageModel,prompt,request.aspectRatio,reference?sha256(reference):null]))}
+  return {request,refs,templateVersion,digest:requestDigest(templateVersion,request)}
 }

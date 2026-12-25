@@ -4,7 +4,7 @@ import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
-import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair } from './deepseek-chat.ts'
+import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair, type Usage } from './deepseek-chat.ts'
 import { measureModel } from './monitor-model.ts'
 import type { Binding, Store } from './store.ts'
 import type { ImageApi } from './image-api.ts'
@@ -66,6 +66,20 @@ async function activeRevision(db: PoolClient, employee: string) {
   return digest(version.rows[0].revision)
 }
 
+export async function registerUsage(db:PoolClient,employee:string,event:string,version:number) {
+  const result=await db.query(`INSERT INTO app.chat_usage
+    (employee_id,event_key,model_id,template_version,status_code) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT DO NOTHING`,[employee,event,chatModel,version,ChatStatus.Registered])
+  return result.rowCount===1
+}
+
+export async function settleUsage(db:PoolClient,employee:string,event:string,usage:Usage,success:boolean) {
+  const updated=await db.query(`UPDATE app.chat_usage SET status_code=$3,input_tokens=$4,output_tokens=$5
+    WHERE employee_id=$1 AND event_key=$2 AND status_code=$6`,[employee,event,
+    success ? ChatStatus.Completed : ChatStatus.Unconfirmed,usage.inputTokens,usage.outputTokens,ChatStatus.Registered])
+  if(updated.rowCount!==1) throw Error('模型用量未确认')
+}
+
 export function chatService(store: Store, key: string, images: ImageApi, invoke = completeChat) {
   const history = recentChat()
   async function respond(turn: Turn, signal: AbortSignal): Promise<string> {
@@ -84,10 +98,7 @@ export function chatService(store: Store, key: string, images: ImageApi, invoke 
       }
       // 只比较版本，不持久化规则正文或会话历史。删除、停用或替换后不沿用旧答复。
       const revision = await activeRevision(db,employee)
-      const registered = await db.query(`INSERT INTO app.chat_usage
-        (employee_id,event_key,model_id,template_version,status_code) VALUES ($1,$2,$3,$4,$5)
-        ON CONFLICT DO NOTHING`,[employee,eventKey,chatModel,chatTemplateVersion,ChatStatus.Registered])
-      if (registered.rowCount !== 1) return
+      if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
       const candidates = await images.candidates(db,binding,turn.sessionKey)
       return { rules, revision, candidates }
     })
@@ -106,11 +117,7 @@ export function chatService(store: Store, key: string, images: ImageApi, invoke 
     // 等待模型期间不占用连接。交付前再次验证原授权，旧授权不得读取结果。
     const unchanged = await store.transaction(binding,async db => {
       await memoryStore(db,employee,randomUUID()).lock()
-      const updated = await db.query(`UPDATE app.chat_usage SET status_code=$3,input_tokens=$4,output_tokens=$5
-        WHERE employee_id=$1 AND event_key=$2 AND status_code=$6`,[employee,eventKey,
-        result.answer || result.image ? ChatStatus.Completed : ChatStatus.Unconfirmed,
-        result.inputTokens,result.outputTokens,ChatStatus.Registered])
-      if (updated.rowCount !== 1) throw Error('对话结算未确认')
+      await settleUsage(db,employee,eventKey,result,!!(result.answer || result.image))
       return revision === await activeRevision(db,employee)
     })
     if (!unchanged) return '本轮对话期间记忆已变更，已隐藏旧回答。请重新提问。'

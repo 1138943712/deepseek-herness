@@ -5,7 +5,8 @@ import { fields } from '../../packages/contracts/memory.ts'
 export const chatModel = 'deepseek-flash'
 export const chatTemplateVersion = 2
 export interface Pair { question: string; answer: string }
-export interface Completion { answer?: string; image?: ImageDecision; inputTokens: number | null; outputTokens: number | null }
+export interface Usage { inputTokens: number | null; outputTokens: number | null }
+export interface Completion extends Usage { answer?: string; image?: ImageDecision }
 const routing = [
   '只输出一个 JSON 对象。只根据最后一条用户消息判断当前动作，历史仅用于理解指代。',
   '普通聊天、咨询、讨论、写提示词、引用、假设、未来计划、记忆或否定请求，返回 {"action":"chat","answer":"文字回答"}。',
@@ -47,14 +48,41 @@ export async function completeChat(key: string, question: string, rules: string[
     messages.push({role:'user',content:previous}, {role:'assistant',content:answer})
   }
   messages.push({role:'user',content:question})
+  const {content,...usage} = await completeText(key,messages,signal,request,imageCount !== undefined)
+  Object.assign(result,usage)
+  if (!content) return result
+  if (imageCount === undefined) {
+    result.answer = content
+    return result
+  }
+  let output: unknown
+  try { output = JSON.parse(content) } catch { return result }
+  if (fields(output,['action','answer']) && output.action === 'chat' && typeof output.answer === 'string'
+    && output.answer.trim() && !output.answer.includes(key)) {
+    result.answer = output.answer
+  } else if (record(output) && output.action === 'clarify') {
+    // 澄清只使用本地文案，忽略模型额外返回的描述或编号。
+    result.answer = imageCount > 1 ? chooseImage : '请说明要生成的一张图片的内容，或指定要修改的图片。'
+  } else if (record(output) && (output.action === 'create' || output.action === 'edit')) {
+    const image = imageDecision(output,question)
+    if (image) result.image = image
+    else result.answer = '请用一条消息说明一张图片的画面或修改要求，避免混入其他操作。'
+  }
+  return result
+}
+
+/** 对话与生图优化共用协议校验及用量解析，各自校验业务字段。 */
+export async function completeText(key: string, messages: {role:string;content:string}[], signal: AbortSignal,
+  request: typeof fetch, json: boolean, maxTokens=4096): Promise<Usage & {content?:string}> {
+  const result: Usage = {inputTokens:null,outputTokens:null}
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
   deadline.throwIfAborted()
   const response = await request(endpoint, {
     method: 'POST', redirect: 'error', signal: deadline,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     body: JSON.stringify({ model: chatModel, thinking: {type: 'disabled'}, tool_choice: 'none',
-      ...(imageCount !== undefined ? {response_format:{type:'json_object'}} : {}),
-      stream: false, max_tokens: 4096, messages }),
+      ...(json ? {response_format:{type:'json_object'}} : {}),
+      stream: false, max_tokens: maxTokens, messages }),
   })
   if (response.status !== 200 || response.redirected) {
     await response.body?.cancel()
@@ -72,22 +100,5 @@ export async function completeChat(key: string, question: string, rules: string[
   const msg = choice.message
   if (msg.role !== 'assistant' || msg.tool_calls || msg.function_call || typeof msg.content !== 'string'
     || !msg.content.trim() || msg.content.includes(key)) return result
-  if (imageCount === undefined) {
-    result.answer = msg.content
-    return result
-  }
-  let output: unknown
-  try { output = JSON.parse(msg.content) } catch { return result }
-  if (fields(output,['action','answer']) && output.action === 'chat' && typeof output.answer === 'string'
-    && output.answer.trim() && !output.answer.includes(key)) {
-    result.answer = output.answer
-  } else if (record(output) && output.action === 'clarify') {
-    // 澄清只使用本地文案，忽略模型额外返回的描述或编号。
-    result.answer = imageCount > 1 ? chooseImage : '请说明要生成的一张图片的内容，或指定要修改的图片。'
-  } else if (record(output) && (output.action === 'create' || output.action === 'edit')) {
-    const image = imageDecision(output,question)
-    if (image) result.image = image
-    else result.answer = '请用一条消息说明一张图片的画面或修改要求，避免混入其他操作。'
-  }
-  return result
+  return {...result,content:msg.content}
 }

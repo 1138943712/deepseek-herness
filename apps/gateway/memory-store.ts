@@ -157,14 +157,14 @@ export function memoryStore(db: PoolClient, employee:string, requestId:string) {
     await audit(id)
     return detail(ref.memoryId)
   }
-  async function recall(event:EventKey,text:string,analysis:ReturnType<typeof analyze>,imageOnly=false) {
+  async function recall(event:EventKey,text:string,analysis:ReturnType<typeof analyze>,imageOnly=false,track=true) {
     if (analysis.skip) return []
     const {category,platform,shop,purpose,product}=analysis.scope
     const rows=await db.query<Current>('SELECT '+columns+' '+source+` WHERE v.employee_id=$1 AND v.status_code=20
       AND v.category IN ('',$2) AND v.platform IN ('',$3) AND v.shop IN ('',$4)
       AND v.purpose IN ('',$5) AND v.product IN ('',$6)`,[employee,category,platform,shop,purpose,product])
     const selected=ranked(rows.rows.map(decode),text,analysis).filter(x=>!imageOnly||x.kindCode!==Kind.Personal)
-    for (const item of selected) {
+    if (track) for (const item of selected) {
       await run(`INSERT INTO app.memory_use(employee_id,event_key,memory_id,version_no,template_version)
         VALUES ($1,$2,$3,$4,1) ON CONFLICT DO NOTHING`,event.eventKey,item.memoryId,item.versionNo)
     }
