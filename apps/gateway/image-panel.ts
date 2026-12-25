@@ -305,7 +305,8 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       return task.isReconciling ? wait('正在核对原任务，请勿重复生成') : stop('结果待人工核对，请保留任务号，勿重复生成')
     if (s === stage.Checking && r === null)
       return wait('正在生成图片' + (integer(task.progress) && task.progress > 0 ? ' · ' + task.progress + '%' : ''))
-    if (s === stage.Archiving && r === null) return wait('成品归档中')
+    if (s === stage.Archiving && r === null)
+      return task.archivePaused ? stop('图片已生成，下载暂时中断。等待补归档，请勿重复生成。') : wait('成品归档中')
     if (s === stage.Finished && r === result.Failed) {
       if (task.failureCode === reason.OverLimit) return stop('未提交，额度不足', 'failed')
       if (task.failureCode === reason.LimitUnavailable) return stop('未提交，暂时无法核算额度', 'failed')
@@ -328,6 +329,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       || !integer(task.executionModeCode) || !integer(task.inputTypeCode) || task.modelId !== codes.model
       || !integer(task.progress) || task.progress < 0 || task.progress > 100 || typeof task.isReconciling !== 'boolean'
       || task.isReconciling && task.stageCode !== stage.Checking
+      || Object.hasOwn(task,'archivePaused') && (task.archivePaused!==true || task.stageCode!==stage.Archiving || task.resultCode!==null)
       || task.frozenAt !== null && !(task.stageCode === stage.Registered && task.resultCode === null && time(task.frozenAt))
       || (task.resultCode === result.Failed ? !integer(task.failureCode) || task.failureCode <= 0 : task.failureCode !== null)
       || !Array.isArray(task.memoryRefs) || task.memoryRefs.length > 9) throw Error(invalid)

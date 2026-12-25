@@ -16,6 +16,8 @@ import { routedInput, selectImage, type Candidate, type ImageDecision } from './
 
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
   ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
+  ' CASE WHEN t.stage_code=40 AND t.next_at IS NULL AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())'+
+  ' THEN true END AS "archivePaused",'+
   ' CASE WHEN a.provider_task_id IS NULL AND NOT EXISTS (SELECT 1 FROM app.image_evidence e'+
   ' WHERE e.employee_id=a.employee_id AND e.attempt_id=a.attempt_id) THEN t.reviewed_at END AS "reviewedAt",'+
   ' t.failure_code AS "failureCode", t.output_asset_id::text AS "assetId", f.public_id AS "publicId",'+
@@ -29,6 +31,7 @@ const original=' AND t.session_key=$2 AND t.event_key=$3 AND t.output_no=1'
 function decode(row:unknown):ImageTask {
   if(!row) throw new Rejected(Reason.NotFound)
   if(typeof row==='object' && 'reviewedAt' in row && row.reviewedAt===null) delete row.reviewedAt
+  if(typeof row==='object' && 'archivePaused' in row && row.archivePaused===null) delete row.archivePaused
   if(!isImageTask(row)) throw new Rejected(Reason.Unavailable)
   return row
 }

@@ -33,6 +33,10 @@ test('七种阶段结果，未归档不返回图片，屏蔽上游链接',()=>{
     assert.equal(isImageTask({...task,...extra}),false)
   }
   const checked={...task,stageCode:30,resultCode:30,executionModeCode:20,reviewedAt:task.createdAt}
+  assert.ok(isImageTask({...task,stageCode:40,archivePaused:true}))
+  assert.equal(isImageTask({...task,stageCode:40,archivePaused:false}),false)
+  assert.equal(isImageTask({...task,stageCode:30,archivePaused:true}),false)
+  assert.equal(isImageTask({...checked,archivePaused:true}),false)
   assert.ok(isImageTask(checked))
   for(const change of [{isReconciling:true},{reviewedAt:null},{stageCode:20},{resultCode:null},{executionModeCode:10}])
     assert.equal(isImageTask({...checked,...change}),false)

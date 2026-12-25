@@ -27,6 +27,7 @@ export interface ImageTask {
   stageCode: 10|20|30|40|50
   resultCode: 10|20|30|null
   isReconciling: boolean
+  archivePaused?: true
   reviewedAt?: string
   frozenAt: string|null
   failureCode: number|null
@@ -61,7 +62,7 @@ function timestamp(x:unknown): x is string {
 export function isImageTask(x:unknown):x is ImageTask {
   const keys=['taskId','stageCode','resultCode','isReconciling','frozenAt','failureCode','assetId','publicId',
     'createdAt','executionModeCode','inputTypeCode','progress','memoryRefs','modelId']
-  if (!fields(x,keys) && !fields(x,[...keys,'reviewedAt'])) return false
+  if (!fields(x,keys) && !fields(x,[...keys,'reviewedAt']) && !fields(x,[...keys,'archivePaused'])) return false
   const {stageCode:s,resultCode:r}=x
   return typeof x.taskId==='string' && taskIdPattern.test(x.taskId) && timestamp(x.createdAt)
     && (x.frozenAt===null || s===10 && timestamp(x.frozenAt))
@@ -70,6 +71,7 @@ export function isImageTask(x:unknown):x is ImageTask {
       && taskIdPattern.test(x.publicId) : x.assetId===null && x.publicId===null)
     && (r===20 ? positive(x.failureCode) : x.failureCode===null)
     && typeof x.isReconciling==='boolean' && (!x.isReconciling || s===30)
+    && (!Object.hasOwn(x,'archivePaused') || x.archivePaused===true && s===40 && r===null)
     && (!Object.hasOwn(x,'reviewedAt') || s===30 && r===30 && !x.isReconciling && x.executionModeCode===20
       && timestamp(x.reviewedAt) && Date.parse(x.reviewedAt)>=Date.parse(x.createdAt))
     && (x.executionModeCode===10 || x.executionModeCode===20) && (x.inputTypeCode===10 || x.inputTypeCode===20)
