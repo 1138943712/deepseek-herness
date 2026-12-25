@@ -251,7 +251,7 @@ async function textFlow(a: Account, b: Account) {
   assert.equal(mock.submitted.length,1)
   assert.equal(optimized,1)
   assert.match(mock.submitted[0].prompt,/柔光沿杯身边缘/u)
-  const usage=await a.store.transaction(a.binding,db=>db.query('SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE employee_id=$1 AND template_version=3',[a.binding.employeeId]))
+  const usage=await a.store.transaction(a.binding,db=>db.query('SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE employee_id=$1 AND template_version=4',[a.binding.employeeId]))
   assert.deepEqual(usage.rows,[{status_code:20,input_tokens:20,output_tokens:10}])
   assert.equal((await b.store.transaction(b.binding,db=>db.query('SELECT 1 FROM app.chat_usage'))).rowCount,0)
   assert.match(mock.submitted[0].prompt,/浅灰背景/u)

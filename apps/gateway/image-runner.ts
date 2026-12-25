@@ -93,27 +93,29 @@ async function prepare(store:Store,job:Job,options:Options) {
   if(key && (!live || selfService)) {
     preview=await store.transaction(binding,async db=>{
       const current=await construct(db,false)
-      if(!current) return
+      if(!current || current.brief.preserve) return current
       // 同一原消息的意图识别与画面优化分别计量，重启接管也不能重复外发。
       if(!await memoryStore(db,id,job.execution_id).claim(usageEvent) || !await registerUsage(db,id,usageEvent.eventKey,imagePromptVersion))
         throw new Rejected(Reason.Conflict)
       return current
     })
     if(!preview) return
-    const base=preview
-    refinement=await measureModel(chatModel,'optimize',false,
-      ()=> (options.optimize??optimizePrompt)(key,base),value=>!!value.detail)
-      .catch(()=>({inputTokens:null,outputTokens:null}))
-    const usage=refinement
-    await store.transaction(binding,db=>settleUsage(db,id,usageEvent.eventKey,usage,!!usage.detail))
-    if(!refinement.detail) throw new Rejected(Reason.Unavailable)
+    if(!preview.brief.preserve) {
+      const base=preview
+      refinement=await measureModel(chatModel,'optimize',false,
+        ()=> (options.optimize??optimizePrompt)(key,base),value=>value.detail!==undefined)
+        .catch(()=>({inputTokens:null,outputTokens:null}))
+      const usage=refinement
+      await store.transaction(binding,db=>settleUsage(db,id,usageEvent.eventKey,usage,usage.detail!==undefined))
+      if(refinement.detail===undefined) throw new Rejected(Reason.Unavailable)
+    }
   }
   return store.transaction(binding,async db=>{
     const current=await construct(db,true)
     if(!current) return
     if(preview && (preview.digest!==current.digest || JSON.stringify(preview.refs)!==JSON.stringify(current.refs)))
       throw new Rejected(Reason.StaleVersion)
-    const plan=refinement?.detail ? refineImage(current,refinement.detail) : current
+    const plan=refinement?.detail ? refineImage(current,refinement.detail,refinement.goal) : current
     if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
     const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb,$8::integer) AS code',
       [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs),plan.templateVersion])

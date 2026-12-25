@@ -106,7 +106,8 @@ export function imageApi(store:Store,wake:()=>void) {
       const result=await store.transaction(who,async db=>{
         const policy=readPolicy()
         const [session]=keys(source)
-        const input:ImageInput={...source,instruction:decision.description,inputTypeCode:10,referenceAssetIds:[]}
+        // 意图识别可能只摘出主体。保留本轮完整约束，避免丢失画风、布局和禁止项。
+        const input:ImageInput={...source,instruction:text.trim(),inputTypeCode:10,referenceAssetIds:[]}
         if(selected) {
           input.inputTypeCode=20
           input.referenceAssetIds=[selected]

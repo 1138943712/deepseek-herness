@@ -22,18 +22,21 @@ export function imageScope(text:string,context:Partial<Scope>={}) {
 type Preference=Pick<Memory,'statusCode'|'topicCode'|'kindCode'|'ruleText'|keyof Scope|keyof Reference>
 export interface ImagePlan {
   request: ImageRequest
+  brief: {description:string; preferences:string[]; product:boolean; reference:boolean; preserve:boolean}
   refs: Reference[]
   templateVersion: number
   digest: string
 }
 
-/** 补充画面细节时保留已核实的要求、记忆和素材，最终摘要绑定实际发送的完整参数。 */
 function requestDigest(templateVersion:number,request:ImageRequest) {
   const {model,prompt,aspectRatio,reference}=request
   return sha256(JSON.stringify([templateVersion,model,prompt,aspectRatio,reference?sha256(reference):null]))
 }
-export function refineImage(plan:ImagePlan,detail:string):ImagePlan {
-  const prompt=plan.request.prompt+'执行以上要求时，补充以下视觉细节，冲突时以上述要求为准。'+detail
+/** 补充画面细节时保留已核实的要求、记忆和素材，最终摘要绑定实际发送的完整参数。 */
+export function refineImage(plan:ImagePlan,detail:string,goal?:string):ImagePlan {
+  if(plan.brief.preserve || !detail) return plan
+  const focus=goal ? '视觉重点为'+goal+'。' : ''
+  const prompt=plan.request.prompt+'以下细节仅在符合原要求时采用。'+focus+detail
   if(prompt.length>4096) throw new Rejected(Reason.UnsupportedImageOptions)
   const request={...plan.request,prompt}
   return {...plan,request,digest:requestDigest(plan.templateVersion,request)}
@@ -49,27 +52,30 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
     (input.inputTypeCode===20)!==!!reference || reference && (!reference.length || reference.length>8*1024*1024)) {
     throw new Rejected(Reason.UnsupportedImageOptions)
   }
+  const preserve = /按原样|原样生成|不要优化|无需优化|不做扩写|不要扩写|不要发挥|不要加(?:任何|其他|额外)|只按原文/u.test(input.instruction)
   const analysis=imageScope(input.instruction,context)
   if(analysis.skip) throw new Rejected(Reason.UnsupportedImageOptions)
   const seen=new Set<number>()
   const selected=rules.filter(rule=>{
-    if(rule.statusCode!==MemoryStatus.Active || rule.kindCode===MemoryKind.Personal ||
+    if(preserve || rule.statusCode!==MemoryStatus.Active || rule.kindCode===MemoryKind.Personal ||
       !relevant(rule,input.instruction,analysis) || seen.has(rule.topicCode) ||
       validateEdit(rule.topicCode,rule.ruleText)!==rule.ruleText) return false
     seen.add(rule.topicCode)
     return true
   })
   if(selected.length>9) throw new Rejected(Reason.UnsupportedImageOptions)
-  const product = command.product || !!analysis.scope.category && command.name.endsWith(analysis.scope.category)
+  const product = /主图|商品图|产品图|白底图|展示图|商品摄影/u.test(input.instruction)
+    || !reference && command.product
   const templateVersion = product || reference ? ImageTemplate.Product : ImageTemplate.General
   const facts=reference?'仅参考所附实物。保留原商品的颜色、轮廓、比例和把手开口形状，禁止增加配件或改变商品。':'只呈现指定商品，保持真实比例和自然材质。'
   const style=selected.map(x=>x.ruleText)
-  if(product && !seen.has(MemoryTopic.Light) && !analysis.overrides.includes(MemoryTopic.Light)) style.push('柔和棚拍光线')
-  const opening=reference && routed ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
+  const brief={description:command.description,preferences:[...style],product,reference:!!reference,preserve}
+  if(product && !preserve && !seen.has(MemoryTopic.Light) && !analysis.overrides.includes(MemoryTopic.Light)) style.push('柔和棚拍光线')
+  const opening=reference && (routed || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
     : product ? '一张方形电商商品摄影作品。'+facts+'无水印、无文字、无边框，不拼图。' : '一张方形图片。'
   const prompt=[opening,'本次画面要求为'+command.description+'。',
     style.length?'在符合以上要求的前提下采用'+style.join('、')+'。':''].join('')
   const request:ImageRequest={model:imageModel,prompt,aspectRatio:'1:1',...(reference?{reference}:{})}
   const refs=selected.map(({memoryId,versionNo})=>({memoryId,versionNo}))
-  return {request,refs,templateVersion,digest:requestDigest(templateVersion,request)}
+  return {request,brief,refs,templateVersion,digest:requestDigest(templateVersion,request)}
 }
