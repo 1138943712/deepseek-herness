@@ -297,7 +297,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     const stop = (title: string, color = 'blocked') => ({ title, color, poll: false, available: false })
     const wait = (title: string) => ({ title, color: '', poll: true, available: false })
     if (task.frozenAt) return stop('已冻结，不会自动提交')
-    if (s === stage.Registered && r === null) return wait('正在准备图片')
+    if (s === stage.Registered && r === null) return wait('正在优化画面描述')
     if (s === stage.Submitting && r === null) return wait('正在提交生图请求')
     if (s === stage.Checking && r === result.Unknown && !task.isReconciling && task.executionModeCode === mode.Live
       && time(task.reviewedAt)) return stop('已核对 · 未查到原单或扣费记录')
@@ -344,7 +344,8 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     const { publicId, assetId } = task
     if (status.available ? typeof publicId !== 'string' || !uuid.test(publicId) ||
       typeof assetId !== 'string' || !/^[1-9]\d{0,11}$/u.test(assetId) : publicId !== null || assetId !== null) throw Error(invalid)
-    return { id: task.taskId, kind, label, when: task.createdAt, status, refs, progress: task.progress,
+    const progress = task.stageCode === stage.Checking && task.resultCode === null ? task.progress : 0
+    return { id: task.taskId, kind, label, when: task.createdAt, status, refs, progress,
       live: task.executionModeCode === mode.Live, assetId, path: status.available ? 'files/' + publicId : '' }
   }
 
@@ -358,15 +359,28 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     card.style.cssText = 'display:block;max-width:460px;margin:10px 0 14px;line-height:1.6'
     const status = doc.createElement('span')
     status.setAttribute('role', 'status')
-    status.style.cssText = 'display:block;font-size:14px;opacity:.85'
+    status.style.cssText = 'display:block;font-size:14px;opacity:.85;font-variant-numeric:tabular-nums'
     status.textContent = '正在查询生图进度…'
-    // 预留成品的方形空间，等待时只显示柔和的动态光带。百分比只取服务商回报的进度。
+    // 等待和成品共用同一块画布。光影往返移动，阶段变化时不重启动画。
     const surface = doc.createElement('span')
-    surface.style.cssText = 'display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:14px;margin-top:9px;background:linear-gradient(110deg,rgba(130,142,165,.10),rgba(135,155,204,.22),rgba(130,142,165,.10));background-size:240% 100%'
+    const canvas = 'display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:14px;margin-top:9px'
+    surface.style.cssText = canvas + ';position:relative;background:rgba(132,144,166,.09)'
+    surface.setAttribute('aria-hidden','true')
+    const glow = doc.createElement('span')
+    glow.style.cssText = 'position:absolute;inset:-38%;background:' +
+      'radial-gradient(ellipse at 26% 37%,rgba(137,183,227,.46),transparent 44%),' +
+      'radial-gradient(ellipse at 70% 63%,rgba(248,190,153,.42),transparent 43%),' +
+      'radial-gradient(ellipse at 57% 30%,rgba(189,162,232,.36),transparent 46%)'
+    surface.append(glow)
     const reduced = doc.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const animation = reduced ? undefined : surface.animate(
-      [{ backgroundPosition: '100% 0' }, { backgroundPosition: '0 0' }],
-      { duration: 2200, iterations: Infinity, easing: 'ease-in-out' })
+    const animation = reduced ? undefined : glow.animate([
+      {transform:'translate(-9%, -6%) rotate(-12deg)'},
+      {transform:'translate(9%, 6%) rotate(18deg)'},
+    ], {duration:3600,iterations:Infinity,direction:'alternate',easing:'ease-in-out'})
+    const bar = doc.createElement('span')
+    bar.style.cssText = 'position:absolute;bottom:0;left:0;height:3px;background:rgba(65,105,177,.65);width:0%'
+    if (!reduced) bar.style.transition = 'width .4s ease-out'
+    surface.append(bar)
     card.append(status, surface)
     link.after(card)
     let timer = 0
@@ -386,6 +400,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
         if (signal.aborted) return
         if (task.id !== id) throw Error(invalid)
         status.textContent = task.status.title
+        bar.style.width = task.progress + '%'
         if (!task.status.poll && !task.status.available) {
           animation?.cancel()
           surface.remove()
@@ -396,7 +411,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
           if (!(blob instanceof Blob) || !blob.size || !blob.type.startsWith('image/')) throw Error(invalid)
           const img = doc.createElement('img')
           img.alt = '本次生成的图片'
-          img.style.cssText = 'display:block;width:100%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:14px;margin-top:9px'
+          img.style.cssText = canvas + ';height:auto;object-fit:contain'
           url = URL.createObjectURL(blob)
           img.src = url
           await img.decode()
@@ -445,11 +460,11 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     const status = element('p', task.status.title, 'state ' + task.status.color)
     status.setAttribute('role', 'status')
     detail.append(top, status)
-    if (task.status.poll) {
+    if (task.status.poll && task.progress > 0) {
       const progress = element('progress')
       progress.setAttribute('aria-label', '生图进度')
       progress.max = 100
-      if (task.progress > 0 && task.progress < 100) progress.value = task.progress
+      progress.value = task.progress
       detail.append(progress)
     }
     const info = element('details', '', 'meta')
