@@ -151,6 +151,11 @@ function snapshot() {
     check(dir===process.cwd() && /^sha256:[a-f0-9]{64}$/.test(base),'容器来源不符')
     images[service]=base
   }
+  // 重建镜像后旧容器仍能运行，但 Docker 可能已回收旧镜像标签。打包工具只需当前本机镜像内的 tar。
+  const archiveTag=docker('inspect',docker(...live,'ps','-q','entry-a'),'--format','{{.Config.Image}}')
+  check(/^dsh-enterprise-pilot-entry:[\w.-]+$/.test(archiveTag),'打包镜像来源不符')
+  const archiveImage=docker('image','inspect',archiveTag,'--format','{{.Id}}')
+  check(/^sha256:[a-f0-9]{64}$/.test(archiveImage),'打包镜像不可用')
   for(const volume of volumes) {
     const owner=(volume.startsWith('home')?'web-':'entry-')+volume.slice(-1)
     const mounts=JSON.parse(docker('inspect',docker(...live,'ps','-q',owner),'--format','{{json .Mounts}}'))
@@ -177,7 +182,7 @@ function snapshot() {
     add('db',execute('docker',[...live,'exec','-T','db','pg_dump','-U','postgres','-Fc','-d','pilot']))
     for(const name of volumes) {
       add(name,execute('docker',['run','--rm','--pull=never','--network','none','--read-only','--cap-drop=ALL',
-        '--user','1000:1000','-v',primary+'_'+name+':/data:ro','--entrypoint','tar',images['entry-a'],'-cf','-','-C','/data','.']))
+        '--user','1000:1000','-v',primary+'_'+name+':/data:ro','--entrypoint','tar',archiveImage,'-cf','-','-C','/data','.']))
     }
     check(JSON.stringify(tables)===JSON.stringify(fingerprint(live)) && JSON.stringify(cfg)===JSON.stringify(config()),'备份期间数据变化')
     const bundle:Bundle={id,created:created.toISOString(),expires:new Date(+created+7*86400000).toISOString(),
