@@ -112,6 +112,15 @@ interface Portal {
 
 /** 浏览器端入口，依赖由 portal 显式注入。关闭和切换身份时忽略所有迟到的响应。 */
 export function mountMemoryPanel({ get, request, message, record }: Portal, codes: typeof memoryCodes) {
+  // 内网 HTTP 页面可以使用 getRandomValues。两个编号仍为独立的 UUID v4。
+  function newId() {
+    if (crypto.randomUUID) return crypto.randomUUID()
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')
+    return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-')
+  }
   const node = (id: string) => get(id, HTMLElement)
   const button = (id: string) => get(id, HTMLButtonElement)
   const panel = get('memoryPanel', HTMLDialogElement)
@@ -328,7 +337,7 @@ export function mountMemoryPanel({ get, request, message, record }: Portal, code
     event.preventDefault()
     void run(async current => {
       if (!text.value.trim() || Array.from(text.value).length > 2000) throw new Error('请输入 1 至 2000 字的本人原话。')
-      const result = await send('POST', { text: text.value, eventId: crypto.randomUUID(), sessionId })
+      const result = await send('POST', { text: text.value, eventId: newId(), sessionId })
       if (!current()) return
       if (!record(result) || typeof result.saved !== 'number' ||
         !Number.isSafeInteger(result.saved) || result.saved < 0) throw new Error(invalid)
@@ -373,7 +382,7 @@ export function mountMemoryPanel({ get, request, message, record }: Portal, code
   panel.oncancel = event => { event.preventDefault(); close() }
   button('memoryClose').onclick = close
   return {
-    start() { sessionId = crypto.randomUUID() },
+    start() { sessionId = newId() },
     reset() {
       sessionId = ''
       close()

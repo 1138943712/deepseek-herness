@@ -1,0 +1,7 @@
+# 仅在本机显式启用时增加一个内网监听。容器的 8081 与回环入口的 8080 分开校验来源。
+services:
+  portal:
+    environment:
+      PILOT_LAN_IP: "${PILOT_LAN_IP:?需要本机内网 IPv4 地址}"
+    ports:
+      - "${PILOT_LAN_IP:?需要本机内网 IPv4 地址}:18681:8081"

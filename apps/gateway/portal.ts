@@ -293,8 +293,63 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     return envelope.data
   }
 
+  // 仅在用户点击复制时写入剪贴板。内网 HTTP 下使用当前弹窗内的临时选区。
+  async function copyText(text: string) {
+    if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text)
+    const previous = document.activeElement
+    const input = document.createElement('textarea')
+    input.readOnly = true
+    input.value = text
+    input.style.cssText = 'position:fixed;inset:0 auto auto 0;width:1px;height:1px;opacity:0'
+    const parent = previous?.closest('dialog') ?? document.body
+    parent.append(input)
+    try {
+      input.select()
+      if (!document.execCommand('copy')) throw Error('请手动复制')
+    } finally {
+      input.remove()
+      if (previous instanceof HTMLElement) previous.focus({preventScroll:true})
+    }
+  }
+
   const memories = mountMemory({ get, request, record, message }, codes)
-  const images = mountImages({ get, request, record, message }, imageEnums)
+  const images = mountImages({ get, request, record, message, copyText }, imageEnums)
+
+  /** 同一份对话可从不同设备查看。只转换已知的生图回执，任务仍由服务端按当前登录账号查找。 */
+  function bindImageLinks(doc: Document) {
+    const local = imageEnums.receiptPrefix
+    const current = location.origin + '/portal#image-'
+    if (current === local) return
+    const taskId = new RegExp(imageEnums.uuid)
+    const selector = 'a[href^="' + local + '"]'
+    function update(root: Element) {
+      const links = root.querySelectorAll(selector)
+      for (const link of root.matches(selector) ? [root, ...links] : links) {
+        const id = link.getAttribute('href')?.slice(local.length)
+        if (id && taskId.test(id)) link.setAttribute('href', current + id)
+      }
+    }
+    update(doc.documentElement)
+    const observer = new MutationObserver(records => {
+      for (const change of records) {
+        if (change.type === 'attributes') update(change.target as Element)
+        for (const item of change.addedNodes) if (item.nodeType === 1) update(item as Element)
+      }
+    })
+    observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] })
+    session.signal.addEventListener('abort', () => observer.disconnect(), {once:true})
+    doc.defaultView?.addEventListener('pagehide', () => observer.disconnect(), {once:true})
+    // 官方聊天视图点击时会使用渲染前的链接。拦截本工作区回执并在当前页展示相应任务。
+    doc.addEventListener('click', event => {
+      const href = (event.target as Element | null)?.closest?.('a[href]')?.getAttribute('href')
+      if (!href?.startsWith(current) || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      const id = href.slice(current.length)
+      if (!taskId.test(id)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      images.openTask(id)
+    }, {capture:true, signal:session.signal})
+  }
 
   function openWorkspace(name: string, liveChat: boolean): void {
     identity = name
@@ -316,7 +371,10 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         byId('opening').textContent = '工作区暂时不可用，请刷新后重试。'
         byId('opening').hidden = false
         void sync()
-      } else byId('opening').hidden = true
+      } else {
+        byId('opening').hidden = true
+        if (frame.contentDocument?.documentElement) bindImageLinks(frame.contentDocument)
+      }
     })
     frameBox.append(frame)
   }
@@ -460,7 +518,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     select.dataset.action = 'reference'
     select.onclick = async () => {
       try {
-        await navigator.clipboard.writeText(reference)
+        await copyText(reference)
         if (version === listVersion) notify('已复制' + reference + '，请粘贴到生图要求前。仅限获准外发的素材。', true)
       } catch {
         if (version === listVersion) notify('请手动复制' + reference + '并粘贴到生图要求前。仅限获准外发的素材。')

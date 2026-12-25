@@ -10,15 +10,15 @@ export const host = new URL(pilotOrigin).host
 export const prefix = '/api/v1/'
 
 /** 入口和内部服务均核对固定来源。服务地址与数据库身份由服务端决定。 */
-function location(req: IncomingMessage) {
+function location(req: IncomingMessage, base: URL) {
   const path = req.url ?? ''
-  if (req.headers.host !== host || !path.startsWith('/') || path.startsWith('//') || /[\\#]/.test(path)
-    || req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && req.headers.origin !== pilotOrigin)
-    || (!['GET','HEAD'].includes(req.method ?? '') && req.headers.origin !== pilotOrigin)) {
+  if (req.headers.host !== base.host || !path.startsWith('/') || path.startsWith('//') || /[\\#]/.test(path)
+    || req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && req.headers.origin !== base.origin)
+    || (!['GET','HEAD'].includes(req.method ?? '') && req.headers.origin !== base.origin)) {
     throw new Rejected(Reason.Forbidden)
   }
-  const url = new URL(path, pilotOrigin)
-  if (url.origin !== pilotOrigin || Array.from(url.searchParams.keys()).some(name => name.toLowerCase() === 'token')) {
+  const url = new URL(path, base)
+  if (url.origin !== base.origin || Array.from(url.searchParams.keys()).some(name => name.toLowerCase() === 'token')) {
     throw new Rejected(Reason.Forbidden)
   }
   if (Object.values(authPaths).some(path => path === url.pathname) && url.search) throw new Rejected(Reason.InvalidField)
@@ -48,7 +48,8 @@ export function reply(res: ServerResponse, data: unknown, message: string, code 
 type Serve = (req: IncomingMessage, res: ServerResponse, url: URL, id: string) => Promise<void>
 type Upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => Promise<void>
 
-export function createGateway(serve: Serve, upgrade: Upgrade) {
+export function createGateway(serve: Serve, upgrade: Upgrade, origin = pilotOrigin) {
+  const base = new URL(origin)
   const server = createServer({requestTimeout:30000, headersTimeout:10000}, (req,res) => {
     observe(req, res)
     const id = randomUUID()
@@ -56,7 +57,7 @@ export function createGateway(serve: Serve, upgrade: Upgrade) {
     res.setHeader('Cache-Control','private, no-store')
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
-    void (async () => serve(req,res,location(req),id))().catch((error:unknown) => {
+    void (async () => serve(req,res,location(req,base),id))().catch((error:unknown) => {
       const code = error instanceof Rejected ? error.code : Reason.Unavailable
       if (code === Reason.Unavailable) console.error('入口请求异常',id)
       req.resume()
@@ -68,8 +69,8 @@ export function createGateway(serve: Serve, upgrade: Upgrade) {
     socket.pause()
     socket.on('error',() => socket.destroy())
     void (async () => {
-      const url = location(req)
-      if (req.headers.origin !== pilotOrigin || url.pathname.startsWith(prefix)
+      const url = location(req,base)
+      if (req.headers.origin !== base.origin || url.pathname.startsWith(prefix)
         || req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket') throw new Rejected()
       await upgrade(req, socket, head)
     })().catch(() => socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'))

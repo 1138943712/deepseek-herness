@@ -54,11 +54,10 @@ function fixture() {
     return responses[path]
   }
   runInNewContext('(' + mountImagePanel.toString() + ')(api, codes).start()', {
-    api: { get, record, request, message: String }, codes: imageCodes,
+    api: { get, record, request, message: String, copyText: (text: string) => copies.push(text) }, codes: imageCodes,
     HTMLElement: Control, HTMLButtonElement: Control, HTMLDialogElement: Control, HTMLImageElement: Control,
     HTMLDetailsElement: Control, HTMLSelectElement: Control, Option, location: { hash: '' },
     window: { addEventListener() {}, clearTimeout() {} },
-    navigator: { clipboard: { writeText: (text: string) => copies.push(text) } },
   })
   get('images').onclick?.()
   return { get, copies, calls, responses }

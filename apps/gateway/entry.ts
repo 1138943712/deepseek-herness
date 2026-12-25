@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Reason } from '../../packages/contracts/enums.ts'
-import { accounts, authPaths, pilotOrigin, type Slot } from '../../packages/contracts/session.ts'
+import { accounts, authPaths, lanOrigin, pilotOrigin, type Slot } from '../../packages/contracts/session.ts'
 import { challenge, cookie, describeVisitor, expireCookie, lifetime, readLogin, sid } from './auth.ts'
 import { createGateway, host, reply } from './http.ts'
 import { portal } from './portal.ts'
@@ -14,7 +14,7 @@ const page = portal()
 const sockets = { a: '/run/entry/a/entry.sock', b: '/run/entry/b/entry.sock' }
 
 /** 仅在账号对应的工作区完成密码与员工绑定校验后登记路由。每次访问由该工作区重新验证会话。 */
-export function createPortalServer(paths: Record<Slot, string> = sockets) {
+export function createPortalServer(paths: Record<Slot, string> = sockets, origin = pilotOrigin) {
   const routes = new Map<string, { slot: Slot; expires: number }>()
   const signingIn = new Set<string>()
   const timer = setInterval(() => {
@@ -26,6 +26,13 @@ export function createPortalServer(paths: Record<Slot, string> = sockets) {
     const route = routes.get(id)
     if (!route || Date.now() >= route.expires) return
     return { id, slot: route.slot }
+  }
+
+  // 外部 Host、Origin 已由当前监听器校验。内部 Web 只信任固定的回环来源。
+  function workspaceHeaders(req: IncomingMessage, sessionId: string, upgrade: boolean) {
+    const headers = upstreamHeaders(req, host, sid + '=' + sessionId, upgrade)
+    if (headers.origin !== undefined) headers.origin = pilotOrigin
+    return headers
   }
 
   function visitor(req: IncomingMessage, res: ServerResponse) {
@@ -81,7 +88,7 @@ export function createPortalServer(paths: Record<Slot, string> = sockets) {
       if (checking) return visitor(req, res)
       throw new Rejected()
     }
-    const headers = upstreamHeaders(req, host, sid + '=' + session.id, false)
+    const headers = workspaceHeaders(req, session.id, false)
     if (req.headers['x-csrf-token']) headers['x-csrf-token'] = req.headers['x-csrf-token']
     const abort = new AbortController()
     res.once('close', () => { if (!res.writableFinished) abort.abort() })
@@ -100,7 +107,12 @@ export function createPortalServer(paths: Record<Slot, string> = sockets) {
     }
     const id = response.headers['x-request-id']
     if (typeof id === 'string' && /^[0-9a-f-]{36}$/u.test(id)) res.setHeader('X-Request-Id', id)
-    res.writeHead(response.statusCode ?? 503, downstreamHeaders(response, base))
+    const output = downstreamHeaders(response, base)
+    if (origin !== pilotOrigin && response.headers.location) {
+      const target = new URL(response.headers.location, base)
+      output.location = origin + target.pathname + target.search + target.hash
+    }
+    res.writeHead(response.statusCode ?? 503, output)
     await pipeline(response, res, { signal: abort.signal })
   }
 
@@ -109,7 +121,7 @@ export function createPortalServer(paths: Record<Slot, string> = sockets) {
     if (!session) throw new Rejected()
     const abort = new AbortController()
     client.once('close', () => abort.abort())
-    const headers = upstreamHeaders(req, host, sid + '=' + session.id, true)
+    const headers = workspaceHeaders(req, session.id, true)
     const { response, upgrade: peer } = await send(req.url ?? '/', headers, abort.signal, req, paths[session.slot])
     if (!peer) {
       response.destroy()
@@ -127,11 +139,16 @@ export function createPortalServer(paths: Record<Slot, string> = sockets) {
     }
   }
 
-  const server = createGateway(serve, upgrade)
+  const server = createGateway(serve, upgrade, origin)
   server.on('close', () => clearInterval(timer))
   return server
 }
 
 if (import.meta.main) {
+  const lan = lanOrigin(process.env.PILOT_LAN_IP)
   createPortalServer().listen(8080, '0.0.0.0', () => console.log('本机统一登录入口已就绪'))
+  if (lan) {
+    // 两个来源共享工作区，登录会话各自生成，不能在两个来源之间复用。
+    createPortalServer(sockets, lan).listen(8081, '0.0.0.0', () => console.log('局域网登录入口已就绪'))
+  }
 }

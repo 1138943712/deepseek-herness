@@ -88,11 +88,11 @@
 
 ## 3. 本机架构和隔离边界
 
-采用 Docker Compose 组织本机服务。只将企业入口绑定到本机回环地址，两个 Harness 实例、业务后台、作业进程和 PostgreSQL 留在内部网络。需要调用模型的组件只向配置允许的目标发出请求。
+采用 Docker Compose 组织本机服务。企业入口默认绑定本机回环地址，按试点要求另在指定的[局域网地址](./README.md)开放统一登录。两个 Harness 实例、业务后台、作业进程和 PostgreSQL 留在内部网络。需要调用模型的组件只向配置允许的目标发出请求。
 
 ```mermaid
 flowchart TB
-    Browser["本机浏览器 · 两个独立登录会话"] --> Entry["企业入口 · 验证身份与实例归属"]
+    Browser["本机或内网浏览器 · 两个独立登录会话"] --> Entry["企业入口 · 验证身份与实例归属"]
     Entry -->|账号 A| A["Harness Web A"]
     Entry -->|账号 B| B["Harness Web B"]
     A --- VA["A 的会话、附件与工作目录"]

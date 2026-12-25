@@ -1,6 +1,6 @@
 import { accessSync } from 'node:fs'
 import { get } from 'node:http'
-import { pilotOrigin } from '../../packages/contracts/session.ts'
+import { lanOrigin, pilotOrigin } from '../../packages/contracts/session.ts'
 
 const component = process.argv[2]
 const slot = process.env.PILOT_SLOT
@@ -22,9 +22,10 @@ const address = component === 'portal'
   ? { host: '127.0.0.1', port: 8080 }
   : { socketPath: web ? '/run/relay/web.sock' : '/run/entry/entry.sock' }
 // 使用 HTTP 客户端显式保留企业入口的 Host，避免被本地探针地址替换。
-function check(path: string, status: number) {
+function check(path: string, status: number, lan?: string) {
+  const target = lan ? {host: '127.0.0.1', port: 8081} : address
   return new Promise<void>((resolve, reject) => {
-    get({ ...address, path, headers: { Host: authority }, signal }, response => {
+    get({ ...target, path, headers: { Host: lan ? new URL(lan).host : authority }, signal }, response => {
       response.resume()
       if (response.statusCode !== status) reject(new Error('健康检查未通过'))
       response.once('end', resolve)
@@ -32,5 +33,12 @@ function check(path: string, status: number) {
     }).on('error', reject)
   })
 }
-if (component === 'portal') await check('/portal', 200)
+if (component === 'portal') {
+  await check('/portal', 200)
+  const lan = lanOrigin(process.env.PILOT_LAN_IP)
+  if (lan) {
+    await check('/portal', 200, lan)
+    await check('/', 401, lan)
+  }
+}
 await check('/', 401)

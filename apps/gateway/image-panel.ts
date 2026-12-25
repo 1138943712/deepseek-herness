@@ -1,11 +1,13 @@
 import { Reason } from '../../packages/contracts/enums.ts'
 import { pngLimits } from '../../packages/contracts/assets.ts'
+import { portalUrl } from '../../packages/contracts/session.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel,
   taskIdPattern } from '../../packages/contracts/image.ts'
 
 export const imageCodes = {
   stage: ImageStage, result: ImageResult, input: ImageInputType, mode: ImageMode, model: imageModel,
   reason: Reason, uuid: taskIdPattern.source, referenceBytes: pngLimits.bytes,
+  receiptPrefix: portalUrl + '#image-',
 }
 
 export const imageStyle = `
@@ -123,12 +125,13 @@ export const imageMarkup = `
 interface Portal {
   get<T extends HTMLElement>(id: string, type: new () => T): T
   request(path: string, init?: RequestInit, binary?: boolean): Promise<unknown>
+  copyText(text: string): Promise<void>
   message(error: unknown): string
   record(data: unknown): data is Record<string, unknown>
 }
 
 /** 浏览器只读展示。任务号取自本机链接，文件标识必须来自当前账号的最新任务快照。 */
-export function mountImagePanel({ get, request, message, record }: Portal, codes: typeof imageCodes) {
+export function mountImagePanel({ get, request, message, record, copyText }: Portal, codes: typeof imageCodes) {
   const node = (id: string) => get(id, HTMLElement)
   const button = (id: string) => get(id, HTMLButtonElement)
   const panel = get('imagePanel', HTMLDialogElement)
@@ -240,7 +243,7 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
     const text = node(id).textContent
     if (examples.hidden || !text) return
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
       if (version === guide) feedback.textContent = '已复制，尚未发送。请在对话里粘贴并核对。'
     } catch {
       if (version === guide) feedback.textContent = '请手动选中例句复制，再粘贴到对话里。'
@@ -506,6 +509,7 @@ export function mountImagePanel({ get, request, message, record }: Portal, codes
   window.addEventListener('hashchange', fromHash)
   return {
     start() { active = true; fromHash() },
+    openTask(id: string) { if (uuid.test(id)) show(id) },
     reset() { active = false; close() },
   }
 }

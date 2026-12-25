@@ -1,12 +1,41 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { accounts, portalUrl, type Slot } from '../packages/contracts/session.ts'
+import { networkInterfaces } from 'node:os'
+import { parseEnv } from 'node:util'
+import { accounts, lanOrigin, portalUrl, type Slot } from '../packages/contracts/session.ts'
 
 const secrets = '.local/enterprise'
 const slots = ['a','b'] as const
 const rootKey = secrets + '/test-account-root'
 const override = secrets + '/test-password'
+const composeFiles = 'compose.yaml:compose.lan.yaml'
+
+/** 只为本机已分配的地址启用内网监听。保留其他项目已有的环境配置。 */
+function enableLan(address: string) {
+  const origin = lanOrigin(address)
+  const addresses = Object.values(networkInterfaces()).flat()
+  if (!origin || !addresses.some(item => item?.family === 'IPv4' && !item.internal && item.address === address)) {
+    throw Error('请使用本机当前的内网 IPv4 地址')
+  }
+  const content = 'COMPOSE_FILE=' + composeFiles + '\nPILOT_LAN_IP=' + address + '\n'
+  if (existsSync('.env')) {
+    const info = lstatSync('.env')
+    const previous = readFileSync('.env','utf8')
+    if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 ||
+      !/^COMPOSE_FILE=compose\.yaml:compose\.lan\.yaml\nPILOT_LAN_IP=[\d.]+\n$/u.test(previous)) {
+      throw Error('已有其他 .env 配置，请保留原内容并单独配置内网入口')
+    }
+    writeFileSync('.env',content)
+  } else create('.env', content)
+  console.log('内网入口配置已保存，重建 portal 后使用 ' + origin + '/portal')
+}
+
+function configuredLan() {
+  if (!existsSync('.env')) return
+  const config = parseEnv(readFileSync('.env','utf8'))
+  if (config.COMPOSE_FILE === composeFiles) return lanOrigin(config.PILOT_LAN_IP)
+}
 
 // 账号工具和本机验收需要取回测试密码。容器只接收独立的带盐哈希。
 function passwordKey() {
@@ -124,9 +153,12 @@ if (import.meta.main) {
   const action = process.argv[2]
   if (action === 'prepare') prepare()
   else if (action === 'set-test-password') setTestPassword()
+  else if (action === 'enable-lan') enableLan(process.argv[3])
   else if (action === 'accounts') {
     if (!process.stdout.isTTY) throw Error('仅允许在本机交互式终端显示初始测试密码')
-    console.log('统一登录地址  ' + portalUrl)
+    console.log('本机登录地址  ' + portalUrl)
+    const lan = configuredLan()
+    if (lan) console.log('内网登录地址  ' + lan + '/portal')
     for (const slot of slots) {
       const account = credentials(slot)
       console.log('\n工作区 ' + slot.toUpperCase())
