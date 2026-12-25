@@ -5,11 +5,45 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readDeepSeek } from '../../apps/gateway/deepseek.ts'
 import { blockedChat, completeChat } from '../../apps/gateway/deepseek-chat.ts'
+import { chooseImage, missingImage, selectImage } from '../../apps/gateway/image-intent.ts'
 
 const key = 'synthetic-chat-only'
 const signal = new AbortController().signal
 const fixture = { role:'assistant', content:'六只杯子', reasoning_content:'hidden' }
 const payload = { choices:[{ finish_reason:'stop', message:fixture }], usage:{ prompt_tokens:52, completion_tokens:4 } }
+
+test('单次 DeepSeek 对话同时判断生图意图和回答，不接受工具参数、越权素材或编造描述', async () => {
+  const route = (text: string, value: object) => completeChat(key,text,[],[],signal,async (_,opts)=>{
+    const body = JSON.parse(String(opts?.body))
+    assert.equal(body.response_format.type,'json_object')
+    assert.equal(body.messages.at(-1).content,text)
+    assert.equal(body.tool_choice,'none')
+    return Response.json({...payload,choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(value)}}]})
+  },1)
+  const create = {action:'create', description:'飞过冰川的纸飞机'}
+  assert.deepEqual((await route('来个飞过冰川的纸飞机',create)).image,create)
+  const edit = {action:'edit',description:'把背景换成海边'}
+  assert.deepEqual((await route(edit.description,edit)).image,edit)
+  assert.equal((await route('这个提示词怎么写？',{action:'chat',answer:'先描述主体'})).answer,'先描述主体')
+  for (const text of ['别生成飞过冰川的纸飞机','如何画飞过冰川的纸飞机','画两张飞过冰川的纸飞机',
+    '引用“飞过冰川的纸飞机”','下次生成飞过冰川的纸飞机','请画飞过冰川的纸飞机并发送给客户','请画一只猫'])
+    assert.equal((await route(text,create)).image,undefined)
+  assert.equal((await route(edit.description,{...edit,assetId:'123'})).image,undefined)
+  assert.equal((await route(edit.description,{...edit,action:'delete'})).image,undefined)
+  assert.equal((await route(edit.description,{...edit,action:'create'})).image,undefined)
+  assert.match((await route(edit.description,{action:'clarify',assetId:'9999'})).answer!,/指定要修改/u)
+})
+
+test('改图缺少原图或有多张候选时停下，只允许明确指向最近的可用成品',()=>{
+  const latest={assetId:'12',sha256:'a'.repeat(64),mode:10}
+  const older={...latest,assetId:'13'}
+  assert.equal(selectImage('换成海边',[]),missingImage)
+  assert.equal(selectImage('换成海边',[latest]),latest)
+  assert.equal(selectImage('换成海边',[latest,older]),chooseImage)
+  assert.equal(selectImage('把上一张换成海边',[latest,older]),latest)
+  assert.equal(selectImage('不要上一张，改第一张',[latest,older]),chooseImage)
+  assert.equal(typeof selectImage('上一张换背景',[{...latest,assetId:null},older]),'string')
+})
 
 test('旧配置不授权聊天，记忆复核和聊天独立启停，重复字段拒绝', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-keys-'))

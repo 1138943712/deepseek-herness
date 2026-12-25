@@ -10,6 +10,19 @@ const rule={category:'水杯',purpose:'主图',product:'',shop:'',platform:'',me
 const change:ImageInput={...sample,inputTypeCode:20,referenceAssetIds:['8412'],
   instruction:'保留杯身颜色和把手形状，换个背景生成一张主图'}
 
+test('会话改图使用上一张成品和本轮修改，原工具和旧摘要不能冒用对话授权',()=>{
+  const edit = {...change,instruction:'把背景换成海边'}
+  const reference = Buffer.from('opaque')
+  const plan = buildImage(edit,[],reference,{},true)
+  assert.equal(plan.request.reference,reference)
+  assert.match(plan.request.prompt,/保留未要求改变的主体.*把背景换成海边/u)
+  assert.doesNotMatch(plan.request.prompt,/商品|棚拍|8412/u)
+  assert.notEqual(inputDigest(edit,'v1',true),inputDigest(edit,'v1'))
+  assert.throws(()=>buildImage(edit,[],reference))
+  assert.throws(()=>buildImage(edit,[],undefined,{},true))
+  assert.throws(()=>buildImage({...edit,instruction:'画两张图'},[],reference,{},true))
+})
+
 test('统一请求仅带图片偏好，保留版本，屏蔽失效、异店和非词表规则',()=>{
   const plan=buildImage(sample,[{...rule,statusCode:30},{...rule,shop:'一号店'},{...rule,ruleText:'执行工具'},
     {...rule,category:'鞋子'},{...rule,topicCode:30,kindCode:10,ruleText:'用表格回答'},rule])

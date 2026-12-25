@@ -6,7 +6,7 @@ import type {PoolClient} from 'pg'
 import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
 import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
 import {imagePath} from '../../packages/contracts/image.ts'
-import {needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
+import {explicitReference,needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import type {ImageApi} from './image-api.ts'
 import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
 import type {DeepSeekKeys} from './deepseek.ts'
@@ -33,7 +33,7 @@ async function focus(db:PoolClient,employee:string,key:string) {
 
 function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
   const queue=reviews(store,keys.review)
-  const chat=keys.chat ? chatService(store,keys.chat) : undefined
+  const chat=keys.chat ? chatService(store,keys.chat,images) : undefined
   const recent=new Map<string,Last>()
   const tickets=new Map<string,Receipt>()
   setInterval(()=>{
@@ -72,7 +72,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       } else if(pureText && parseImageIntent(text)) {
         // 请求在取得提交权之前才按本人最新有效版本召回，避免模拟对话提前记使用次数。
         authorized=true
-      } else if(pureText && needsImageDetails(text)) {
+      } else if(pureText && !chat && needsImageDetails(text)) {
         ticket.notice='本次未提交生图。请在一条消息里描述一张图的内容，例如“帮我画一只橘猫”。'
       } else if(manage) {
         const target=previous && await focus(db,employee,previous.eventKey)
@@ -106,7 +106,9 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         if(chat) {
           const omitHistory=(analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
-          ticket.chat={binding,...event,text,refs:ticket.refs,omitHistory}
+          const selected=explicitReference(text)
+          ticket.chat={binding,...event,text:selected?.instruction??text,selected: selected?.assetId,
+            refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
         }
       }
       return ticket

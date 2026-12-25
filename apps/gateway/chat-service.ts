@@ -7,8 +7,12 @@ import { digest, memoryStore, type EventKey } from './memory-store.ts'
 import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair } from './deepseek-chat.ts'
 import { measureModel } from './monitor-model.ts'
 import type { Binding, Store } from './store.ts'
+import type { ImageApi } from './image-api.ts'
+import type { MessageKey } from '../../packages/contracts/image.ts'
 
-export interface Turn extends EventKey { text: string; binding: Binding; refs: Reference[]; omitHistory: boolean }
+export interface Turn extends EventKey {
+  text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string
+}
 interface Conversation { revision: string; expires: number; pairs: Pair[] }
 const maxSessions = 64
 const ttl = 30 * 60_000
@@ -62,7 +66,7 @@ async function activeRevision(db: PoolClient, employee: string) {
   return digest(version.rows[0].revision)
 }
 
-export function chatService(store: Store, key: string, invoke = completeChat) {
+export function chatService(store: Store, key: string, images: ImageApi, invoke = completeChat) {
   const history = recentChat()
   async function respond(turn: Turn, signal: AbortSignal): Promise<string> {
     const { binding, eventKey, text } = turn
@@ -84,15 +88,17 @@ export function chatService(store: Store, key: string, invoke = completeChat) {
         (employee_id,event_key,model_id,template_version,status_code) VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT DO NOTHING`,[employee,eventKey,chatModel,chatTemplateVersion,ChatStatus.Registered])
       if (registered.rowCount !== 1) return
-      return { rules, revision }
+      const candidates = await images.candidates(db,binding,turn.sessionKey)
+      return { rules, revision, candidates }
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
-    const {rules,revision} = permit
+    const {rules,revision,candidates} = permit
     let result: Completion = { inputTokens:null, outputTokens:null }
     try {
       signal.throwIfAborted()
       result = await measureModel(chatModel,'chat',false,
-        () => invoke(key,text,rules,history.get(turn,revision),signal), value => !!value.answer)
+        () => invoke(key,text,rules,history.get(turn,revision),signal,fetch,turn.selected ? 1 : candidates.length),
+        value => !!value.answer || !!value.image)
     } catch {
       // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
       result = {inputTokens:null, outputTokens:null}
@@ -102,13 +108,20 @@ export function chatService(store: Store, key: string, invoke = completeChat) {
       await memoryStore(db,employee,randomUUID()).lock()
       const updated = await db.query(`UPDATE app.chat_usage SET status_code=$3,input_tokens=$4,output_tokens=$5
         WHERE employee_id=$1 AND event_key=$2 AND status_code=$6`,[employee,eventKey,
-        result.answer ? ChatStatus.Completed : ChatStatus.Unconfirmed,
+        result.answer || result.image ? ChatStatus.Completed : ChatStatus.Unconfirmed,
         result.inputTokens,result.outputTokens,ChatStatus.Registered])
       if (updated.rowCount !== 1) throw Error('对话结算未确认')
       return revision === await activeRevision(db,employee)
     })
     if (!unchanged) return '本轮对话期间记忆已变更，已隐藏旧回答。请重新提问。'
-    if (!result.answer || signal.aborted) return unavailable
+    if (signal.aborted) return unavailable
+    if (result.image && turn.source) {
+      const reply = await images.fromChat(binding,turn.source,text,result.image,candidates,signal,turn.selected)
+      // 仅保留语义，后续模型看不到任务号、素材编号、图片及服务商回执。
+      history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
+      return reply
+    }
+    if (!result.answer) return unavailable
     history.add(turn,revision,result.answer)
     return result.answer
   }

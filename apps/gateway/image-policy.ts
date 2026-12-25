@@ -8,6 +8,7 @@ import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
 import { sha256 } from './image-builder.ts'
 import {isGrsaiNode,type GrsaiNode} from './grsai.ts'
+import {routedInput} from './image-intent.ts'
 
 export interface ImagePolicy {
   mode:10|20
@@ -42,17 +43,19 @@ function slot(employee:string) {
   if(employee==='102') return 'R02'
   throw new Rejected(Reason.Forbidden)
 }
-export function permitted(employee:string,input:ImageInput,version:string|null,policy:ImagePolicy) {
+export function permitted(employee:string,input:ImageInput,version:string|null,policy:ImagePolicy,routed=false) {
   if(policy.mode!==ImageMode.Live || !policy.key) return false
   if(policy.selfService) {
     if(!['101','102'].includes(employee) || !isImageInput(input)) return false
     const ref=input.referenceAssetIds[0]
     if(ref ? !version || !/^[a-f0-9]{64}$/u.test(version) : version!==null) return false
+    if(routed) return routedInput(input)
     // 只接受本人明确选定的编号。登记和发送前分别在本人事务和私有卷复核所属及版本。
     const intent=parseImageIntent((ref?'【参考图 #'+ref+'】':'')+input.instruction)
     return !!intent && intent.instruction===input.instruction &&
       intent.referenceAssetIds.length===input.referenceAssetIds.length && intent.referenceAssetIds[0]===ref
   }
+  if(routed) return false
   if(employee==='101') return input.inputTypeCode===10 && input.instruction==='生成一张白色水杯主图' &&
     input.referenceAssetIds.length===0 && version===null
   return employee==='102' && input.inputTypeCode===20 && input.referenceAssetIds.length===1 &&

@@ -5,6 +5,11 @@ export interface ImageIntent {
 }
 
 const reference = /^【参考图 #([1-9][0-9]{0,11})】[ ]*/u
+export function explicitReference(text:string) {
+  const raw = text.trim()
+  const match = reference.exec(raw)
+  if (match) return {assetId:match[1], instruction:raw.slice(match[0].length)}
+}
 const indirect = /如果|假设|假如|例如|比如|试想|也许|考虑|可能|还是|或者|是否|可以吗|能否|如何|怎么|要不要|记住|记忆|以后|今后|每次|长期|默认|下次|暂时|先别|不|别|勿|禁止|取消|免去|能不能|干吗|多少|多久|耗时|可否|停止|暂停|仅供|测试|模拟|演示|示例|样例|举例|范例|例子|样本|练习|引用|原话|命令|代码|讨论|解释|历史|提示|文案|标题|描述|指令|翻译|改写|润色|优化|语句|问|说|吗|呢|权限|授权|工具|调用|模型|附件|文件|下载|地址|密钥|令牌|密码|手机|客户|收件|收货|证件|银行卡|联系人|姓名|验证码|邮箱|供应商|账户|账号|员工|价格|成本|库存|收费|费用|扣费|预算|重试|再次|批量|多个|多张/u
 const direct = /^(?:请)?(?:帮我|给我|为我|帮忙)?(?:直接)?(生成|画图|生图|出图|画|制作|绘制|做|来|出|生)([一1][张幅])?/u
 const referenceRequest = /^(?:请)?(?:用这张图|参考这张图|按原图|保留[\p{Script=Han}]{1,35})[，,]?(?:换(?:个|一个)?背景[，,]?)?(?:生成|画|制作)(?:一|1)张/u
@@ -27,6 +32,8 @@ export function parseImageCommand(text: string) {
   if (typeof text !== 'string' || text.length > 256 || /^(?: {4}|\t)|[\p{Cc}\p{Cf}]/u.test(text)) return
   const raw = text.trim()
   const selected = reference.exec(raw)
+  // 指向前一张图的指令需要在本人会话中解析，不能直接降为文生图。
+  if (!selected && /这张|那张|上张|再来|再画|重画/u.test(raw)) return
   const instruction = raw.slice(selected?.[0].length ?? 0)
   const phrase = instruction.replace(/ /gu, '').replace(/[。！!]$/u, '')
   if (indirect.test(phrase) || !sceneText(phrase)) return

@@ -6,10 +6,12 @@ import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
+import { routedInput } from './image-intent.ts'
 
 export const sha256=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
-export function inputDigest(input:ImageInput,version:string|null) {
-  return sha256(JSON.stringify([1,input.instruction,input.inputTypeCode,input.referenceAssetIds,version,input.outputIndex]))
+export function inputDigest(input:ImageInput,version:string|null,routed=false) {
+  // 版本 2 只用于网关核实过的对话意图，旧任务保留原摘要。
+  return sha256(JSON.stringify([routed?2:1,input.instruction,input.inputTypeCode,input.referenceAssetIds,version,input.outputIndex]))
 }
 export function imageScope(text:string,context:Partial<Scope>={}) {
   // “换个背景”只指定动作。明确颜色及白底要求仍覆盖背景偏好。
@@ -26,9 +28,11 @@ export interface ImagePlan {
 }
 
 /** 只合并已验权输入。候选值二次核实词表、版本和场景，不能传出记忆摘录、素材编号或私有路径。 */
-export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer,context:Partial<Scope>={}):ImagePlan {
+export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer,context:Partial<Scope>={},routed=false):ImagePlan {
   const prefix=input.referenceAssetIds.length?'【参考图 #'+input.referenceAssetIds[0]+'】':''
-  const command=parseImageCommand(prefix+input.instruction)
+  const command = routed && routedInput(input)
+    ? {intent:input,description:input.instruction,name:input.instruction,product:/主图|商品图|产品图|白底图|展示图/u.test(input.instruction)}
+    : parseImageCommand(prefix+input.instruction)
   if(!isImageInput(input)||!command||command.intent.instruction!==input.instruction||
     (input.inputTypeCode===20)!==!!reference || reference && (!reference.length || reference.length>8*1024*1024)) {
     throw new Rejected(Reason.UnsupportedImageOptions)
@@ -45,11 +49,12 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
   })
   if(selected.length>9) throw new Rejected(Reason.UnsupportedImageOptions)
   const product = command.product || !!analysis.scope.category && command.name.endsWith(analysis.scope.category)
-  const templateVersion = product ? ImageTemplate.Product : ImageTemplate.General
+  const templateVersion = product || reference ? ImageTemplate.Product : ImageTemplate.General
   const facts=reference?'仅参考所附实物。保留原商品的颜色、轮廓、比例和把手开口形状，禁止增加配件或改变商品。':'只呈现指定商品，保持真实比例和自然材质。'
   const style=selected.map(x=>x.ruleText)
   if(product && !seen.has(MemoryTopic.Light) && !analysis.overrides.includes(MemoryTopic.Light)) style.push('柔和棚拍光线')
-  const opening=product ? '一张方形电商商品摄影作品。'+facts+'无水印、无文字、无边框，不拼图。' : '一张方形图片。'
+  const opening=reference && routed ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
+    : product ? '一张方形电商商品摄影作品。'+facts+'无水印、无文字、无边框，不拼图。' : '一张方形图片。'
   const prompt=[opening,'本次画面要求为'+command.description+'。',
     style.length?'在符合以上要求的前提下采用'+style.join('、')+'。':''].join('')
   const request:ImageRequest={model:imageModel,prompt,aspectRatio:'1:1',...(reference?{reference}:{})}

@@ -1,4 +1,5 @@
 import { fields, memoryId, positive, type Reference } from './memory.ts'
+import { portalUrl } from './session.ts'
 
 /** 迁移 4 的状态字典。未知与失败分开，进行中的结果允许为空。 */
 export const ImageStage = { Registered: 10, Submitting: 20, Checking: 30, Archiving: 40, Finished: 50 } as const
@@ -9,6 +10,13 @@ export const ImageMode = { Mock: 10, Live: 20 } as const
 export const ImageTemplate = { Product: 1, General: 2 } as const
 export const imageModel = 'gpt-image-2.6'
 export const imagePath = '/api/v1/image-tasks'
+export function taskReply(task: Pick<ImageTask,'taskId'|'inputTypeCode'|'executionModeCode'>, slot = process.env.PILOT_SLOT) {
+  const kind = task.inputTypeCode === ImageInputType.Reference ? '参考图生图' : '文生图'
+  const mode = task.executionModeCode === ImageMode.Live ? '真实' : '模拟'
+  const link = slot === 'a' || slot === 'b' ? portalUrl + '#image-' + task.taskId : ''
+  return mode + kind + '任务已登记。' + (link ? '[查看进度和成品](' + link + ')' :
+    '请打开顶部「生图」查看。') + '\n\n任务编号 ' + task.taskId
+}
 export const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
 const asset = /^[1-9]\d{0,11}$/u
 export type ImageRequest = { model: typeof imageModel; prompt: string; aspectRatio: '1:1'; reference?: Buffer }

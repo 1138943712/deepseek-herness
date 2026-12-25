@@ -1,7 +1,6 @@
 import { Reason } from '../../packages/contracts/enums.ts'
 import { parseImageIntent } from '../../packages/contracts/image-intent.ts'
-import { portalUrl } from '../../packages/contracts/session.ts'
-import { imagePath, ImageInputType, ImageMode, isImageInput, isImageTask, taskIdPattern,
+import { imagePath, ImageInputType, ImageMode, isImageInput, isImageTask, taskIdPattern, taskReply,
   type ImageInput } from '../../packages/contracts/image.ts'
 import { fields, record } from '../../packages/contracts/memory.ts'
 import { gateway, type Reply } from './gateway.ts'
@@ -124,7 +123,5 @@ export function imageReply(content: string, slot = process.env.PILOT_SLOT) {
   const kind = inputTypeCode === ImageInputType.Reference ? '参考图生图' : inputTypeCode === ImageInputType.Text ? '文生图' : ''
   const mode = executionModeCode === ImageMode.Live ? '真实' : executionModeCode === ImageMode.Mock ? '模拟' : ''
   if (!kind || !mode || typeof taskId !== 'string' || !taskIdPattern.test(taskId)) return pending
-  const link = slot === 'a' || slot === 'b' ? portalUrl + '#image-' + taskId : ''
-  return mode + kind + '任务已登记。' + (link ? '[查看进度和成品](' + link + ')' :
-    '请打开顶部「生图」查看。') + '\n\n任务编号 ' + taskId
+  return taskReply({taskId,inputTypeCode:inputTypeCode as 10|20,executionModeCode:executionModeCode as 10|20},slot)
 }

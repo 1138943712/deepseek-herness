@@ -1,7 +1,7 @@
 import { request, type RequestOptions } from 'node:https'
 import type { IncomingHttpHeaders } from 'node:http'
 import sharp from 'sharp'
-import { pngLimits, validDimensions } from '../../packages/contracts/assets.ts'
+import { archiveBytes, pngLimits, validDimensions } from '../../packages/contracts/assets.ts'
 import { imageModel, type ImageRequest } from '../../packages/contracts/image.ts'
 
 export type GrsaiNode = 'grsaiapi.com' | 'grsai.dakka.com.cn'
@@ -93,7 +93,7 @@ async function parse(response: Reply, expectedId?: string): Promise<GrsaiReceipt
 
 /** 只接收已获准的 PNG。重编码副本清除 EXIF、定位、注释等元数据，绝不把私有文件链接发给服务商。 */
 async function cleanReference(reference: Buffer): Promise<string> {
-  if (!Buffer.isBuffer(reference) || reference.length > pngLimits.bytes
+  if (!Buffer.isBuffer(reference) || reference.length > archiveBytes
     || !reference.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('参考图无效')
   const input = sharp(reference, { failOn: 'warning', limitInputPixels: pngLimits.pixels }).timeout({ seconds: 5 })
   const meta = await input.metadata()

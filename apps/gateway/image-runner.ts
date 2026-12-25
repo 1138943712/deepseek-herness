@@ -46,27 +46,28 @@ function provider(job:Job,options:Options,originalNode?:string) {
   if(!policy.key || !isGrsaiNode(host)) throw new Rejected(Reason.LimitUnavailable)
   return {service:{...createGrsai(policy.key,host),download:downloadImage},owner:account(policy.key),host}
 }
-function reconstruct(job:Job):ImageInput {
+function reconstruct(job:Job) {
   const input:ImageInput={sessionId:job.session_key,sourceMessageId:job.event_key,instruction:job.request_text??'',
     outputIndex:1,inputTypeCode:job.input_type_code,referenceAssetIds:job.reference_asset_id?[job.reference_asset_id]:[]}
-  if(inputDigest(input,job.reference_sha256)!==job.fingerprint) throw new Rejected(Reason.Conflict)
-  return input
+  const routed=inputDigest(input,job.reference_sha256,true)===job.fingerprint
+  if(!routed && inputDigest(input,job.reference_sha256)!==job.fingerprint) throw new Rejected(Reason.Conflict)
+  return {input,routed}
 }
 
 async function prepare(store:Store,job:Job,options:Options) {
   const id=job.employee_id
   const binding={employeeId:id,version:job.auth_version}
-  const input=reconstruct(job)
+  const {input,routed}=reconstruct(job)
   const ref=job.reference_asset_id
   const asset=ref?await store.transaction(binding,db=>find(db,id,'asset_id',ref)):undefined
-  if(asset && (asset.sha256!==job.reference_sha256 || asset.byteSize>2*1024*1024)) throw new Rejected(Reason.InvalidAsset)
+  if(asset && (asset.sha256!==job.reference_sha256 || !routed && asset.byteSize>2*1024*1024)) throw new Rejected(Reason.InvalidAsset)
   const bytes=asset?await image(options.root,asset,'download'):undefined
   const policy=options.policy()
   const channel=provider(job,options)
   const live=job.execution_mode_code===ImageMode.Live
   const selfService=job.request_scope_code===ImageScope.SelfService
   if(live && (selfService!==!!policy.selfService || !policy.key || channel.owner!==account(policy.key) ||
-    !permitted(id,input,job.reference_sha256,policy))) throw new Rejected(Reason.Forbidden)
+    !permitted(id,input,job.reference_sha256,policy,routed))) throw new Rejected(Reason.Forbidden)
   if(live && !selfService && consumed(id)) throw new Rejected(Reason.OverLimit)
   const context=assetContext(id,job.reference_sha256,policy)
   const scope=imageScope(input.instruction,context)
@@ -76,7 +77,7 @@ async function prepare(store:Store,job:Job,options:Options) {
     const memory=memoryStore(db,id,job.execution_id)
     await memory.lock()
     const rules=await memory.recall({sessionKey:job.session_key,eventKey:job.event_key},input.instruction,scope,true)
-    const plan=buildImage(input,rules,bytes,context)
+    const plan=buildImage(input,rules,bytes,context,routed)
     if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
     const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb,$8::integer) AS code',
       [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs),plan.templateVersion])
