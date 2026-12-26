@@ -230,7 +230,7 @@ async function run(user: User) {
     await writeFile(output + '/browser-live-' + slot + '.sent', new Date().toISOString() + '\n',
       { flag: 'wx', mode: 0o600 })
   })
-  stage = slot + ' 核对唯一新任务与对话中返回的链接'
+  stage = slot + ' 核对唯一新任务与对话中的进度'
   const after = await tasks(user)
   const added = after.filter(task => !before.some(old => old.taskId === task.taskId))
   stage = slot + ' 检查恰有一条新增任务'
@@ -238,13 +238,12 @@ async function run(user: User) {
   const task = added[0]
   assert.equal(task.executionModeCode, expected)
   stage = slot + ' 核对官方 Web 回执'
-  const link = answer.getByRole('link', { name: '查看进度和成品' }).first()
-  await link.waitFor()
-  assert.equal(await link.getAttribute('href'), portalUrl + '#image-' + task.taskId)
-  assert.ok(!(await answer.innerText()).includes(task.taskId))
   const inline = answer.locator('[data-image-task="' + task.taskId + '"]')
   const status = inline.getByRole('status')
   await status.waitFor()
+  assert.equal(await answer.locator('a[href$="#image-' + task.taskId + '"]:visible').count(), 0)
+  assert.doesNotMatch(await answer.innerText(), /查看进度和成品|任务已登记/u)
+  assert.ok(!(await answer.innerText()).includes(task.taskId))
   assert.doesNotMatch(await status.innerText(), /生成图片 · 0%/u)
   const completed = await waitForTask(user, task.taskId)
   const image = inline.locator('img[src^="blob:"]')

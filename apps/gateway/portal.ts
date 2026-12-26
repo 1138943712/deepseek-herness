@@ -320,47 +320,69 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     const local = imageEnums.receiptPrefix
     const current = location.origin + '/portal#image-'
     const taskId = new RegExp(imageEnums.uuid)
+    const registered = /^(?:真实|模拟)(?:参考图生图|文生图)任务已登记。$/u
+    const legacyLabel = '查看进度和成品'
     const selector = 'a[href^="' + local + '"],a[href^="' + current + '"]'
-    const cards = new Map<HTMLAnchorElement, { id: string; card: HTMLElement; controller: AbortController }>()
+    const cards = new Map<HTMLAnchorElement, { id: string; marker: HTMLElement; card: HTMLElement; controller: AbortController }>()
     function detach(link: HTMLAnchorElement) {
-      cards.get(link)?.controller.abort()
+      const item = cards.get(link)
+      if (!item) return
+      item.controller.abort()
+      item.marker.hidden = false
       cards.delete(link)
     }
     function update(root: Element) {
+      if (!root.isConnected) return
       const links = root.querySelectorAll(selector)
       for (const link of root.matches(selector) ? [root, ...links] : links) {
         const href = link.getAttribute('href') ?? ''
         const id = href.slice(href.startsWith(local) ? local.length : current.length)
         if (!taskId.test(id)) continue
         if (href !== current + id) link.setAttribute('href', current + id)
-        if (link.tagName !== 'A' || !link.closest('[data-chat-flow-kind="assistant-step"]')
-          || link.textContent?.trim() !== '查看进度和成品') continue
         const anchor = link as HTMLAnchorElement
-        // 旧回执的编号是独立段落。只隐藏与同一回执链接完全匹配的编号。
-        const number = anchor.closest('p')?.nextElementSibling
+        const label = anchor.textContent?.trim() ?? ''
+        if (!anchor.closest('[data-chat-flow-kind="assistant-step"]') || !(registered.test(label) || label === legacyLabel)) {
+          detach(anchor)
+          continue
+        }
+        const paragraph = anchor.closest('p')
+        const text = paragraph?.textContent?.trim() ?? ''
+        // 标准回执整段由卡片接替。混排时只隐藏回执链接，保留周围正文。
+        const wholeReceipt = text === label || (label === legacyLabel && text.endsWith(label)
+          && registered.test(text.slice(0, -label.length)))
+        const marker = paragraph && wholeReceipt && paragraph.children.length === 1 && paragraph.firstElementChild === anchor
+          ? paragraph : anchor
+        const number = paragraph?.nextElementSibling
         if (number?.tagName === 'P' && number.textContent?.trim() === '任务编号 ' + id) number.setAttribute('hidden','')
-        if (cards.get(anchor)?.id === id) continue
+        const existing = cards.get(anchor)
+        if (existing?.id === id && existing.marker === marker && existing.card.isConnected) continue
         detach(anchor)
         const controller = new AbortController()
-        cards.set(anchor, { id, controller, card: images.showInline(anchor, id, controller.signal) })
+        const card = images.showInline(marker, id, controller.signal)
+        marker.hidden = true
+        cards.set(anchor, { id, marker, card, controller })
       }
+    }
+    function updateReceipt(element: Element) {
+      update(element)
+      if (element.tagName === 'P' && element.textContent?.trim().startsWith('任务编号 ') && element.previousElementSibling)
+        update(element.previousElementSibling)
     }
     update(doc.documentElement)
     const observer = new MutationObserver(records => {
       for (const [link, item] of cards) {
-        if (!link.isConnected || !item.card.isConnected || link.getAttribute('href') !== current + item.id) detach(link)
+        if (!link.isConnected || link.getAttribute('href') !== current + item.id) detach(link)
+        else if (!item.card.isConnected) update(link)
       }
       for (const change of records) {
         if (change.type === 'attributes') update(change.target as Element)
-        for (const item of change.addedNodes) if (item.nodeType === 1) {
-          const element = item as Element
-          update(element)
-          if (element.tagName === 'P' && element.textContent?.trim().startsWith('任务编号 '))
-            update(element.previousElementSibling ?? element)
-        }
+        const target = change.target.nodeType === 1 ? change.target as Element : change.target.parentElement
+        const paragraph = target?.closest('p')
+        if (paragraph && !target?.closest('[data-image-task]')) updateReceipt(paragraph)
+        for (const item of change.addedNodes) if (item.nodeType === 1) updateReceipt(item as Element)
       }
     })
-    observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] })
+    observer.observe(doc, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['href'] })
     function dispose() {
       observer.disconnect()
       for (const link of cards.keys()) detach(link)

@@ -352,8 +352,8 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
   type Task = ReturnType<typeof read>
 
   /** 对话中的回执只读原单。切换会话、移除消息或退出时停止轮询并释放私有图片。 */
-  function showInline(link: HTMLAnchorElement, id: string, signal: AbortSignal) {
-    const doc = link.ownerDocument
+  function showInline(marker: HTMLElement, id: string, signal: AbortSignal) {
+    const doc = marker.ownerDocument
     const card = doc.createElement('span')
     card.dataset.imageTask = id
     card.style.cssText = 'display:block;max-width:460px;margin:10px 0 14px;line-height:1.6'
@@ -382,7 +382,7 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     if (!reduced) bar.style.transition = 'width .4s ease-out'
     surface.append(bar)
     card.append(status, surface)
-    link.after(card)
+    marker.before(card)
     let timer = 0
     let url = ''
     let failures = 0

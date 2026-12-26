@@ -133,4 +133,5 @@ test('首份快照早于本人消息时，探针返回后的新快照允许且�
   assert.equal(answer.reason, 'stop')
   assert.ok('content' in answer.delta && typeof answer.delta.content === 'string')
   assert.match(answer.delta.content, /模拟文生图任务已登记/u)
+  assert.doesNotMatch(answer.delta.content, /查看进度和成品|任务编号/u)
 })

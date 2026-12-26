@@ -14,8 +14,8 @@ export function taskReply(task: Pick<ImageTask,'taskId'|'inputTypeCode'|'executi
   const kind = task.inputTypeCode === ImageInputType.Reference ? '参考图生图' : '文生图'
   const mode = task.executionModeCode === ImageMode.Live ? '真实' : '模拟'
   const link = slot === 'a' || slot === 'b' ? portalUrl + '#image-' + task.taskId : ''
-  return mode + kind + '任务已登记。' + (link ? '[查看进度和成品](' + link + ')' :
-    '请打开顶部「生图」查看。')
+  const receipt = mode + kind + '任务已登记。'
+  return link ? '[' + receipt + '](' + link + ')' : receipt + '请打开顶部「生图」查看。'
 }
 export const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
 const asset = /^[1-9]\d{0,11}$/u
