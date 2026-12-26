@@ -1,4 +1,3 @@
-import type { PoolClient } from 'pg'
 import { fields, record } from '../../packages/contracts/memory.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Binding } from './store.ts'
@@ -12,7 +11,7 @@ export const chatTools = [
     type: 'function',
     function: {
       name: list,
-      description: '列出本人当前会话最近两次生图的状态，序号 1 最新。每轮先查列表，空列表表示此会话暂无任务。',
+      description: '列出本人当前会话的生图记录，最多返回两条，序号 1 最新。每轮只需查一次列表。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -68,27 +67,66 @@ export function toolRequest(message: Record<string, unknown>, key: string, histo
   return { content: content ?? null, calls: checked }
 }
 
-/** 序号仅在本轮有效。列表固定后按原任务读详情，避免并发出图让同一序号指向另一张图。 */
-export function imageQueries(images: ImageApi, binding: Binding, sessionKey: string) {
-  let snapshot: Awaited<ReturnType<ImageApi['recentForChat']>> | undefined
-  async function query(db: PoolClient, call: ToolCall) {
+export type ReportTarget = 'latest' | 'previous' | 'both' | 'clarify'
+type Recent = ReturnType<ImageApi['recentForChat']>
+type Detail = ReturnType<ImageApi['statusForChat']>
+interface ImageReader<Db> {
+  recentForChat(db: Db, who: Binding, session: string): Recent
+  statusForChat(db: Db, who: Binding, session: string, taskId: string): Detail
+}
+
+/** 序号和缓存仅在本轮有效。详情覆盖列表中的旧状态，查不到详情也不能再沿用旧状态。 */
+export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sessionKey: string) {
+  let snapshot: Awaited<Recent> | undefined
+  const details = new Map<number, Awaited<Detail>>()
+  let corrected = false
+  async function query(db: Db, call: ToolCall) {
     if (call.name === list) {
       snapshot ??= await images.recentForChat(db, binding, sessionKey)
-      return { items: snapshot.map(({ status }, i) => ({ index: i + 1, status })) }
+      return { items: snapshot.map(({ status }, i) => {
+        const index = i + 1
+        return { index, status: details.has(index) ? details.get(index)?.status ?? '详情暂时无法核实' : status }
+      }) }
     }
     const { index } = call
-    if (!snapshot) return { error: '请先调用 list_recent_images 获取本轮序号。' }
-    const task = snapshot[index - 1]
-    if (task) {
-      const result = await images.statusForChat(db, binding, sessionKey, task.taskId)
-      if (result) {
-        const { status, progress, reason } = result
-        return { index, status, progress, reason }
-      }
+    if (!snapshot) {
+      corrected = true
+      return { error: '请先调用 list_recent_images 获取本轮序号。' }
     }
-    return { error: '当前会话没有可查的这条记录，请核对所指图片。' }
+    const task = snapshot[index - 1]
+    if (!details.has(index)) {
+      details.set(index, task ? await images.statusForChat(db, binding, sessionKey, task.taskId) : undefined)
+    }
+    const result = details.get(index)
+    if (result) {
+      const { status, progress, reason } = result
+      return { index, status, progress, reason }
+    }
+    return { index, error: '当前会话没有可查的这条记录，请核对所指图片。' }
   }
-  async function run(db: PoolClient, request: ToolRequest, signal: AbortSignal) {
+  // 模型决定继续查什么、向用户展示哪一条。模式、进度和原因只采用本人实际回执。
+  function report(target?: ReportTarget) {
+    const rows = snapshot
+    if (!rows) return '暂时无法核实当前会话的生图记录，请在“生图”面板查看原任务。'
+    if (!rows.length) return '当前会话暂无生图记录。可以回到发起生图的会话查询，或在“生图”面板查看历史任务。'
+    if (target === 'clarify' && rows.length > 1) return '要查最新一条生图记录，还是上一条？'
+    const line = (index: number) => {
+      const item = rows[index - 1]
+      if (!item) return '当前会话没有对应的生图记录，请核对所指图片。'
+      const prefix = rows.length === 1 ? '' : index === 1 ? '最新一条 · ' : '上一条 · '
+      if (!details.has(index)) return prefix + item.status
+      const result = details.get(index)
+      if (!result) return prefix + '暂时无法核实详情，请在“生图”面板查看原任务。'
+      const progress = result.progress === undefined ? '' : '（' + result.progress + '%）'
+      return prefix + result.status + progress + (result.reason ? '。' + result.reason + '。' : '')
+    }
+    if (target === 'latest') return line(1)
+    if (target === 'previous') return line(2)
+    if (!target && details.size === 1) return line(details.has(1) ? 1 : 2)
+    return rows.map((_, i) => line(i + 1)).join('\n')
+  }
+  async function run(db: Db, request: ToolRequest, signal: AbortSignal) {
+    const before = { snapshot, count: details.size, corrected }
     const messages: ToolMessage[] = [{
       role: 'assistant',
       content: request.content,
@@ -101,14 +139,9 @@ export function imageQueries(images: ImageApi, binding: Binding, sessionKey: str
       const result = await query(db, call)
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
     }
-    return messages
+    // 空列表没有可查的序号。更换调用号重复同一批查询时，也不为相同结果再付费。
+    const repeated = before.snapshot === snapshot && before.count === details.size && before.corrected === corrected
+    return { messages, done: snapshot?.length === 0 || repeated ? report() : undefined }
   }
-  // 即使模型省略了模拟标识，也不能让模拟进度看起来像真实交付。
-  function labelAnswer(answer: string) {
-    if (!snapshot?.some(task => task.simulated) || answer.includes('模拟')) return answer
-    const label = snapshot.every(task => task.simulated) ? '本轮查询的是模拟生图记录。'
-      : snapshot[0].simulated ? '最新一条是模拟生图记录。' : '倒数第二条是模拟生图记录。'
-    return label + '\n' + answer
-  }
-  return { run, labelAnswer }
+  return { run, report }
 }

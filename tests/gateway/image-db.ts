@@ -356,7 +356,7 @@ async function referenceFlow(a: Account,b: Account) {
   stage = '普通对话经网关连续查询本人图片'
   await checkChatTools(b,a,request.sessionId)
   stage = '查询失败、取消和重复请求'
-  await chatFailures(a.store,a.binding)
+  await chatFailures(b.store,b.binding,request.sessionId)
 }
 
 async function lateReceipt(a: Account) {

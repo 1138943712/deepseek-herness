@@ -7,14 +7,15 @@ import type { Binding, Store } from '../../apps/gateway/store.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 
 /** 由一次性隔离库演练调用。每个场景重放同一事件，逐步核对请求及用量。 */
-export async function chatFailures(store: Store, binding: Binding) {
-  const sessionId = randomUUID()
+export async function chatFailures(store: Store, binding: Binding, sessionId: string) {
   const sessionKey = digest('chat', sessionId)
   const images = imageApi(store, () => assert.fail('查询不能提交生图'))
   const { Completed, Unconfirmed } = ChatStatus
   for (const {scenario, statuses} of [
     {scenario: '第二步服务错误', statuses: [Completed, Unconfirmed]},
     {scenario: '工具后要求生图', statuses: [Completed, Unconfirmed]},
+    {scenario: '更换调用号重复查列表', statuses: [Completed, Completed]},
+    {scenario: '更换调用号重复查详情', statuses: [Completed, Completed, Completed]},
     {scenario: '第五步仍要求工具', statuses: [Completed, Completed, Completed, Completed, Unconfirmed]},
     {scenario: '收到首步回执时取消', statuses: [Completed]},
   ]) {
@@ -41,12 +42,17 @@ export async function chatFailures(store: Store, binding: Binding) {
         const content = JSON.stringify({action: 'create', description: '水杯图'})
         return Response.json({usage, choices: [{finish_reason: 'stop', message: {role: 'assistant', content}}]})
       }
-      const call = {id: 'list_' + step, type: 'function', function: {name: 'list_recent_images', arguments: '{}'}}
+      const detail = scenario === '第五步仍要求工具' ? step !== 2
+        : scenario === '更换调用号重复查详情' && step > 1
+      const fn = detail ? {name:'get_image_status',arguments:JSON.stringify({index:step === 3 && scenario === '第五步仍要求工具' ? 2 : 1})}
+        : {name:'list_recent_images',arguments:'{}'}
+      const call = {id: 'query_' + step, type:'function', function:fn}
       const message = {role: 'assistant', content: null, tool_calls: [call]}
       return Response.json({usage, choices: [{finish_reason: 'tool_calls', message}]})
     }
     const chat = chatService(store, 'synthetic-key', images, fakeFetch)
-    assert.equal(await chat.respond(turn, client.signal), unavailable, scenario)
+    const expected = scenario.startsWith('更换调用号') ? '模拟生图 · 已生成并归档' : unavailable
+    assert.equal(await chat.respond(turn, client.signal), expected, scenario)
     assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
     assert.deepEqual(choices, statuses.map((_, i) => i === 4 ? 'none' : 'auto'), scenario)
     await store.transaction(binding, async db => {
@@ -57,7 +63,7 @@ export async function chatFailures(store: Store, binding: Binding) {
         return {step_no: i + 1, status_code, input_tokens: missing ? null : 11 + i, output_tokens: missing ? null : 1 + i}
       }), scenario)
       assert.equal((await db.query('SELECT 1 FROM app.image_task WHERE employee_id=$1 AND session_key=$2',
-        [binding.employeeId,sessionKey])).rowCount, 0)
+        [binding.employeeId,sessionKey])).rowCount, 1)
     })
   }
   console.info('PASS 对话步骤上限、取消、查询后生图阻断、服务错误及重放，逐步计量且无新图')

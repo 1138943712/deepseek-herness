@@ -82,7 +82,7 @@ export async function settleUsage(db:PoolClient,employee:string,event:string,usa
 }
 
 const changed = '本轮对话期间记忆已变更，已隐藏旧回答。请重新提问。'
-const accepted = (result: Completion) => !!(result.answer || result.image || result.tools)
+const accepted = (result: Completion) => !!(result.answer || result.image || result.tools || result.report)
 
 export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch) {
   const history = recentChat()
@@ -113,6 +113,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const trace: ToolMessage[] = []
     const query = imageQueries(images,binding,turn.sessionKey)
     const count = turn.selected ? 1 : candidates.length
+    function finish(answer: string) {
+      if (signal.aborted) return unavailable
+      history.add(turn,revision,answer)
+      return answer
+    }
     for (let step = 1; step <= maxChatSteps; step++) {
       let result: Completion
       try {
@@ -138,11 +143,14 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           if (revision !== await activeRevision(db,employee)) return
           const output = await query.run(db,tools,signal)
           signal.throwIfAborted()
-          if (!await registerUsage(db,employee,eventKey,chatTemplateVersion,step + 1)) throw Error('重复的模型步骤')
+          if (!output.done && !await registerUsage(db,employee,eventKey,chatTemplateVersion,step + 1)) {
+            throw Error('重复的模型步骤')
+          }
           return output
         })
         if (!replies) return changed
-        trace.push(...replies)
+        if (replies.done) return finish(replies.done)
+        trace.push(...replies.messages)
         continue
       }
       if (result.image && turn.source && step === 1) {
@@ -150,10 +158,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
         return reply
       }
-      if (!result.answer) return unavailable
-      const answer = query.labelAnswer(result.answer)
-      history.add(turn,revision,answer)
-      return answer
+      if (result.report) return finish(query.report(result.report.target))
+      return result.answer ? finish(result.answer) : unavailable
     }
     return unavailable
   }

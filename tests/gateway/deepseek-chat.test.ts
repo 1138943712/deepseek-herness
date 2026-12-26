@@ -47,10 +47,24 @@ test('自动选工具前后都可直接回答，损坏的协议和查询后的�
     ] : [])
   }
   for (const queried of [false,true]) {
-    assert.equal((await respond('暂无记录。',queried)).answer,'暂无记录。')
+    const reply = await respond('暂无记录。',queried)
+    assert.equal(reply.answer,queried ? undefined : '暂无记录。')
+    assert.deepEqual(reply.report,queried ? {} : undefined)
     for (const content of ['{"action":"chat",','{"action":"delete"}','{"tool_calls":[]}',key]) {
       assert.deepEqual(await respond(content,queried),{inputTokens:null,outputTokens:null})
     }
+  }
+  const rejected = {inputTokens:null,outputTokens:null}
+  for (const target of ['latest','previous','both','clarify']) {
+    const content = JSON.stringify({action:'report',target})
+    assert.deepEqual(await respond(content,true),{...rejected,report:{target}})
+    assert.deepEqual(await respond(content,false),rejected)
+  }
+  for (const raw of ['{"action":"report","target":"all"}','{"action":"report","target":"latest","status":"已交付"}']) {
+    assert.deepEqual(await respond(raw,true),rejected)
+  }
+  for (const raw of ['已查询两次，已扣费。','{"action":"chat","answer":"已查询两次，已扣费。"}']) {
+    assert.deepEqual(await respond(raw,true),{...rejected,report:{}})
   }
   assert.deepEqual(await respond('{"action":"create","description":"水杯图"}',true),
     {inputTokens:null,outputTokens:null})
