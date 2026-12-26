@@ -27,6 +27,14 @@ function sceneText(text: string) {
   return /^[\p{Script=Han}1，,、。:：]+$/u.test(plain)
 }
 
+/** 查已有图片时，快捷指令和模型意图都不能取得新任务的提交权。 */
+export function asksImageStatus(text: string) {
+  const phrase = text.normalize('NFKC').trim().replace(/[。!?]+$/u, '')
+  return /(?:查一下|查查|看看|查看).{0,20}(?:进度|状态|记录|原单)/u.test(phrase)
+    || /(?:图|任务|生成).{0,16}(?:失败原因|好了吗|完成了吗|出来了吗|没出来|到哪一步|(?:进度|状态)(?:呢|如何|怎么样|$))/u.test(phrase)
+    || /\b(?:image|generation) (?:status|progress)\b/iu.test(phrase)
+}
+
 /** 整条消息都必须符合语法，禁止从引用、代码、附件、疑问或混合指令中截取生图子串。 */
 export function parseImageCommand(text: string) {
   if (typeof text !== 'string' || text.length > 256 || /^(?: {4}|\t)|[\p{Cc}\p{Cf}]/u.test(text)) return
@@ -36,7 +44,7 @@ export function parseImageCommand(text: string) {
   if (!selected && /这张|那张|上张|再来|再画|重画/u.test(raw)) return
   const instruction = raw.slice(selected?.[0].length ?? 0)
   const phrase = instruction.replace(/ /gu, '').replace(/[。！!]$/u, '')
-  if (indirect.test(phrase) || !sceneText(phrase)) return
+  if (indirect.test(phrase) || asksImageStatus(phrase) || !sceneText(phrase)) return
   const verb = direct.exec(phrase) ?? (selected ? referenceRequest.exec(phrase) : undefined)
   if (!verb) return
   const action = verb[1]
@@ -68,6 +76,6 @@ export function parseImageIntent(text: string): ImageIntent | undefined {
 /** 只给明确但缺主体或张数不受支持的生图请求本地提示，普通讨论继续由对话服务处理。 */
 export function needsImageDetails(text: string): boolean {
   const phrase = text.trim().replace(/ /gu, '').replace(/[。！!]$/u, '')
-  if (!direct.test(phrase) || indirect.test(phrase) || otherTask.test(phrase)) return false
+  if (!direct.test(phrase) || indirect.test(phrase) || otherTask.test(phrase) || asksImageStatus(phrase)) return false
   return /^[\p{Script=Han}0-9，,、]+$/u.test(phrase) && output.test(phrase.split(/[，,、]/u)[0])
 }

@@ -1,5 +1,6 @@
 import { fields } from '../../packages/contracts/memory.ts'
 import { isImageInput, type ImageInput } from '../../packages/contracts/image.ts'
+import { asksImageStatus } from '../../packages/contracts/image-intent.ts'
 
 export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
@@ -21,6 +22,7 @@ export function imageDecision(value: unknown, text: string): ImageDecision | und
   if (!fields(value,['action','description']) || (value.action !== 'create' && value.action !== 'edit')
     || typeof value.description !== 'string' || value.description.trim() !== value.description
     || !text.includes(value.description) || !safeImageText(text) || !safeImageText(value.description)) return
+  if (asksImageStatus(text)) return
   if (value.action === 'create' && /上一张|刚才那张|这张图|那张图|原图|上张|再来一张|修改|改图|换个背景|换成|改成|改为/u.test(text)) return
   return {action:value.action, description:value.description}
 }

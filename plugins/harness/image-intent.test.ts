@@ -40,6 +40,14 @@ test('缺少主体或要求多张时给出本地提示，讨论提示词和能�
   }
 })
 
+test('生成开头的进度、失败原因和状态查询交给普通对话，不重新生图', () => {
+  for (const text of ['生成水杯图进度', '生成水杯图失败原因', '生成水杯图还没出来', '生成水杯图，看看状态', '生成猫图的状态。']) {
+    assert.equal(parseImageIntent(text), undefined, text)
+    assert.equal(needsImageDetails(text), false, text)
+  }
+  assert.ok(parseImageIntent('生成一张带进度条的水杯海报'))
+})
+
 test('不从负面、间接、引用、含敏感信息、多义或数量不明确的语句登记生图', () => {
   const direct = '生成一张白色水杯主图'
   for (const text of [
