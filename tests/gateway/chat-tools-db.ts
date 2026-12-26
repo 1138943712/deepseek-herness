@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mock } from 'node:test'
 import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
-import { chatService } from '../../apps/gateway/chat-service.ts'
+import { chatService, unavailable } from '../../apps/gateway/chat-service.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { serveMemory } from '../../apps/gateway/memory-bridge.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import type { Binding, Store } from '../../apps/gateway/store.ts'
 import { resolveChat } from '../../apps/pilot/model.ts'
+import { metrics } from '../../apps/pilot/monitor.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
 
 interface Account { store: Store; binding: Binding }
@@ -94,12 +95,14 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
   const empty = '当前会话暂无生图记录。可以回到发起生图的会话查询，或在“生图”面板查看历史任务。'
   for (const {store,binding} of [a,b]) {
     const requests: string[] = []
+    let failStep = 0
     const provider: typeof fetch = async (url, init) => {
       assert.equal(url,'https://api.deepseek.com/chat/completions')
       const raw = String(init?.body)
       requests.push(raw)
       const body = JSON.parse(raw)
       const last = body.messages.at(-1)
+      if (requests.length === failStep) return new Response('不可透传的服务商正文',{status:503})
       let next
       if (last.role === 'user') next = list
       if (last.tool_call_id === list.id && JSON.parse(last.content).items.length) next = detail
@@ -166,6 +169,26 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       assert.equal(followUp.at(-2).content,found ? status : empty)
       assert.equal(requests.length,found ? 6 : 2)
       assert.ok(requests.every(body=>!body.includes('已真实生成并扣费')))
+      // 有列表时在进度发出后模拟第二步失败，空会话在首步失败。
+      metrics.snapshot()
+      const failedId = randomUUID()
+      const marker = randomUUID()
+      failStep = requests.length + (found ? 2 : 1)
+      assert.equal((await gateway('/turn',{marker,sessionId,eventId:failedId,text:question,pureText:true})).status,204)
+      if (found) {
+        const prior: ChatProgress[] = []
+        await assert.rejects(resolveChat(marker,AbortSignal.timeout(5000),e=>prior.push(e)),/无法核实本轮对话结果/u)
+        assert.deepEqual(prior,[{kindCode:ChatStep.List,count:1}])
+      } else {
+        const failed = await gateway('/api/v1/chat',{marker})
+        assert.equal(failed.status,503)
+        assert.deepEqual(JSON.parse(failed.body),{code:50301,data:null,message:unavailable})
+      }
+      const metric = metrics.snapshot().groups.find(g=>g.metric==='POST /api/v1/chat')
+      assert.equal(metric?.failureRate,1)
+      assert.equal(metric?.counts[found ? 'protocol' : 'service'],1)
+      assert.match((await ask(failedId)).reply,/不会重复提交/u)
+      assert.equal(requests.length,failStep)
     } finally {
       intercepted.mock.restore()
       await server[Symbol.asyncDispose]()

@@ -117,14 +117,14 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const query = imageQueries(images,binding,turn.sessionKey)
     const count = turn.selected ? 1 : candidates.length
     function finish(answer: string) {
-      if (signal.aborted) return unavailable
+      signal.throwIfAborted()
       history.add(turn,revision,answer)
       return answer
     }
     for (let step = 1; step <= maxChatSteps; step++) {
       if (step > 1) {
         // 进度回调可能断开连接或改变授权。再次核实后才登记即将发出的步骤。
-        if (signal.aborted) return unavailable
+        signal.throwIfAborted()
         const ready = await store.transaction(binding,async db => {
           await memoryStore(db,employee,randomUUID()).lock()
           if (revision !== await activeRevision(db,employee)) return false
@@ -151,7 +151,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         return revision === await activeRevision(db,employee)
       })
       if (!unchanged) return changed
-      if (signal.aborted) return unavailable
+      signal.throwIfAborted()
       const tools = result.tools
       if (tools && step < maxChatSteps) {
         const replies = await store.transaction(binding,async db => {
@@ -178,9 +178,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         return reply
       }
       if (result.report) return finish(query.report(result.report.target))
-      return result.answer ? finish(result.answer) : unavailable
+      if (result.answer) return finish(result.answer)
+      break
     }
-    return unavailable
+    // 交给入口输出 503 或流式错误终帧，避免把服务故障当成成功的聊天内容。
+    throw Error(unavailable)
   }
   // 断电、撤权等情况可能中断回写。仅在本人授权有效时结转过期登记，不补发或推断费用。
   async function sweep() {

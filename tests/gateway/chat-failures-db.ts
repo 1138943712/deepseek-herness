@@ -105,9 +105,9 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
       if (scenario === '列表进度通知时取消') client.abort()
       if (scenario === '列表进度写入失败') throw Error('工作区连接已关闭')
     })
-    if (scenario === '读取候选图片时取消') await assert.rejects(result, {name:'AbortError'})
+    if (scenario.endsWith('取消')) await assert.rejects(result, {name:'AbortError'})
     else if (scenario === '列表进度写入失败') await assert.rejects(result, /连接已关闭/u)
-    else assert.equal(await result, unavailable, scenario)
+    else await assert.rejects(result, {message:unavailable}, scenario)
     if (statuses.length) assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
     assert.deepEqual(choices, statuses.map((_, i) => i === 2 ? 'none' : 'auto'), scenario)
     await store.transaction(binding, async db => {
