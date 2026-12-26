@@ -5,6 +5,8 @@ import { imageApi } from '../../apps/gateway/image-api.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import type { Binding, Store } from '../../apps/gateway/store.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
+import { Reason } from '../../packages/contracts/enums.ts'
+import { analyze } from '../../packages/contracts/memory-rules.ts'
 
 /** 伪造的状态不能出现在页面或后续模型上下文。正常教程仍应正常答复。 */
 async function missingEvidence(store: Store, binding: Binding, sessionId: string) {
@@ -91,6 +93,8 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
     {scenario: '读取候选图片时取消', statuses: []},
     {scenario: '列表进度通知时取消', statuses: [Completed]},
     {scenario: '列表进度写入失败', statuses: [Completed]},
+    {scenario: '列表返回后绑定版本失效', statuses: [Completed]},
+    {scenario: '列表返回后记忆变更', statuses: [Completed]},
   ]) {
     const sourceMessageId = randomUUID()
     const eventKey = digest('chat', sessionId, sourceMessageId)
@@ -123,7 +127,30 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
       const message = {role: 'assistant', content: null, tool_calls: [call]}
       return Response.json({usage, choices: [{finish_reason: 'tool_calls', message}]})
     }
-    const chat = chatService(store, 'synthetic-key', {
+    // 在列表进度已交付与下一笔事务之间插入变更，沿用实际 RLS 和记忆事务。
+    let delivered = false
+    let injected = false
+    const guarded:Store = {...store,async transaction(who,run) {
+      if (delivered && !injected) {
+        injected = true
+        if (scenario==='列表返回后绑定版本失效') {
+          return store.transaction({...who,version:who.version+1},run)
+        }
+        if (scenario==='列表返回后记忆变更') {
+          await store.transaction(who,async db=>{
+            const memory=memoryStore(db,who.employeeId,randomUUID())
+            await memory.lock()
+            const change={sessionKey,eventKey:digest('change',eventKey)}
+            assert.ok(await memory.claim(change))
+            const [rule]=analyze('以后清单先给汇总').candidates
+            assert.ok(rule.explicit)
+            await memory.learn(change,rule)
+          })
+        }
+      }
+      return store.transaction(who,run)
+    }}
+    const chat = chatService(guarded, 'synthetic-key', {
       ...images,
       async candidates(...args) {
         const found = await images.candidates(...args)
@@ -132,13 +159,17 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
       },
     }, fakeFetch)
     const result = chat.respond(turn, client.signal, () => {
+      delivered = true
       if (scenario === '列表进度通知时取消') client.abort()
       if (scenario === '列表进度写入失败') throw Error('工作区连接已关闭')
     })
     if (scenario.endsWith('取消')) await assert.rejects(result, {name:'AbortError'})
     else if (scenario === '列表进度写入失败') await assert.rejects(result, /连接已关闭/u)
     else if (scenario === '单条详情查完立即结束') assert.equal(await result,'模拟生图 · 已生成并归档')
+    else if (scenario === '列表返回后绑定版本失效') await assert.rejects(result,{code:Reason.Unauthenticated})
+    else if (scenario === '列表返回后记忆变更') assert.match(await result,/记忆已变更/u)
     else await assert.rejects(result, {message:unavailable}, scenario)
+    if (scenario.startsWith('列表返回后')) assert.ok(delivered && injected)
     if (statuses.length) assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
     assert.deepEqual(choices, statuses.map((_, i) => i === 2 ? 'none' : 'auto'), scenario)
     await store.transaction(binding, async db => {
