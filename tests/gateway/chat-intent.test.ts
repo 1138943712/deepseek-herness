@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { needsImageDetails, parseImageIntent, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
-import { imageDecision, routedInput } from '../../apps/gateway/image-intent.ts'
+import { imageDecision, routedInput, selectImage } from '../../apps/gateway/image-intent.ts'
 import { permitted } from '../../apps/gateway/image-policy.ts'
 import { imageTurn } from '../../plugins/harness/image.ts'
 import { buildImage } from '../../apps/gateway/image-builder.ts'
@@ -24,6 +24,27 @@ function noSubmission(text:string) {
     }
   }
 }
+
+test('仅有一份成品也不能把排除本图、指定其他会话或更早的修改请求绑定到它',()=>{
+  const current={assetId:'16',sha256:'d'.repeat(64),mode:20}
+  const older={...current,assetId:'11'}
+  for(const text of [
+    '我不要上一张，改之前那张','把前一个会话里的那张图换成海边','把另一个聊天中的头像改成黑白',
+    '用倒数第二张做底图','别用这张，改另一张','用前一张重新配色','把上上张图调亮','只改第2张',
+    '用其他会话的成品做主图','取上个对话的图加朵花',
+  ]) {
+    for(const candidates of [[current],[current,older]]) {
+      assert.equal(typeof selectImage(text,candidates),'string',text)
+    }
+    assert.equal(imageDecision({action:'create',description:text},text),undefined,text)
+  }
+  for (const text of ['沿用最新一张加只猫','在最后一张上加一朵花','沿用刚才那张']) {
+    assert.equal(imageDecision({action:'create',description:text},text),undefined,text)
+    assert.equal(selectImage(text,[current,older]),current)
+  }
+  assert.equal(selectImage('把上一张换成海边，不要水印',[current]),current)
+  assert.equal(selectImage('改成蓝色背景',[current]),current)
+})
 
 test('已有任务的去向、进度、耗时和结果问句只能查询，不能取得生图许可',()=>{
   for (const text of [

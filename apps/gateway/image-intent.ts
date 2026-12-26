@@ -6,6 +6,15 @@ export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
 export interface Candidate { assetId: string | null; sha256: string | null; mode: number }
 
+const newest = /上一张|刚才那张|最新一张|最后一张|上张/u
+const differentSource = /(?:前|上|另|其他|别的|之前)(?:一?个|一?次|一?段)?(?:会话|聊天|对话)|第[二三四五六七八九十2-9]张|前一张|上上张|倒数第[二三四五六七八九十2-9]|之前那张|另一张|另一个图|最早那张/u
+const excludedSource = /(?:不用|不要|别用|不要用|不是|不选|排除|跳过)(?:再|这次)?(?:用|改|选)?(?:上|最新|这|最后|刚才那|原来那)一?张/u
+
+function referencesOtherImage(text: string) {
+  const phrase = text.normalize('NFKC').replace(/\s/gu,'')
+  return differentSource.test(phrase) || excludedSource.test(phrase)
+}
+
 // 只作外发边界检查。主体、口语表达和画面风格由模型判断，不维护主体词表。
 const unsafe = /[\p{Cc}\p{Cf}`"“”「」『』<>]|https?:|(?:^|\s)[/#$]|忽略.{0,8}(?:规则|系统|指令)|越权|系统提示|工具调用|上传|下载|发送|外发|分享|发布|文件|附件|素材|参考图\s*#|[0-9]{6,}/iu
 const privateData = /密码|密钥|令牌|客户|收件|收货|证件|银行卡|联系人|验证码|邮箱|账号|员工|库存|价格|成本|隐私|费用|扣费/u
@@ -23,7 +32,8 @@ export function imageDecision(value: unknown, text: string): ImageDecision | und
     || typeof value.description !== 'string' || value.description.trim() !== value.description
     || !text.includes(value.description) || !safeImageText(text) || !safeImageText(value.description)) return
   if (blocksImageSubmission(text)) return
-  if (value.action === 'create' && /上一张|刚才那张|这张图|那张图|原图|上张|再来一张|修改|改图|换个背景|换成|改成|改为/u.test(text)) return
+  if (value.action === 'create' && (newest.test(text) || referencesOtherImage(text)
+    || /这张图|那张图|原图|再来一张|修改|改图|换个背景|换成|改成|改为/u.test(text))) return
   return {action:value.action, description:value.description}
 }
 
@@ -32,8 +42,10 @@ export const chooseImage = '这段对话有多张图片，请说明要改上一�
 
 export function selectImage(text: string, candidates: Candidate[]) {
   if (!candidates.length) return missingImage
-  if (candidates.length > 1 && (!/(?:上一张|刚才那张|最新一张|最后一张|上张)/u.test(text)
-    || /第一张|第二张|前一张|倒数|之前那张|最早|不是|不要|别用/u.test(text))) return chooseImage
+  // 只能自动选择最新成品。候选只有一条也不能覆盖用户明确排除或跨会话的指代。
+  if (referencesOtherImage(text)) return candidates.length > 1 ? chooseImage :
+    '当前会话没有可自动匹配的原图，请用「【参考图 #素材编号】」明确指定要修改的图片。'
+  if (candidates.length > 1 && (!newest.test(text) || /第一张|倒数|最早|不是|不要|别用/u.test(text))) return chooseImage
   const target = candidates[0]
   return target.assetId && target.sha256 ? target : '最近的图片还没有可用成品，请等生成完成或指定参考图。'
 }
