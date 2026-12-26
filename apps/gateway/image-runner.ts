@@ -12,7 +12,7 @@ import {account,assetContext,consumed,node,permitted,readPolicy,seal,sealSelf,ty
 import {buildImage,imageScope,inputDigest,refineImage,sha256} from './image-builder.ts'
 import {readDeepSeek} from './deepseek.ts'
 import {imagePromptVersion,optimizePrompt,type Refinement} from './deepseek-image.ts'
-import {chatModel} from './deepseek-chat.ts'
+import {blockedChat,chatModel} from './deepseek-chat.ts'
 import {registerUsage,settleUsage} from './chat-service.ts'
 import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
 import {find,image} from './assets.ts'
@@ -75,7 +75,7 @@ async function prepare(store:Store,job:Job,options:Options) {
     !permitted(id,input,job.reference_sha256,policy,routed))) throw new Rejected(Reason.Forbidden)
   if(live && !selfService && consumed(id)) throw new Rejected(Reason.OverLimit)
   const context=assetContext(id,job.reference_sha256,policy)
-  const scope=imageScope(input.instruction,context,routed && !!ref)
+  const scope=imageScope(input.instruction,context,routed?input.referenceAssetIds[0]:undefined)
   const attempt=randomUUID()
   const event={sessionKey:job.session_key,eventKey:job.event_key}
   const usageEvent={...event,eventKey:digest('image-prompt',job.event_key)}
@@ -93,7 +93,11 @@ async function prepare(store:Store,job:Job,options:Options) {
   if(key && (!live || selfService)) {
     preview=await store.transaction(binding,async db=>{
       const current=await construct(db,false)
-      if(!current || current.brief.preserve) return current
+      if(!current) return
+      if(current.brief.preserve) {
+        if(blockedChat(JSON.stringify(current.brief),key)) throw new Rejected(Reason.Unavailable)
+        return current
+      }
       // 同一原消息的意图识别与画面优化分别计量，重启接管也不能重复外发。
       if(!await memoryStore(db,id,job.execution_id).claim(usageEvent) || !await registerUsage(db,id,usageEvent.eventKey,imagePromptVersion))
         throw new Rejected(Reason.Conflict)
@@ -115,7 +119,7 @@ async function prepare(store:Store,job:Job,options:Options) {
     if(!current) return
     if(preview && (preview.digest!==current.digest || JSON.stringify(preview.refs)!==JSON.stringify(current.refs)))
       throw new Rejected(Reason.StaleVersion)
-    const plan=refinement?.detail ? refineImage(current,refinement.detail,refinement.goal) : current
+    const plan=refinement?.detail ? refineImage(current,refinement.detail) : current
     if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
     const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb,$8::integer) AS code',
       [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs),plan.templateVersion])

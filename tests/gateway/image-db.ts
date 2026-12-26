@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { find, image, publish } from '../../apps/gateway/assets.ts'
+import { imagePromptVersion, optimizePrompt } from '../../apps/gateway/deepseek-image.ts'
 import type { GrsaiReceipt } from '../../apps/gateway/grsai.ts'
 import { imageApi, registerImage } from '../../apps/gateway/image-api.ts'
 import { existingImage, type ResultFile } from '../../apps/gateway/image-archive.ts'
@@ -231,11 +232,14 @@ async function textFlow(a: Account, b: Account) {
   mock.script.submit = async()=>{entered.resolve(); await release.promise; return receipt(mock.id,'running')}
   let optimized=0
   const sent = runNext(a.store,{root:a.root,policy,mock:mock.mock,chatKey:'fixture-only',
-    optimize:async(_,plan)=>{
+    optimize:async(key,plan)=>{
       optimized++
       assert.match(plan.request.prompt,/浅灰背景/u)
       assert.doesNotMatch(plan.request.prompt,/暖白/u)
-      return {detail:'柔光沿杯身边缘自然过渡，保持轮廓清晰。',inputTokens:20,outputTokens:10}
+      return optimizePrompt(key,plan,async()=>Response.json({
+        usage:{prompt_tokens:20,completion_tokens:10},
+        choices:[{finish_reason:'stop',message:{role:'assistant',content:'{"detail":"杯身轮廓清晰。"}'}}],
+      }))
     }})
   try {
     await Promise.race([entered.promise,sent.then(()=>assert.fail('没有进入提交'))])
@@ -250,9 +254,12 @@ async function textFlow(a: Account, b: Account) {
   } finally { release.resolve(); await sent }
   assert.equal(mock.submitted.length,1)
   assert.equal(optimized,1)
-  assert.match(mock.submitted[0].prompt,/柔光沿杯身边缘/u)
-  const usage=await a.store.transaction(a.binding,db=>db.query('SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE employee_id=$1 AND template_version=4',[a.binding.employeeId]))
-  assert.deepEqual(usage.rows,[{status_code:20,input_tokens:20,output_tokens:10}])
+  assert.match(mock.submitted[0].prompt,/杯身轮廓清晰。$/u)
+  const event=digest('image-prompt',digest('chat',request.sessionId,request.sourceMessageId))
+  const usage=await a.store.transaction(a.binding,db=>db.query(
+    'SELECT template_version,status_code,input_tokens,output_tokens FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2',
+    [a.binding.employeeId,event]))
+  assert.deepEqual(usage.rows,[{template_version:imagePromptVersion,status_code:20,input_tokens:20,output_tokens:10}])
   assert.equal((await b.store.transaction(b.binding,db=>db.query('SELECT 1 FROM app.chat_usage'))).rowCount,0)
   assert.match(mock.submitted[0].prompt,/浅灰背景/u)
   assert.doesNotMatch(mock.submitted[0].prompt,/暖白/u)

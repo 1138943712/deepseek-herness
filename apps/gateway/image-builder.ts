@@ -13,13 +13,15 @@ export function inputDigest(input:ImageInput,version:string|null,routed=false) {
   // 版本 2 只用于网关核实过的对话意图，旧任务保留原摘要。
   return sha256(JSON.stringify([routed?2:1,input.instruction,input.inputTypeCode,input.referenceAssetIds,version,input.outputIndex]))
 }
-export function imageScope(text:string,context:Partial<Scope>={},routedEdit=false) {
+export function imageScope(text:string,context:Partial<Scope>={},routedReference?:string) {
   // “换个背景生成主图”未指定背景时可沿用本人偏好，明确颜色及白底仍优先。
   const remaining=text.replace(/换(?:个|一个)?背景(?=[，,]?(?:生成|制作|画))/gu,'')
   const backgroundEdit=remaining!==text
   const scope=analyze(remaining,context)
-  const original=/按原样|原样生成|不要优化|无需优化|不做扩写|不要扩写|不要发挥|不要加(?:任何|其他|额外)|只按原文/u.test(text)
-  const localEdit=routedEdit || backgroundEdit
+  const original=/按原样|原样生成|(?:不要|别|不用|无需|不做)(?:优化|扩写|自由发挥|发挥)|不要加(?:任何|其他|额外)|只按原文/u.test(text)
+    || /\b(?:as[ -]is|(?:do not|don['’]t) (?:expand|enhance|rewrite|embellish))\b/iu.test(text)
+  // 对话中明确用所选参考图新建作品时，沿用快捷入口的构造规则。其余参考图按编辑处理。
+  const localEdit=backgroundEdit || !!routedReference && !parseImageCommand('【参考图 #'+routedReference+'】'+text)
   // 召回计次和最终构造共用过滤条件。局部修改不套用其他风格，同款失真提醒仍可用。
   const overrides=new Set(scope.overrides)
   if(localEdit) {
@@ -28,12 +30,12 @@ export function imageScope(text:string,context:Partial<Scope>={},routedEdit=fals
     if(!backgroundEdit) overrides.add(MemoryTopic.Background)
   }
   if(/逆光|背光|顶光|顺光|阳光|日光|窗光|棚拍|随手拍|抓拍/u.test(text)) overrides.add(MemoryTopic.Light)
-  return {...scope,overrides:[...overrides],image:!original,preserve:original || localEdit}
+  return {...scope,overrides:[...overrides],image:!original,localEdit,preserve:original || localEdit}
 }
 type Preference=Pick<Memory,'statusCode'|'topicCode'|'kindCode'|'ruleText'|keyof Scope|keyof Reference>
 export interface ImagePlan {
   request: ImageRequest
-  brief: {description:string; preferences:string[]; product:boolean; reference:boolean; preserve:boolean}
+  brief: {description:string; preferences:string[]; product:boolean; reference:boolean; preserve:boolean; creative:boolean}
   refs: Reference[]
   templateVersion: number
   digest: string
@@ -44,13 +46,23 @@ function requestDigest(templateVersion:number,request:ImageRequest) {
   return sha256(JSON.stringify([templateVersion,model,prompt,aspectRatio,reference?sha256(reference):null]))
 }
 /** 补充画面细节时保留已核实的要求、记忆和素材，最终摘要绑定实际发送的完整参数。 */
-export function refineImage(plan:ImagePlan,detail:string,goal?:string):ImagePlan {
+export function refineImage(plan:ImagePlan,detail:string):ImagePlan {
   if(plan.brief.preserve || !detail) return plan
-  const focus=goal ? '视觉重点为'+goal+'。' : ''
-  const prompt=plan.request.prompt+'以下细节仅在符合原要求时采用。'+focus+detail
+  const prompt=plan.request.prompt+detail
   if(prompt.length>4096) throw new Rejected(Reason.UnsupportedImageOptions)
   const request={...plan.request,prompt}
   return {...plan,request,digest:requestDigest(plan.templateVersion,request)}
+}
+
+// 只控制扩写幅度。描述已分成多项要求或明确追求随拍感时，不再替用户补场景。
+function refinementMode(description:string,preserve:boolean) {
+  const text=description.replace(/\s/gu,'')
+  const restrained=/随手拍|抓拍|极简|简单一?[点些]|自然一?点|别(?:用|做|加|太|过|给|改|摆|刻意)|不要|不用|不必|不加|不想|无需|避免/u.test(text)
+    || /\b(?:candid|minimalist|keep it simple|without|avoid|do not|don['’]t)\b/iu.test(description)
+  const creative=!preserve && !restrained && (/自由发挥|尽情发挥|大胆创作|放开想象|你来设计/u.test(text)
+    || /\b(?:surprise me|creative freedom|use your imagination)\b/iu.test(description))
+  const complete=text.length>=100 || text.split(/[，,。；;！？!?]/u).filter(Boolean).length>=4
+  return {creative,preserve:preserve || !creative && (restrained || complete)}
 }
 
 // 只决定内容模板，不参与生图授权。两种入口都不能仅凭“场景图”或被否定的用途套用商品约束。
@@ -73,7 +85,7 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
     (input.inputTypeCode===20)!==!!reference || reference && (!reference.length || reference.length>8*1024*1024)) {
     throw new Rejected(Reason.UnsupportedImageOptions)
   }
-  const analysis=imageScope(input.instruction,context,routed && !!reference)
+  const analysis=imageScope(input.instruction,context,routed?input.referenceAssetIds[0]:undefined)
   if(analysis.skip) throw new Rejected(Reason.UnsupportedImageOptions)
   const seen=new Set<number>()
   const selected=rules.filter(rule=>{
@@ -88,11 +100,12 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
   const templateVersion = product || reference ? ImageTemplate.Product : ImageTemplate.General
   const facts=reference?'以所附实物为准，保留商品的颜色、轮廓、比例和结构，不增加配件。':'保持商品的真实比例，不虚构商品属性或配件。'
   const style=selected.map(x=>x.ruleText)
-  const brief={description:command.description,preferences:style,product,reference:!!reference,preserve:analysis.preserve}
-  const opening=reference && (routed || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
+  const description=command.description
+  const brief={description,preferences:style,product,reference:!!reference,...refinementMode(description,analysis.preserve)}
+  const opening=reference && (analysis.localEdit || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
     : product ? '一张方形商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张方形图片。'
-  const prompt=[opening,'本次画面要求为'+command.description+'。',
-    style.length?'在符合以上要求的前提下采用'+style.join('、')+'。':''].join('')
+  const prompt=[opening,description,/[。！？.!?]$/u.test(description)?'':'。',
+    style.length?'不与上述要求冲突时采用'+style.join('、')+'。':''].join('')
   const request:ImageRequest={model:imageModel,prompt,aspectRatio:'1:1',...(reference?{reference}:{})}
   const refs=selected.map(({memoryId,versionNo})=>({memoryId,versionNo}))
   return {request,brief,refs,templateVersion,digest:requestDigest(templateVersion,request)}
