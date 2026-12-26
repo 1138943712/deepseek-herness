@@ -27,32 +27,49 @@ function sceneText(text: string) {
   return /^[\p{Script=Han}1，,、。:：]+$/u.test(plain)
 }
 
+const picture = /图(?!表|书|标|形)|海报|照片|头像|(?:这|那|上|最近|最新|倒数第|第)[一二两12]?张|生成任务/u
+const specific = /刚才|刚刚|我的|本次|本轮|会话|这张|那张|上[一张次]|最近|最新|倒数|第[一二12]张/u
+const lesson = /翻译|润色|改写|举例|假设|比如|教程|教我|怎么办|状态有哪些|(?:如何|怎么|怎样).{0,6}(?:查|看|找到)|\bhow (?:to|can i|do i)\b/iu
+const feedback = /^(?:这[张幅]|那[张幅])?(?:画面|画质|画风|画布|画法)(?!(?:中|里)?(?:请|帮我|加|改|换|调|去掉|增加|放|删除|移除|变成|调整))/u
+const locationOrDelay = /到哪(?:了|一步|儿|里)|在哪|什么时候|啥时候|多长时间|多久|几分钟|还要等|排队(?:吗|中|了|呢)|卡住|太慢了|现在(?:啥|什么)情况/u
+const outcome = /没(?:好|出|成功)|失败(?:了|原因|$)|(?:好|完成|做完|生成|出来|成功|保存|归档|扣费|结束)了?(?:吗|么|没)|(?:是否|有没有|能不能).{0,8}(?:保存|存好|完成|生成|归档|扣费|成功|出来)/u
+const visualRequest = /^(?:请)?(?:帮我|给我|我想要|我要|来|画|制作|生成|设计|做|出)(?:一|1)[张幅]|(?:展示|体现|表现|呈现|显示).{0,16}(?:状态|进度|结果).{0,8}(?:图|海报)|(?:图[片像]?里|画面|图上).{0,8}(?:改为|改成|换成|设置为)/u
+
+function compact(text: string) {
+  return text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'').replace(/[。!?]+$/u,'')
+}
+
 /** 只对本人当前图片的事实查询要求回执。教程、翻译和其他业务进度仍可正常对话。 */
 export function requiresImageEvidence(text: string, hasImages = false) {
   const raw = text.normalize('NFKC').replace(/\p{Cf}/gu,'').trim()
-  const phrase = raw.replace(/\s/gu,'').replace(/[。!?]+$/u,'')
-  if (/翻译|润色|改写|举例|假设|比如|教程|教我|怎么办|状态有哪些|(?:如何|怎么|怎样|在哪[里儿]?).{0,6}(?:查|看|找到)|\bhow (?:to|can i|do i)\b/iu.test(raw)) return false
+  const phrase = compact(raw)
+  if (lesson.test(raw) || /地图加载|图片上传|图像识别/u.test(phrase)) return false
   if (/\b(?:image|generation) (?:status|progress)\b/iu.test(raw)) return true
-  // 省略对象的短追问必须有会话图片线索。空会话中明确提到图片仍要查，不能根据候选数量推断结果。
-  if (hasImages && /^(?:现在|目前|刚才)?(?:进度|状态|结果|好了吗|完成了吗|出来了吗)(?:呢|如何|怎么样)?$/u.test(phrase)) return true
-  const image = /图(?!表|书|标|形)|海报|照片|头像|(?:这|那|上|最近|最新|倒数第|第)[一二两12]?张/u
-  if (!image.test(phrase)) return false
-  const specific = /刚才|刚刚|我的|本次|本轮|会话|这张|那张|上[一张]|最近|最新|倒数|第[一二12]张/u.test(phrase)
-  if (!specific && /通常|一般|常见|比如|举个|是什么意思|代表什么|如何处理|怎么处理/u.test(phrase)) return false
-  if (!specific && /^(?:请)?(?:帮我|给我)?(?:画|制作|生成|设计|做)(?:一|1)[张幅]/u.test(phrase)
-    && !/[?？]|吗|呢|查一下|查看|查询|核实|没出来|到哪一步|失败原因|(?:进度|状态)$/u.test(raw)) return false
-  return /进度(?!条)|状态|结果|(?:图|生成|本次|最近的?)记录|原单|失败|没出来|没出图|到哪一步/u.test(phrase)
-    || (specific && /怎么样|咋样|卡在哪|到哪了|好没|有没有.{0,6}(?:保存|完成|生成|归档|扣费)/u.test(phrase))
-    || /(?:好|完成|做完|生成|出来|成功|保存|归档|扣费)了?(?:吗|么|没)|是否.{0,6}(?:完成|成功|保存|归档)/u.test(phrase)
+  if (hasImages && /^(?:现在|目前|刚才)?(?:进度|状态|结果|好了吗|完成了吗|出来了吗|好了没)(?:呢|如何|怎么样)?$/u.test(phrase)) return true
+  const named = specific.test(phrase)
+  if (!named && /通常|一般|常见|举个|是什么意思|代表什么|如何处理|怎么处理/u.test(phrase)) return false
+  if (!picture.test(phrase) && !/^(?:画|绘制|生成)(?:好|完|成功|失败|的|一[张幅])/u.test(phrase)
+    && !(named && /任务/u.test(phrase))) return false
+  // “生成一张…成功了没”先按疑问处理。“生成一张展示状态的海报”中的状态是画面内容。
+  if (locationOrDelay.test(phrase) || outcome.test(phrase)) return true
+  if (/(?:构图|配色|画质|画风).{0,6}(?:怎么样|咋样|如何)/u.test(phrase)) return false
+  if (visualRequest.test(phrase) && !/[?？]|吗|呢|查一下|查看|查询|核实|(?:进度|状态)$/u.test(raw)) return false
+  return /进度(?!条)|状态|结果|(?:图|生成|本次|最近的?)记录|原单|失败/u.test(phrase)
+    || (named && /怎么样|咋样|卡在哪/u.test(phrase))
     || /(?:查一下|查查|查看|查询|核实).{0,16}(?:最新|上一|刚才|最近|生图)/u.test(phrase)
 }
 
-/** 查已有图片时，快捷指令和模型意图都不能取得新任务的提交权。 */
-export function asksImageStatus(text: string) {
-  const phrase = text.normalize('NFKC').trim().replace(/[。!?]+$/u, '')
-  return requiresImageEvidence(text) || /(?:查一下|查查|看看|查看).{0,20}(?:进度|状态|记录|原单)/u.test(phrase)
-    || /(?:图|任务|生成).{0,16}(?:失败原因|好了吗|完成了吗|出来了吗|没出来|到哪一步|(?:进度|状态)(?:呢|如何|怎么样|$))/u.test(phrase)
-    || /\b(?:image|generation) (?:status|progress)\b/iu.test(phrase)
+/** 同时用于快捷指令、模型意图和服务端提交前检查。否定出图与画面中不要水印等局部约束分开处理。 */
+export function blocksImageSubmission(text: string) {
+  const phrase = compact(text)
+  if (requiresImageEvidence(text) || feedback.test(phrase)) return true
+  if (/(?:不要|不必|无[须需]|不用|不准|不可以|不需要|不想|禁止|别|勿|不)(?:再|重新|继续|帮我|给我|立即|直接|新|去|要|用){0,4}(?:画|绘制|生成|生图|出图|重画|改图|做图|作图|图片|图像|海报|设计|制作|做海报|做头像)/u.test(phrase)
+    || /只(?:要|能|输出|用|回复|给我|出)(?:文字|文本|文案)/u.test(phrase)) return true
+  if (/\b(?:(?:do not|don['’]t|never)\s+(?:\w+\s+){0,3}(?:draw|create|generate|render|edit)|no (?:images?|pictures?))\b/iu.test(text)) return true
+  return /[?？]|(?:查一下|查查|看看|查看).{0,20}(?:进度|状态|记录|原单)|(?:图|任务|生成).{0,16}(?:失败原因|没出来|到哪一步|(?:进度|状态)(?:呢|如何|怎么样|$))/u.test(text)
+    || /(?:生图|出图|生成|图片|画|绘制)/u.test(phrase) && (locationOrDelay.test(phrase) || outcome.test(phrase))
+    || /^(?:请|帮我|给我)?(?:已|刚|已经)?(?:生成|画|做|绘制|生图|出图)(?:过|了|的)|(?:生成|生图|出图|画)(?:好|完)了没/u.test(phrase)
+    || /(?:生图|出图|生成|图片|画).{0,16}(?:要多久|多长时间|几分钟|要等|多少钱|在哪|到哪|排队中|卡住|太慢了)/u.test(phrase)
 }
 
 /** 整条消息都必须符合语法，禁止从引用、代码、附件、疑问或混合指令中截取生图子串。 */
@@ -64,7 +81,8 @@ export function parseImageCommand(text: string) {
   if (!selected && /这张|那张|上张|再来|再画|重画/u.test(raw)) return
   const instruction = raw.slice(selected?.[0].length ?? 0)
   const phrase = instruction.replace(/ /gu, '').replace(/[。！!]$/u, '')
-  if (indirect.test(phrase) || asksImageStatus(phrase) || !sceneText(phrase)) return
+  if (indirect.test(phrase) || blocksImageSubmission(phrase) || !sceneText(phrase)) return
+  if (/^画[面质风布法]/u.test(phrase)) return
   const verb = direct.exec(phrase) ?? (selected ? referenceRequest.exec(phrase) : undefined)
   if (!verb) return
   const action = verb[1]
@@ -96,6 +114,6 @@ export function parseImageIntent(text: string): ImageIntent | undefined {
 /** 只给明确但缺主体或张数不受支持的生图请求本地提示，普通讨论继续由对话服务处理。 */
 export function needsImageDetails(text: string): boolean {
   const phrase = text.trim().replace(/ /gu, '').replace(/[。！!]$/u, '')
-  if (!direct.test(phrase) || indirect.test(phrase) || otherTask.test(phrase) || asksImageStatus(phrase)) return false
+  if (!direct.test(phrase) || indirect.test(phrase) || otherTask.test(phrase) || blocksImageSubmission(phrase)) return false
   return /^[\p{Script=Han}0-9，,、]+$/u.test(phrase) && output.test(phrase.split(/[，,、]/u)[0])
 }
