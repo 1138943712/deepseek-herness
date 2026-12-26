@@ -42,6 +42,21 @@ function compact(text: string) {
   return text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'').replace(/[。!?]+$/u,'')
 }
 
+/** 短追问只提供查询指代，绝不能作为新图或改图的指令。 */
+export function followReference(text:string) {
+  const value = compact(text).replace(/^(?:那么|那)(?=它|另|现在|这张|那张)/u,'')
+  const suffix = /^(?:的)?(?:现在|目前)?(?:的)?(?:好了吗|好了没|完成了吗|怎么样了?|出来了吗|再查一下|再查一次|为什么失败了?|(?:进度|状态|结果|详情|失败原因)(?:呢|如何|怎么样|是什么)?)$/u
+  const other = /^另(?:外)?一张(?:图)?/u
+  if (other.test(value)) {
+    const rest = value.replace(other,'')
+    if (!rest || rest==='呢' || suffix.test(rest)) return 'other'
+    return
+  }
+  const subject = /^(?:它|这张图?|那张图?)/u
+  const rest = value.replace(subject,'')
+  if (suffix.test(rest) || (rest==='呢' && subject.test(value))) return 'current'
+}
+
 /** 在查询候选或提供工具之前判断，与服务端提交检查共用。排除某一张仍可查询另一张。 */
 export function lookupPolicy(text: string) {
   const question = compact(text)
@@ -59,6 +74,7 @@ export function requiresImageEvidence(text: string, hasImages = false) {
   const phrase = compact(raw)
   if (lesson.test(raw) || /地图加载|图片上传|图像识别/u.test(phrase)) return false
   if (lookupPolicy(text)==='disabled') return false
+  if (hasImages && followReference(text)) return true
   if ((picture.test(phrase) || imageTarget.test(phrase)) &&
     /(?:只|仅)(?:查|看|核实)|(?:查|看|核实).{0,16}详情|(?:上一张|最新一张|倒数第[二2]张)的?详情/u.test(phrase)) return true
   if (/\b(?:image|generation) (?:status|progress)\b/iu.test(raw)) return true
@@ -79,7 +95,7 @@ export function requiresImageEvidence(text: string, hasImages = false) {
 /** 同时用于快捷指令、模型意图和服务端提交前检查。否定出图与画面中不要水印等局部约束分开处理。 */
 export function blocksImageSubmission(text: string) {
   const phrase = compact(text)
-  if (lookupPolicy(text)!=='allowed' || requiresImageEvidence(text) || feedback.test(phrase)) return true
+  if (followReference(text) || lookupPolicy(text)!=='allowed' || requiresImageEvidence(text) || feedback.test(phrase)) return true
   if (/(?:不要|不必|无[须需]|不用|不准|不可以|不需要|不想|禁止|别|勿|不)(?:再|重新|继续|帮我|给我|立即|直接|新|去|要|用){0,4}(?:画|绘制|生成|生图|出图|重画|改图|做图|作图|图片|图像|海报|设计|制作|做海报|做头像)/u.test(phrase)
     || /只(?:要|能|输出|用|回复|给我|出)(?:文字|文本|文案)/u.test(phrase)) return true
   if (/\b(?:(?:do not|don['’]t|never)\s+(?:\w+\s+){0,3}(?:draw|create|generate|render|edit)|no (?:images?|pictures?))\b/iu.test(text)) return true

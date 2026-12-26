@@ -13,12 +13,6 @@ export interface LookupPlan {
 export interface LookupFocus { current: string; other?: string }
 export const taskKey = (taskId:string) => digest('lookup',taskId)
 
-export function followReference(text:string) {
-  const value = text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'').replace(/[!?.。]+$/u,'')
-  if (/^(?:那|那么)?另(?:外)?一张(?:图)?(?:呢|怎么样了?|好了吗|的?进度(?:呢|如何)?|的?状态呢?)?$/u.test(value)) return 'other'
-  if (/^(?:那|那么)?(?:它|这张图?|那张图?)?(?:现在|目前)?(?:好了吗|好了没|完成了吗|怎么样了|进度呢|进度如何|出来了吗|失败原因呢|再查一下|再查一次)$/u.test(value)) return 'current'
-}
-
 export function matchFocus(key:string,rows:readonly {taskId:string}[]): LookupPlan {
   const index = rows.findIndex(row=>taskKey(row.taskId)===key)
   if (index === 0) return {target:'latest',allowed:[1]}

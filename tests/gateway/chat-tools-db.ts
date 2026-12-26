@@ -177,6 +177,7 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       }
       const before=requests.length
       assert.match((await ask(randomUUID(),undefined,'那另一张呢？')).reply,/无法确定另一张/u)
+      if (found) assert.match((await ask(randomUUID(),undefined,'它现在好了吗')).reply,/无法确定你指的图片/u)
       assert.equal(requests.length,before)
       // 有列表时在进度发出后模拟第二步失败，空会话在首步失败。
       metrics.snapshot()

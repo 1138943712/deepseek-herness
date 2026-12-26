@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { needsImageDetails, parseImageIntent, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
+import { followReference, needsImageDetails, parseImageIntent, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { imageDecision, routedInput, selectImage } from '../../apps/gateway/image-intent.ts'
 import { permitted } from '../../apps/gateway/image-policy.ts'
 import { imageTurn } from '../../plugins/harness/image.ts'
@@ -24,6 +24,20 @@ function noSubmission(text:string) {
     }
   }
 }
+
+test('省略对象的紧邻追问一律不转为生图，显式改图不被追问规则截获',()=>{
+  for (const text of ['它现在好了吗','它的进度呢','那它的失败原因是什么？','这张图目前怎么样了','它现在的进度']) {
+    assert.equal(followReference(text),'current',text)
+    noSubmission(text)
+  }
+  for (const text of ['另一张的失败原因呢','那另外一张图的详情','另一张的状态如何','那另一张呢？']) {
+    assert.equal(followReference(text),'other',text)
+    noSubmission(text)
+  }
+  for (const text of ['那张图改亮一点','另一张构图如何','那它的进度条改成紫色']) {
+    assert.equal(followReference(text),undefined)
+  }
+})
 
 test('仅有一份成品也不能把排除本图、指定其他会话或更早的修改请求绑定到它',()=>{
   const current={assetId:'16',sha256:'d'.repeat(64),mode:20}

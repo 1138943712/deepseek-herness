@@ -2,8 +2,8 @@ import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
-import { lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
-import { followReference, outsideLookup, type LookupFocus, type ReportTarget } from './chat-lookup.ts'
+import { followReference, lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
+import { outsideLookup, type LookupFocus, type ReportTarget } from './chat-lookup.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
@@ -116,14 +116,18 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       const revision = await activeRevision(db,employee)
       const reference = followReference(text)
       const focusKey = reference && history.previous(turn,revision)?.[reference]
-      if (reference==='other' && !focusKey) return {clarify:true as const}
-      if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
+      if (reference==='other' && !focusKey) return {clarify:'无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。'}
       const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey)
+      signal.throwIfAborted()
+      if (reference==='current' && !focusKey && candidates.length && /它|那张|这张/u.test(text)) {
+        return {clarify:'无法确定你指的图片。请说明要查当前会话的最新一条，还是上一条。'}
+      }
+      if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
       signal.throwIfAborted()
       return { rules, revision, candidates, focusKey }
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
-    if (permit.clarify) return '无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。'
+    if (permit.clarify!==undefined) return permit.clarify
     const {rules,revision,candidates,focusKey} = permit
     const pairs = textOnly || focusKey ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []

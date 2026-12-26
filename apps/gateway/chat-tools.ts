@@ -157,11 +157,13 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     return {recent,status}
   }
   function focus(target?:ReportTarget): LookupFocus | undefined {
-    if (!snapshot || plan?.notice || details.size!==1) return
+    if (!snapshot?.length || plan?.notice || details.size>1) return
     const requested = plan?.target ?? target
     if (requested==='clarify' || requested==='both') return
-    const index = details.has(1) ? 1 : 2
-    if (!details.get(index) || requested && requested!==(index===1 ? 'latest' : 'previous')) return
+    // 只列状态也能明确对象。读过详情却未找到时，列表旧项不能再作为追问依据。
+    const index = requested==='latest' ? 1 : requested==='previous' ? 2
+      : details.has(1) || snapshot.length===1 ? 1 : details.has(2) ? 2 : undefined
+    if (!index || !snapshot[index-1] || (details.size && !details.get(index))) return
     const other = snapshot[index===1 ? 1 : 0]
     return {current:taskKey(snapshot[index-1].taskId),other:other && taskKey(other.taskId)}
   }

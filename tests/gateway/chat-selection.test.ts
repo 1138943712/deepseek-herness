@@ -45,10 +45,12 @@ test('空列表直接结束，只报告本会话没有记录', async () => {
 test('追问刷新列表并重定位当前或另一条，原对象移出最近两条时不猜测',async()=>{
   const q=fixture(tasks,'查最新一张进度')
   await q.run(list('first'))
-  assert.equal(q.focus(),undefined)
+  const listed=q.focus()
+  assert.ok(listed)
   await q.run(detail('d',1))
   const anchor=q.focus()
   assert.ok(anchor?.other)
+  assert.deepEqual(listed,anchor)
   assert.doesNotMatch(JSON.stringify(anchor),/private|状态|模拟|进度/u)
   const fresh={...tasks[1],taskId:'new'}
   const shifted=fixture([fresh,tasks[0]],'它现在好了吗？',anchor.current)
@@ -139,11 +141,12 @@ test('只授予本轮列表已有且未读的序号，越权批次整体拒绝�
 })
 
 test('详情消失后不能沿用列表的成功状态，重复读取也不再访问原任务', async () => {
-  const { run, reads, report } = fixture([
+  const { run, reads, report, focus } = fixture([
     { taskId: 'private-missing', simulated: false, failed:false, status: '真实生图 · 已生成并归档' },
   ])
   await run(list('l'))
   assert.deepEqual((await run(detail('missing', 1))).progress,[{kindCode:ChatStep.Detail,index:1,found:false}])
+  assert.equal(focus(),undefined)
   const answer = report('latest')
   assert.doesNotMatch(answer, /已生成|已归档|成功|private-/u)
   assert.match(answer, /无法|没有|未查到|不可用|未找到|核对|未能/u)
