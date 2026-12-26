@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
-import { outsideLookup } from './chat-lookup.ts'
+import { followReference, outsideLookup, type LookupFocus, type ReportTarget } from './chat-lookup.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
@@ -16,8 +16,9 @@ import type { MessageKey } from '../../packages/contracts/image.ts'
 
 export interface Turn extends EventKey {
   text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string
+  previousEventKey?: string
 }
-interface Conversation { revision: string; expires: number; pairs: Pair[] }
+interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; focus?:LookupFocus }
 const maxSessions = 64
 const ttl = 30 * 60_000
 
@@ -38,7 +39,12 @@ export function recentChat(now = Date.now) {
     }
     return chat.pairs
   }
-  function add(turn: Turn, revision: string, answer: string) {
+  function previous(turn:Turn,revision:string) {
+    if (!turn.previousEventKey || !get(turn,revision).length) return
+    const chat = chats.get(index(turn))
+    if (chat?.eventKey===turn.previousEventKey) return chat.focus
+  }
+  function add(turn: Turn, revision: string, answer: string, focus?:LookupFocus) {
     if (turn.omitHistory) return
     const pairs = [...get(turn,revision), {question:turn.text, answer}].slice(-6)
     let size = 0
@@ -50,9 +56,9 @@ export function recentChat(now = Date.now) {
     chats.delete(id)
     const oldest = chats.keys().next().value
     if (oldest && chats.size >= maxSessions) chats.delete(oldest)
-    chats.set(id,{revision,pairs,expires:now()+ttl})
+    chats.set(id,{revision,pairs,expires:now()+ttl,eventKey:turn.eventKey,focus})
   }
-  return { get, add, sweep }
+  return { get, add, previous, sweep }
 }
 
 export const unavailable = 'DeepSeek 对话未完成，请核对本轮状态。系统不会自动重发。'
@@ -108,20 +114,24 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       }
       // 只比较版本，不持久化规则正文或会话历史。删除、停用或替换后不沿用旧答复。
       const revision = await activeRevision(db,employee)
+      const reference = followReference(text)
+      const focusKey = reference && history.previous(turn,revision)?.[reference]
+      if (reference==='other' && !focusKey) return {clarify:true as const}
       if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
       const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey)
       signal.throwIfAborted()
-      return { rules, revision, candidates }
+      return { rules, revision, candidates, focusKey }
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
-    const {rules,revision,candidates} = permit
-    const pairs = textOnly ? [] : history.get(turn,revision)
+    if (permit.clarify) return '无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。'
+    const {rules,revision,candidates,focusKey} = permit
+    const pairs = textOnly || focusKey ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = imageQueries(images,binding,turn.sessionKey,text)
+    const query = imageQueries(images,binding,turn.sessionKey,text,focusKey)
     const count = turn.selected ? 1 : candidates.length
-    function finish(answer: string) {
+    function finish(answer: string,target?:ReportTarget) {
       signal.throwIfAborted()
-      history.add(turn,revision,answer)
+      history.add(turn,revision,answer,query.focus(target))
       return answer
     }
     for (let step = 1; step <= maxChatSteps; step++) {
@@ -142,7 +152,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access()}),accepted)
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),follow:!!focusKey}),accepted)
       } catch {
         // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
         result = {inputTokens:null, outputTokens:null}
@@ -172,7 +182,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         continue
       }
       // 模型可能跳过工具，直接复述旧状态或要求生成。结算本步后仅提示未核实，不执行、不回写历史。
-      if (step === 1 && (result.answer || result.image) && requiresImageEvidence(text,count > 0)) {
+      if (step === 1 && (result.answer || result.image) && (focusKey || requiresImageEvidence(text,count > 0))) {
         return query.report()
       }
       if (!textOnly && result.image && turn.source && step === 1) {
@@ -180,7 +190,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
         return reply
       }
-      if (result.report) return finish(query.report(result.report.target))
+      if (result.report) return finish(query.report(result.report.target),result.report.target)
       if (result.answer) return finish(result.answer)
       break
     }

@@ -39,6 +39,26 @@ test('工作区标签对应配置，非纯文本、空输入、凭据在记忆�
   assert.equal(localNotice('请整理水杯主图清单',true,'synthetic'),undefined)
 })
 
+test('追问只匹配紧邻的本人成功消息，账户、临时排除、修订及到期切断引用',()=>{
+  let time=0
+  const cache=recentChat(()=>time)
+  const focus={current:'one',other:'two'}
+  const next={...turn,eventKey:'next',previousEventKey:turn.eventKey}
+  cache.add(turn,'active','回答',focus)
+  assert.deepEqual(cache.previous(next,'active'),focus)
+  assert.deepEqual(cache.get(next,'active'),[{question:turn.text,answer:'回答'}])
+  for(const other of [{...next,previousEventKey:'skipped'},{...next,sessionKey:'new'},
+    {...next,binding:{employeeId:'102',version:1}},{...next,binding:{employeeId:'101',version:2}},
+    {...next,omitHistory:true}]) assert.equal(cache.previous(other,'active'),undefined)
+  assert.equal(cache.previous(next,'withdrawn'),undefined)
+  cache.add(turn,'active','回答',focus)
+  cache.add(next,'active','无关话题')
+  assert.equal(cache.previous(next,'active'),undefined)
+  cache.add(turn,'active','回答',focus)
+  time+=1800000
+  assert.equal(cache.previous(next,'active'),undefined)
+})
+
 const marker = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 async function postChat(server: ReturnType<typeof createModelServer>) {
   const address = server.address()

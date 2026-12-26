@@ -13,7 +13,7 @@ const tasks = [
 const binding = { employeeId: '101', version: 7 }
 const session = 'private-session'
 
-function fixture(rows = tasks, question = '') {
+function fixture(rows = tasks, question = '', focusKey?:string) {
   const reads: string[] = []
   const queries = imageQueries<null>({
     async recentForChat(_db, who, key) {
@@ -27,9 +27,9 @@ function fixture(rows = tasks, question = '') {
       if (taskId === 'private-a') return { status: '模拟生图 · 生成中', progress: 37 }
       if (taskId === 'private-b') return { status: '真实生图 · 结果未知', reason: '结果尚未确认，请勿重复生成' }
     },
-  }, binding, session, question)
+  }, binding, session, question, focusKey)
   const run = (...calls: Call[]) => queries.run(null, { content: null, calls }, new AbortController().signal)
-  return { reads, run, report: queries.report, access:queries.access }
+  return { reads, run, report: queries.report, access:queries.access, focus:queries.focus }
 }
 
 test('空列表直接结束，只报告本会话没有记录', async () => {
@@ -40,6 +40,33 @@ test('空列表直接结束，只报告本会话没有记录', async () => {
   assert.match(done, /暂无|没有|未找到|未查到/u)
   assert.doesNotMatch(done, /两次|2 次|失败|重试/u)
   assert.deepEqual(reads, ['list'])
+})
+
+test('追问刷新列表并重定位当前或另一条，原对象移出最近两条时不猜测',async()=>{
+  const q=fixture(tasks,'查最新一张进度')
+  await q.run(list('first'))
+  assert.equal(q.focus(),undefined)
+  await q.run(detail('d',1))
+  const anchor=q.focus()
+  assert.ok(anchor?.other)
+  assert.doesNotMatch(JSON.stringify(anchor),/private|状态|模拟|进度/u)
+  const fresh={...tasks[1],taskId:'new'}
+  const shifted=fixture([fresh,tasks[0]],'它现在好了吗？',anchor.current)
+  await shifted.run(list('refresh'))
+  assert.deepEqual(shifted.access(),[2])
+  assert.match((await shifted.run(detail('update',2))).done ?? '',/^上一条.*37%/u)
+  assert.deepEqual(shifted.reads,['list','private-a'])
+  const other=fixture(tasks,'那另一张呢？',anchor.other)
+  await other.run(list('refresh'))
+  assert.deepEqual(other.access(),[2])
+  assert.match((await other.run(detail('other',2))).done ?? '',/结果未知/u)
+  for (const rows of [[fresh,tasks[0]],[]]) {
+    const lost=fixture(rows,'那另一张呢？',anchor.other)
+    assert.match((await lost.run(list('refresh'))).done ?? '',/不在/u)
+    assert.deepEqual(lost.access(),[])
+    assert.deepEqual(lost.reads,['list'])
+    assert.equal(lost.focus(),undefined)
+  }
 })
 
 test('注册表的声明和实际接受的调用一致，丢弃调用附言和重复键', () => {

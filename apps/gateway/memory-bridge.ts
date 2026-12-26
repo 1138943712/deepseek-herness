@@ -113,7 +113,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
           const selected=explicitReference(text)
           ticket.chat={binding,...event,text:selected?.instruction??text,selected: selected?.assetId,
-            refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
+            previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
         }
       }
       return ticket

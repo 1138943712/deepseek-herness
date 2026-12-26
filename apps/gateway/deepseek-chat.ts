@@ -5,7 +5,7 @@ import { chatTools, maxChatSteps, toolRequest, type ToolContext, type ToolReques
 import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
-export const chatTemplateVersion = 9
+export const chatTemplateVersion = 10
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
 export interface Completion extends Usage {
@@ -60,13 +60,16 @@ export async function completeChat(key: string, question: string, rules: string[
   const trace = context?.messages
   if (trace?.length) {
     messages[0].content = followUp
+  } else if (context?.follow) {
+    messages[0].content = '用户追问刚核实的图片。先调用 list_recent_images，再用本轮允许的序号查详情，不能沿用旧状态。'
   } else if (context && !context.access.length) {
     messages[0].content += '\n本轮只提供文字说明，不读取或推测任何图片记录。只输出 {"action":"chat","answer":"文字回答"}。'
   } else if (imageCount !== undefined) {
     if (trace) messages[0].content += '\n' + lookup
     messages[0].content += '\n' + routing + '\n本会话近期图片任务数（2 表示至少两张） ' + imageCount
   }
-  for (const {question: previous, answer} of history) {
+  // 追问由网关重新匹配对象，工具继续步骤只需要本轮问题和受限回执。
+  for (const {question: previous, answer} of trace?.length || context?.follow ? [] : history) {
     if (blockedChat(previous,key) || blockedChat(answer,key)) continue
     messages.push({role:'user',content:previous}, {role:'assistant',content:answer})
   }

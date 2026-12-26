@@ -115,9 +115,9 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
     const server = serveMemory(store,images,{chat:'fixture-key'})
     try {
       await once(server,'listening')
-      async function ask(id: string, progress?: (step: ChatProgress) => void) {
+      async function ask(id: string, progress?: (step: ChatProgress) => void, text=question) {
         const marker = randomUUID()
-        const result = await gateway('/turn',{marker,sessionId,eventId:id,text:question,pureText:true})
+        const result = await gateway('/turn',{marker,sessionId,eventId:id,text,pureText:true})
         assert.equal(result.status,204)
         return resolveChat(marker,AbortSignal.timeout(5000),progress)
       }
@@ -160,6 +160,24 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       assert.equal(followUp.at(-2).content,found ? status : empty)
       assert.equal(requests.length,found ? 4 : 2)
       assert.ok(requests.every(body=>!body.includes('已真实生成并扣费')))
+      if (found) {
+        // 首步可理解一般会话历史，查过列表后只继续发送本轮问题和结果。
+        assert.equal(JSON.parse(requests[3]).messages.length,4)
+        const again:ChatProgress[]=[]
+        const follow='那它现在好了吗？'
+        assert.deepEqual(await ask(randomUUID(),e=>again.push(e),follow),{reply:status,local:false})
+        assert.deepEqual(again,events)
+        assert.equal(requests.length,6)
+        assert.equal(JSON.parse(requests[4]).messages.length,2)
+        assert.ok(!requests[4].includes(status) && !requests[4].includes(question))
+        for (const body of requests.slice(4)) {
+          assert.doesNotMatch(body,/focusKey|previousEventKey|[a-f0-9]{64}|taskId/u)
+          assert.equal(JSON.parse(body).messages[1].content,follow)
+        }
+      }
+      const before=requests.length
+      assert.match((await ask(randomUUID(),undefined,'那另一张呢？')).reply,/无法确定另一张/u)
+      assert.equal(requests.length,before)
       // 有列表时在进度发出后模拟第二步失败，空会话在首步失败。
       metrics.snapshot()
       const failedId = randomUUID()

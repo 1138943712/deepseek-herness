@@ -1,3 +1,5 @@
+import { digest } from './memory-store.ts'
+
 export const outsideLookup = '只能查询当前会话最近两条生图记录。请回到对应会话或到“生图”面板核对原任务。'
 export type ReportTarget = 'latest' | 'previous' | 'both' | 'clarify'
 export type Ordinal = 1 | 2
@@ -5,6 +7,23 @@ export interface LookupPlan {
   target?: ReportTarget
   allowed: Ordinal[]
   notice?: string
+}
+
+/** 上一轮明确核实过的单项及同批另一项。只在本地用摘要比对，不持有历史序号或状态。 */
+export interface LookupFocus { current: string; other?: string }
+export const taskKey = (taskId:string) => digest('lookup',taskId)
+
+export function followReference(text:string) {
+  const value = text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'').replace(/[!?.。]+$/u,'')
+  if (/^(?:那|那么)?另(?:外)?一张(?:图)?(?:呢|怎么样了?|好了吗|的?进度(?:呢|如何)?|的?状态呢?)?$/u.test(value)) return 'other'
+  if (/^(?:那|那么)?(?:它|这张图?|那张图?)?(?:现在|目前)?(?:好了吗|好了没|完成了吗|怎么样了|进度呢|进度如何|出来了吗|失败原因呢|再查一下|再查一次)$/u.test(value)) return 'current'
+}
+
+export function matchFocus(key:string,rows:readonly {taskId:string}[]): LookupPlan {
+  const index = rows.findIndex(row=>taskKey(row.taskId)===key)
+  if (index === 0) return {target:'latest',allowed:[1]}
+  if (index === 1) return {target:'previous',allowed:[2]}
+  return {allowed:[],notice:'上次查询的图片已不在当前会话最近两条记录中，请在“生图”面板核对原任务。'}
 }
 
 const previous = /倒数第[二2]|上[一1][条张幅]|较早(?:的)?(?:那|这|一|1)|早一点的|前一[张条]|第[二2][张条]/u
