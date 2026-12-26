@@ -4,6 +4,7 @@ import {createServer} from 'node:http'
 import {setTimeout as delay} from 'node:timers/promises'
 import type {PoolClient} from 'pg'
 import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
+import {isChatProgress,type ChatProgress} from '../../packages/contracts/chat-progress.ts'
 import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
 import {imagePath} from '../../packages/contracts/image.ts'
 import {explicitReference,needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
@@ -15,7 +16,7 @@ import {changeMemory,readInput} from './memory-api.ts'
 import {queueReview,reviews} from './memory-review.ts'
 import {digest,memoryStore} from './memory-store.ts'
 import type {Binding,Store} from './store.ts'
-import { observe } from './monitor.ts'
+import { observe, recordCode } from './monitor.ts'
 
 interface Receipt { binding:Binding; expires:number; notice:string; inspect:boolean; refs:Reference[]; chat?:Turn }
 interface Last { scope:Scope; eventKey:string; expires:number }
@@ -120,15 +121,16 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     tickets.set(marker,result)
   }
 
-  async function context(marker:string,signal:AbortSignal,allowChat:boolean) {
+  async function context(marker:string,signal:AbortSignal,allowChat:boolean,progress?:(event:ChatProgress)=>void) {
     // 个别适配器未提供 sessionId，先于异步登记结束返回工具结果。
     const deadline=Date.now()+(allowChat?7500:2700)
-    while(!tickets.has(marker) && Date.now()<deadline) await delay(30)
+    while(!tickets.has(marker) && Date.now()<deadline) await delay(30,undefined,{signal})
+    signal.throwIfAborted()
     const ticket=tickets.get(marker)
     tickets.delete(marker)
     if(!ticket || ticket.expires<=Date.now()) throw Error('本轮已失效')
     if(allowChat && chat && ticket.chat) {
-      return {notice:await chat.respond(ticket.chat,signal),label:'',rules:[]}
+      return {notice:await chat.respond(ticket.chat,signal,progress),label:'',rules:[]}
     }
     return store.transaction(ticket.binding,async db=>{
       const memory=memoryStore(db,ticket.binding.employeeId,randomUUID())
@@ -177,14 +179,29 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         }
         const abort=new AbortController()
         res.once('close',()=>{if(!res.writableFinished) abort.abort()})
+        // 新工作区按需订阅同一请求中的进度。旧工作区仍只收到一次 JSON 答复。
+        const stream=req.headers.accept==='text/event-stream'
+        if(stream) res.setHeader('Content-Type','text/event-stream; charset=utf-8')
+        const progress=stream ? (event:ChatProgress)=>{
+          if(abort.signal.aborted) return
+          if(!isChatProgress(event)) throw Error('查询进度异常')
+          res.write('data: '+JSON.stringify({code:200,data:event,message:'已查询'})+'\n\n')
+        } : undefined
         try {
-          const context=await service.context(input.marker,abort.signal,true)
+          const context=await service.context(input.marker,abort.signal,true,progress)
+          abort.signal.throwIfAborted()
           const reply=context.notice+(context.rules.length ?
             context.label+' '+context.rules.length+' 项记忆。'+context.rules.join('、')+'。':'')
           const data={reply,local:!service.enabled}
-          res.writeHead(200).end(JSON.stringify({code:200,data,message:'已处理'}))
+          const result=JSON.stringify({code:200,data,message:'已处理'})
+          res.end(stream ? 'data: '+result+'\n\n' : result)
         } catch {
-          res.writeHead(503).end(JSON.stringify({code:50301,data:null,message:unavailable}))
+          if(res.destroyed) return
+          // 已发进度后 HTTP 状态不可改，错误终帧和监控都必须反映失败。
+          recordCode(res,50301)
+          const failure=JSON.stringify({code:50301,data:null,message:unavailable})
+          if(res.headersSent) res.end('data: '+failure+'\n\n')
+          else res.writeHead(503,{'Content-Type':'application/json'}).end(failure)
         }
       } else if(req.url==='/turn' && fields(input,['sessionId','eventId','text','marker','pureText']) &&
         typeof input.pureText==='boolean' &&
@@ -199,7 +216,8 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       } else throw Error()
     })().catch(()=>{
       req.resume()
-      res.writeHead(403).end()
+      if(res.headersSent) res.destroy()
+      else res.writeHead(403).end()
     })
   }).listen(socket)
 }

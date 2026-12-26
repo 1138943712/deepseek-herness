@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
+import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
@@ -87,7 +88,7 @@ const accepted = (result: Completion) => !!(result.answer || result.image || res
 
 export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch) {
   const history = recentChat()
-  async function respond(turn: Turn, client: AbortSignal): Promise<string> {
+  async function respond(turn: Turn, client: AbortSignal, progress?: (event: ChatProgress) => void): Promise<string> {
     const signal = AbortSignal.any([client, AbortSignal.timeout(50_000)])
     const { binding, eventKey, text } = turn
     const employee = binding.employeeId
@@ -150,6 +151,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           return output
         })
         if (!replies) return changed
+        // 事务提交后才通知工作区。查询过程不作为对话历史送回模型。
+        for (const event of replies.progress) if (!signal.aborted) progress?.(event)
         if (replies.done) return finish(replies.done)
         trace.push(...replies.messages)
         continue

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ChatStep } from '../../packages/contracts/chat-progress.ts'
 import { imageQueries, type ToolRequest } from '../../apps/gateway/chat-tools.ts'
 
 type Call = ToolRequest['calls'][number]
@@ -44,7 +45,10 @@ test('空列表直接结束，只报告本会话没有记录', async () => {
 test('按目标展示混合模式，详情替代列表旧状态，未知结果不补百分比或推断费用', async () => {
   const { run, report, reads } = fixture()
   await run(list('l'))
-  const { messages, done } = await run(detail('a', 1), detail('b', 2))
+  const { messages, done, progress } = await run(detail('a', 1), detail('b', 2))
+  assert.deepEqual(progress,[
+    {kindCode:ChatStep.Detail,index:1,found:true},{kindCode:ChatStep.Detail,index:2,found:true},
+  ])
   assert.equal(done, undefined)
   assert.deepEqual(messages.flatMap(m => m.role === 'tool' ? [m.tool_call_id] : []), ['a', 'b'])
   const first = report('latest'), second = report('previous'), both = report('both')
@@ -83,7 +87,7 @@ test('详情消失后不能沿用列表的成功状态，重复读取也不再�
     { taskId: 'private-missing', simulated: false, status: '真实生图 · 已生成并归档' },
   ])
   await run(list('l'))
-  await run(detail('missing', 1))
+  assert.deepEqual((await run(detail('missing', 1))).progress,[{kindCode:ChatStep.Detail,index:1,found:false}])
   const answer = report('latest')
   assert.doesNotMatch(answer, /已生成|已归档|成功|private-/u)
   assert.match(answer, /无法|没有|未查到|不可用|未找到|核对|未能/u)

@@ -1,4 +1,5 @@
 import { fields, record } from '../../packages/contracts/memory.ts'
+import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Binding } from './store.ts'
 
@@ -97,9 +98,10 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     const size = snapshot.length
     return indexes.filter(index => index <= size && !details.has(index))
   }
-  async function query(db: Db, call: ToolCall) {
+  async function query(db: Db, call: ToolCall, progress: ChatProgress[]) {
     if (call.name === list) {
       snapshot = await images.recentForChat(db, binding, sessionKey)
+      progress.push({ kindCode: ChatStep.List, count: snapshot.length })
       return { items: snapshot.map(({ status }, i) => ({ index: i + 1, status })) }
     }
     const { index } = call
@@ -107,6 +109,7 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     if (!task) throw Error('本轮没有该图片记录')
     const result = await images.statusForChat(db, binding, sessionKey, task.taskId)
     details.set(index,result)
+    progress.push({ kindCode: ChatStep.Detail, index, found: result !== undefined })
     if (result) {
       const { status, progress, reason } = result
       return { index, status, progress, reason }
@@ -136,6 +139,7 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
   }
   async function run(db: Db, request: ToolRequest, signal: AbortSignal) {
     if (!permitted(access(),request.calls)) throw Error('本轮未开放该查询')
+    const progress: ChatProgress[] = []
     const messages: ToolMessage[] = [{
       role: 'assistant',
       content: request.content,
@@ -145,10 +149,10 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     }]
     for (const call of request.calls) {
       signal.throwIfAborted()
-      const result = await query(db, call)
+      const result = await query(db, call, progress)
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
     }
-    return { messages, done: snapshot?.length === 0 ? report() : undefined }
+    return { messages, progress, done: snapshot?.length === 0 ? report() : undefined }
   }
   return { run, report, access }
 }

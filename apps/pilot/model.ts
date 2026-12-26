@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { imageReply, imageToolName } from '../../plugins/harness/image.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
+import { chatData, ChatStep, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
 import { httpOutcome, metrics } from './monitor.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
@@ -110,18 +111,22 @@ function fail(response: ServerResponse, status: number): void {
   response.end(JSON.stringify({ error: { message: '工作区模型入口拒绝了该请求。' } }))
 }
 
-type Resolve = (marker: string, signal: AbortSignal) => Promise<{ reply: string; local: boolean }>
+type Resolve = (marker: string, signal: AbortSignal, progress?: (event: ChatProgress) => void) => Promise<ChatReply>
 const interrupted = '无法核实本轮对话结果，系统不会自动重发。'
 
 /** 仅递交一次性标识。工作区不能指派员工、模型、服务地址或任意待外发的历史。 */
-export const resolveChat: Resolve = async (marker,signal) => {
-  const result = await gateway('/api/v1/chat',{marker},signal)
-  const body: unknown = JSON.parse(result.body)
-  if (result.status === 200 && isObject(body) && body.code === 200 && isObject(body.data)
-    && typeof body.data.reply === 'string' && typeof body.data.local === 'boolean') {
-    return { reply:body.data.reply, local:body.data.local }
-  }
-  throw Error('无法核实本轮对话结果')
+export const resolveChat: Resolve = async (marker,signal,progress) => {
+  const result = await gateway('/api/v1/chat',{marker},signal,progress)
+  if (result.status !== 200) throw Error(interrupted)
+  const data = chatData(JSON.parse(result.body))
+  if (!('reply' in data)) throw Error(interrupted)
+  return data
+}
+
+function progressText(event: ChatProgress): string {
+  if (event.kindCode === ChatStep.List) return '查询生图记录 · 找到 ' + event.count + ' 条'
+  const target = event.index === 1 ? '最新一条' : '上一条'
+  return '核对' + target + '详情 · ' + (event.found ? '已查到' : '暂时无法核实')
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, firstContent: () => void,
@@ -147,6 +152,18 @@ async function handle(request: IncomingMessage, response: ServerResponse, firstC
   if (!isObject(body) || !Array.isArray(body.messages) || !body.messages.every(isObject)
     || body.stream === false) return fail(response, 400)
   const delta = reply(body.messages, entries(body.tools))
+  const id = `chatcmpl-${randomUUID()}`
+  const meta = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'local-chat' }
+  // 每个增量归入同一条助手消息。只发可读文本，不触发宿主的工具执行或内部推理展示。
+  function send(part: Fields) {
+    if (!response.headersSent) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+      part = { role:'assistant',...part }
+      if (part.content || part.tool_calls) firstContent()
+    }
+    const chunk = { ...meta, choices: [{ index: 0, delta:part, finish_reason:null }] }
+    response.write(`data: ${JSON.stringify(chunk)}\n\n`)
+  }
   // 仅使用最新的宿主动态上下文。规则不写入系统提示历史，旧消息中相同格式的标记不可重复兑换。
   if (typeof delta.content==='string' && delta.content.startsWith('本地模拟对话完成。')) {
     const snapshot=body.messages.findLast(message=>{
@@ -160,23 +177,26 @@ async function handle(request: IncomingMessage, response: ServerResponse, firstC
     if (resolve && marker) {
       const abort = new AbortController()
       response.once('close', () => { if (!response.writableFinished) abort.abort() })
+      let queries = 0
       try {
-        const {reply,local} = await resolve(marker,abort.signal)
+        const {reply,local} = await resolve(marker,abort.signal,event=>{
+          abort.signal.throwIfAborted()
+          send({content:'> ' + progressText(event) + '  \n'})
+          queries++
+        })
         delta.content = local ? delta.content + reply : reply
+        if (queries) delta.content = '> 共调用 ' + queries + ' 次工具\n\n' + delta.content
       } catch {
-        delta.content = interrupted
+        delta.content = (queries ? '> 已记录 ' + queries + ' 次工具调用\n\n' : '') + interrupted
       }
     } else if (resolve) delta.content = interrupted
   } else if (resolve && delta.content === plainReply) {
     delta.content = '请从已登录的工作区发送消息。'
   }
-  const id = `chatcmpl-${randomUUID()}`
-  const meta = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'local-chat' }
-  response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-  const first = { ...meta, choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] }
+  if (response.destroyed) return
+  send(delta)
   const last = { ...meta, choices: [{ index: 0, delta: {}, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }
-  if (delta.content || delta.tool_calls) firstContent()
-  response.end(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(last)}\n\ndata: [DONE]\n\n`)
+  response.end(`data: ${JSON.stringify(last)}\n\ndata: [DONE]\n\n`)
 }
 
 /** 本机 OpenAI 兼容入口。工具由本机选择，模型返回值仅作为文字。未注入解析器的测试进程不外发。 */

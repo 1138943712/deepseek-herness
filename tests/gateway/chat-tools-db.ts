@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mock } from 'node:test'
+import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { chatService } from '../../apps/gateway/chat-service.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { serveMemory } from '../../apps/gateway/memory-bridge.ts'
@@ -115,11 +116,11 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
     const server = serveMemory(store,images,{chat:'fixture-key'})
     try {
       await once(server,'listening')
-      async function ask(id: string) {
+      async function ask(id: string, progress?: (step: ChatProgress) => void) {
         const marker = randomUUID()
         const result = await gateway('/turn',{marker,sessionId,eventId:id,text:question,pureText:true})
         assert.equal(result.status,204)
-        return resolveChat(marker,AbortSignal.timeout(5000))
+        return resolveChat(marker,AbortSignal.timeout(5000),progress)
       }
       const found = binding === a.binding
       assert.deepEqual(await ask(eventId),{reply:found ? status : empty,local:false})
@@ -153,9 +154,13 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       assert.deepEqual(usage.rows,requests.map((_,i)=>({
         step_no:i+1,status_code:20,input_tokens:51+i,output_tokens:4,
       })))
-      assert.deepEqual(await ask(randomUUID()),{
+      const events: ChatProgress[] = []
+      assert.deepEqual(await ask(randomUUID(),event=>events.push(event)),{
         reply:found ? status : empty,local:false,
       })
+      assert.deepEqual(events,found ? [
+        {kindCode:ChatStep.List,count:1},{kindCode:ChatStep.Detail,index:1,found:true},
+      ] : [{kindCode:ChatStep.List,count:0}])
       const followUp = JSON.parse(requests[usage.rows.length]).messages
       assert.equal(followUp.filter((item:{role:string})=>item.role==='tool').length,0)
       assert.equal(followUp.at(-2).content,found ? status : empty)
@@ -166,5 +171,5 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       await server[Symbol.asyncDispose]()
     }
   }
-  console.info('PASS 普通对话按两个账号的列表结果分别继续查详情和直接结束，逐步计量，重复事件零重发')
+  console.info('PASS 私有套接字兼容 JSON 和流式进度，双账号分别查详情和空列表结束，逐步计量，重复事件零重发')
 }
