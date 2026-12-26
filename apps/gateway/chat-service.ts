@@ -114,7 +114,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const {rules,revision,candidates} = permit
     const pairs = history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = imageQueries(images,binding,turn.sessionKey)
+    const query = imageQueries(images,binding,turn.sessionKey,text)
     const count = turn.selected ? 1 : candidates.length
     function finish(answer: string) {
       signal.throwIfAborted()

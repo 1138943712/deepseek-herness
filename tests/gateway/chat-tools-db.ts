@@ -56,31 +56,27 @@ export async function checkChatSnapshot({store,binding}: Account, sessionId: str
   const queued = '模拟生图 · 已登记，等待提交'
   assert.equal(lists.mock.callCount(),1)
   assert.equal(details.mock.callCount(),older.reason ? 1 : 0)
-  assert.equal(requests.length,older.reason ? 3 : 2)
+  assert.equal(requests.length,older.reason ? 2 : 1)
   for (const [step,body] of requests.entries()) {
     const {messages,tool_choice} = JSON.parse(body)
     assert.equal(tool_choice,'auto')
     const tools = JSON.parse(body).tools
     assert.equal(tools.length,1)
     assert.equal(tools[0].function.name,step ? 'get_image_status' : 'list_recent_images')
-    if (step) assert.deepEqual(tools[0].function.parameters.properties.index.enum,step === 1 ? [1,2] : [1])
+    if (step) assert.deepEqual(tools[0].function.parameters.properties.index.enum,[2])
     assert.deepEqual(messages[1],{role:'user',content:text})
     assert.ok(![sessionKey,eventKey,privateInstruction,'不可外发的模拟指令'].some(value=>body.includes(value)))
     assert.doesNotMatch(body,/taskId|assetId|employeeId|[a-f0-9]{8}-[a-f0-9]{4}-/u)
   }
   assert.equal(JSON.parse(requests[0]).messages.length,2)
-  const second = JSON.parse(requests[1]).messages
-  assert.deepEqual(second.slice(2),[
-    {role:'assistant',content:null,tool_calls:[list]},
-    {role:'tool',tool_call_id:list.id,content:JSON.stringify({items:[{index:1,status:queued},{index:2,status:older.status}]})},
-  ])
   if (older.reason) {
-    assert.ok(!requests[1].includes(older.reason))
-    assert.deepEqual(JSON.parse(requests[2]).messages,[...second,
-      {role:'assistant',content:null,tool_calls:[call('detail','get_image_status',{index:2})]},
-      {role:'tool',tool_call_id:'detail',content:JSON.stringify({index:2,...older})},
+    const second = JSON.parse(requests[1]).messages
+    assert.deepEqual(second.slice(2),[
+      {role:'assistant',content:null,tool_calls:[list]},
+      {role:'tool',tool_call_id:list.id,content:JSON.stringify({items:[{index:1,status:queued},{index:2,status:older.status}]})},
     ])
-    assert.equal(reply,'上一条 · '+older.status+'。'+older.reason+'。')
+    assert.ok(!requests[1].includes(older.reason))
+    assert.equal(reply,'最新一条 · '+queued+'\n上一条 · '+older.status+'。'+older.reason+'。')
   } else {
     assert.equal(reply,'最新一条 · '+queued+'\n上一条 · '+queued)
   }
@@ -128,7 +124,7 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       const found = binding === a.binding
       assert.deepEqual(await ask(eventId),{reply:found ? status : empty,local:false})
       assert.match((await ask(eventId)).reply,/不会重复提交/u)
-      assert.equal(requests.length,found ? 3 : 1)
+      assert.equal(requests.length,found ? 2 : 1)
       const first = JSON.parse(requests[0])
       assert.equal(first.messages.at(-1).content,question)
       assert.equal(first.tool_choice,'auto')
@@ -139,12 +135,7 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
         const second = JSON.parse(requests[1])
         assert.doesNotMatch(second.messages[0].content,/action":"create/u)
         assert.deepEqual(second.tools[0].function.parameters.properties.index.enum,[1])
-        assert.equal(JSON.parse(requests[2]).tool_choice,'none')
-        assert.equal(JSON.parse(requests[2]).tools,undefined)
         assert.deepEqual(second.messages.slice(1),messages.slice(1))
-        assert.deepEqual(JSON.parse(requests[2]).messages,[...second.messages,
-          {role:'assistant',content:null,tool_calls:[detail]},
-          {role:'tool',tool_call_id:detail.id,content:JSON.stringify({index:1,status})}])
       }
       for (const body of requests) {
         assert.ok(!body.includes(sessionId) && !body.includes(eventId))
@@ -167,7 +158,7 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       const followUp = JSON.parse(requests[usage.rows.length]).messages
       assert.equal(followUp.filter((item:{role:string})=>item.role==='tool').length,0)
       assert.equal(followUp.at(-2).content,found ? status : empty)
-      assert.equal(requests.length,found ? 6 : 2)
+      assert.equal(requests.length,found ? 4 : 2)
       assert.ok(requests.every(body=>!body.includes('已真实生成并扣费')))
       // 有列表时在进度发出后模拟第二步失败，空会话在首步失败。
       metrics.snapshot()

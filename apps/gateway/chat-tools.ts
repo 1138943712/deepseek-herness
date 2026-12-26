@@ -2,13 +2,13 @@ import { fields, record } from '../../packages/contracts/memory.ts'
 import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Binding } from './store.ts'
+import { lookupPlan, type LookupPlan, type Ordinal, type ReportTarget } from './chat-lookup.ts'
 
 export const maxChatSteps = 5
 const list = 'list_recent_images'
 const detail = 'get_image_status'
 
 const indexes = [1, 2] as const
-type Ordinal = typeof indexes[number]
 type Access = 'list' | readonly Ordinal[]
 export interface ToolContext { messages: ToolMessage[]; access: Access }
 
@@ -112,7 +112,6 @@ export function toolRequest(message: Record<string, unknown>, key: string, conte
   if (checked) return { content: null, calls: checked }
 }
 
-export type ReportTarget = 'latest' | 'previous' | 'both' | 'clarify'
 type Recent = ReturnType<ImageApi['recentForChat']>
 type Detail = ReturnType<ImageApi['statusForChat']>
 interface ImageReader<Db> {
@@ -121,18 +120,19 @@ interface ImageReader<Db> {
 }
 
 /** 序号和缓存仅在本轮有效。详情覆盖列表中的旧状态，查不到详情也不能再沿用旧状态。 */
-export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sessionKey: string) {
+export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sessionKey: string, question = '') {
   let snapshot: Awaited<Recent> | undefined
+  let plan: LookupPlan | undefined
   const details = new Map<number, Awaited<Detail>>()
   const usedIds = new Set<string>()
   function access(): Access {
-    if (!snapshot) return 'list'
-    const size = snapshot.length
-    return indexes.filter(index => index <= size && !details.has(index))
+    if (!plan) return 'list'
+    return plan.allowed.filter(index => !details.has(index))
   }
   function readers(db: Db, progress: ChatProgress[]): ReadActions {
     async function recent() {
       snapshot = await images.recentForChat(db, binding, sessionKey)
+      plan = lookupPlan(question,snapshot)
       progress.push({ kindCode: ChatStep.List, count: snapshot.length })
       return { items: snapshot.map(({ status }, i) => ({ index: i + 1, status })) }
     }
@@ -150,17 +150,22 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     }
     return {recent,status}
   }
-  // 模型决定继续查什么、向用户展示哪一条。模式、进度和原因只采用本人实际回执。
+  // 明确指定的目标优先。模式、进度和原因只采用本人实际回执。
   function report(target?: ReportTarget) {
     const rows = snapshot
     if (!rows) return '暂时无法核实当前会话的生图记录，请在“生图”面板查看原任务。'
     if (!rows.length) return '当前会话暂无生图记录。可以回到发起生图的会话查询，或在“生图”面板查看历史任务。'
+    if (plan?.notice) return plan.notice
+    target = plan?.target ?? target
     if (target === 'clarify' && rows.length > 1) return '要查最新一条生图记录，还是上一条？'
     const line = (index: number) => {
       const item = rows[index - 1]
       if (!item) return '当前会话没有对应的生图记录，请核对所指图片。'
       const prefix = rows.length === 1 ? '' : index === 1 ? '最新一条 · ' : '上一条 · '
-      if (!details.has(index)) return prefix + item.status
+      if (!details.has(index)) {
+        const pending = plan?.allowed.some(n=>n===index) && /具体|原因|为什么|详情|百分比/u.test(question)
+        return prefix + item.status + (pending ? '（仅查到列表，详情尚未核实）' : '')
+      }
       const result = details.get(index)
       if (!result) return prefix + '暂时无法核实详情，请在“生图”面板查看原任务。'
       const progress = result.progress === undefined ? '' : '（' + result.progress + '%）'
@@ -189,7 +194,8 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
       const result = call.name === list ? await registry[list].read(actions) : await registry[detail].read(actions,call.index)
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
     }
-    return { messages, progress, done: snapshot?.length === 0 ? report() : undefined }
+    const done = snapshot?.length === 0 || plan?.notice || ((plan?.target || snapshot?.length===1) && !access().length)
+    return { messages, progress, done: done ? report() : undefined }
   }
   return { run, report, access }
 }

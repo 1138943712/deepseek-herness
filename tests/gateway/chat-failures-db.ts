@@ -54,7 +54,7 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
     {scenario: '第二步服务错误', statuses: [Completed, Unconfirmed]},
     {scenario: '工具后要求生图', statuses: [Completed, Unconfirmed]},
     {scenario: '更换调用号重复查列表', statuses: [Completed, Unconfirmed]},
-    {scenario: '更换调用号重复查详情', statuses: [Completed, Completed, Unconfirmed]},
+    {scenario: '单条详情查完立即结束', statuses: [Completed, Completed]},
     {scenario: '未查列表先查详情', statuses: [Unconfirmed]},
     {scenario: '只有一条却查第二条', statuses: [Completed, Unconfirmed]},
     {scenario: '收到首步回执时取消', statuses: [Completed]},
@@ -86,7 +86,7 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
         return Response.json({usage, choices: [{finish_reason: 'stop', message: {role: 'assistant', content}}]})
       }
       const outside = scenario === '只有一条却查第二条'
-      const detail = scenario === '未查列表先查详情' || (outside || scenario === '更换调用号重复查详情') && step > 1
+      const detail = scenario === '未查列表先查详情' || (outside || scenario === '单条详情查完立即结束') && step > 1
       const fn = detail ? {name:'get_image_status',arguments:JSON.stringify({index:outside ? 2 : 1})}
         : {name:'list_recent_images',arguments:'{}'}
       const call = {id: 'query_' + step, type:'function', function:fn}
@@ -107,6 +107,7 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
     })
     if (scenario.endsWith('取消')) await assert.rejects(result, {name:'AbortError'})
     else if (scenario === '列表进度写入失败') await assert.rejects(result, /连接已关闭/u)
+    else if (scenario === '单条详情查完立即结束') assert.equal(await result,'模拟生图 · 已生成并归档')
     else await assert.rejects(result, {message:unavailable}, scenario)
     if (statuses.length) assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
     assert.deepEqual(choices, statuses.map((_, i) => i === 2 ? 'none' : 'auto'), scenario)

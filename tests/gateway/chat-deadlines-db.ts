@@ -39,7 +39,7 @@ async function setup(store: Store, binding: Binding, continuation: boolean) {
     throw Error('请求未如期取消')
   }
   const chat = chatService(store,'synthetic-key',{
-    ...images, recentForChat:async()=>[{taskId:'1',simulated:true,status:'模拟生图 · 处理中'}],
+    ...images, recentForChat:async()=>[{taskId:'1',simulated:true,failed:false,status:'模拟生图 · 处理中'}],
   },provider)
   async function check(key: string, expected: number[]) {
     const result = await store.transaction(binding,db=>db.query(

@@ -7,13 +7,13 @@ type Call = ToolRequest['calls'][number]
 const list = (id: string): Call => ({ id, name: 'list_recent_images' })
 const detail = (id: string, index: 1 | 2): Call => ({ id, name: 'get_image_status', index })
 const tasks = [
-  { taskId: 'private-a', simulated: true, status: '模拟生图 · 已登记，等待提交' },
-  { taskId: 'private-b', simulated: false, status: '真实生图 · 生成中' },
+  { taskId: 'private-a', simulated: true, failed: false, status: '模拟生图 · 已登记，等待提交' },
+  { taskId: 'private-b', simulated: false, failed: false, status: '真实生图 · 生成中' },
 ]
 const binding = { employeeId: '101', version: 7 }
 const session = 'private-session'
 
-function fixture(rows = tasks) {
+function fixture(rows = tasks, question = '') {
   const reads: string[] = []
   const queries = imageQueries<null>({
     async recentForChat(_db, who, key) {
@@ -27,7 +27,7 @@ function fixture(rows = tasks) {
       if (taskId === 'private-a') return { status: '模拟生图 · 生成中', progress: 37 }
       if (taskId === 'private-b') return { status: '真实生图 · 结果未知', reason: '结果尚未确认，请勿重复生成' }
     },
-  }, binding, session)
+  }, binding, session, question)
   const run = (...calls: Call[]) => queries.run(null, { content: null, calls }, new AbortController().signal)
   return { reads, run, report: queries.report, access:queries.access }
 }
@@ -113,7 +113,7 @@ test('只授予本轮列表已有且未读的序号，越权批次整体拒绝�
 
 test('详情消失后不能沿用列表的成功状态，重复读取也不再访问原任务', async () => {
   const { run, reads, report } = fixture([
-    { taskId: 'private-missing', simulated: false, status: '真实生图 · 已生成并归档' },
+    { taskId: 'private-missing', simulated: false, failed:false, status: '真实生图 · 已生成并归档' },
   ])
   await run(list('l'))
   assert.deepEqual((await run(detail('missing', 1))).progress,[{kindCode:ChatStep.Detail,index:1,found:false}])
@@ -152,4 +152,60 @@ test('两条记录可请用户澄清，只有一条时不能把上一条误指�
   assert.doesNotMatch(previous, /已登记|模拟生图|private-/u)
   assert.match(previous, /没有|暂无|核对|未找到/u)
   assert.deepEqual(one.reads, ['list'])
+})
+
+test('限定较早一张，防止模型查错或提前结束时切换目标', async () => {
+  for (const question of ['最近两张里较早的那张是什么进度？','查倒数第二张的具体进度','只查上一张的详情']) {
+    const {run,reads,report,access} = fixture(tasks,question)
+    assert.equal((await run(list('l'))).done,undefined)
+    assert.deepEqual(access(),[2])
+    assert.match(report('latest'),/^上一条/u)
+    await assert.rejects(run(detail('wrong',1)))
+    assert.deepEqual(reads,['list'])
+    const done = (await run(detail('ok',2))).done
+    assert.match(done ?? '',/^上一条.*真实生图.*结果未知/u)
+    assert.doesNotMatch(done ?? '',/最新一条|模拟生图/u)
+  }
+  const one = fixture([tasks[0]],'上一张的详情')
+  assert.match((await one.run(list('l'))).done ?? '',/没有对应/u)
+  assert.deepEqual(one.access(),[])
+  const old = fixture(tasks,'倒数第三张的状态')
+  assert.match((await old.run(list('l'))).done ?? '',/只能查询当前会话最近两条/u)
+  assert.deepEqual(old.access(),[])
+})
+
+test('仅概览及按失败条件查详情，未知状态不推断为失败', async () => {
+  const rows = [{...tasks[0],status:'真实生图 · 结果未知'},tasks[1]]
+  for (const question of ['最近两张只列状态','两张图有失败的再查原因，否则只列状态']) {
+    const {run,reads,access} = fixture(rows,question)
+    const first = await run(list('l'))
+    assert.match(first.done ?? '',/结果未知.*\n上一条.*生成中/u)
+    assert.deepEqual(access(),[])
+    await assert.rejects(run(detail('guess',1)))
+    assert.deepEqual(reads,['list'])
+  }
+  const {run,access,report} = fixture([rows[0],{...rows[1],failed:true,status:'真实生图 · 失败'}],
+    '两张图有失败的再查原因，否则只列状态')
+  await run(list('l'))
+  assert.deepEqual(access(),[2])
+  assert.match(report('previous'),/结果未知.*\n上一条.*详情尚未核实/u)
+  // 详情变为未知后，以新状态覆盖原列表，保留另一条概览。
+  const {done} = await run(detail('check',2))
+  assert.match(done ?? '',/结果未知.*\n上一条.*结果未知/u)
+  assert.doesNotMatch(done ?? '',/失败/u)
+})
+
+test('两张都查具体进度时允许分步或同批执行，齐备后直接完成', async () => {
+  for (const parallel of [true,false]) {
+    const {run,access} = fixture(tasks,'最近两张图都查具体进度，有失败的告诉我原因')
+    await run(list('records'))
+    assert.deepEqual(access(),[1,2])
+    if (!parallel) {
+      assert.equal((await run(detail('second',2))).done,undefined)
+      assert.deepEqual(access(),[1])
+    }
+    const result = parallel ? await run(detail('second',2),detail('first',1)) : await run(detail('first',1))
+    assert.match(result.done ?? '',/^最新一条.*37%.*\n上一条.*未知/u)
+    assert.deepEqual(access(),[])
+  }
 })

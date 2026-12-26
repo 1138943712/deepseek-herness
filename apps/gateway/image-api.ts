@@ -101,6 +101,7 @@ async function recentForChat(db: PoolClient, who: Binding, sessionKey: string) {
   const tasks = await chatTasks(db, who, sessionKey)
   return tasks.map(task => ({
     taskId: task.taskId, simulated: task.executionModeCode === ImageMode.Mock, status: describeForChat(task).status,
+    failed: !task.frozenAt && task.stageCode === ImageStage.Finished && task.resultCode === ImageResult.Failed,
   }))
 }
 

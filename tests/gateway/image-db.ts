@@ -784,7 +784,8 @@ async function chatImageIsolation(first: Store, second: Store) {
     const detail = owner === a ? {status:'模拟生图 · 失败',reason:'素材格式或尺寸不符合要求'} : {status:queued}
     await store.transaction(who,async db=>{
       assert.deepEqual(await api.recentForChat(db,who,session),[
-        {taskId:own,simulated:true,status:queued},{taskId:shared,simulated:true,status:detail.status},
+        {taskId:own,simulated:true,failed:false,status:queued},
+        {taskId:shared,simulated:true,failed:owner===a,status:detail.status},
       ])
       assert.equal(await api.statusForChat(db,who,session,other.own),undefined)
       assert.equal(await api.statusForChat(db,who,digest('other'),own),undefined)
@@ -793,7 +794,8 @@ async function chatImageIsolation(first: Store, second: Store) {
     await checkChatSnapshot({store,binding:who},sessionId,text,detail,()=>store.transaction(who,async db=>{
       const latest = await registerImage(db,who,{...input(),sessionId},policy(),true)
       assert.deepEqual(await api.recentForChat(db,who,session),[
-        {taskId:latest.task.taskId,simulated:true,status:queued},{taskId:own,simulated:true,status:queued},
+        {taskId:latest.task.taskId,simulated:true,failed:false,status:queued},
+        {taskId:own,simulated:true,failed:false,status:queued},
       ])
       assert.deepEqual(await api.statusForChat(db,who,session,shared),detail)
     }))
