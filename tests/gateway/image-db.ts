@@ -27,7 +27,7 @@ import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, ImageTemplate, imagePath, isImageTask,
   type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
 import { analyze } from '../../packages/contracts/memory-rules.ts'
-import { checkChatTools } from './chat-tools-db.ts'
+import { checkChatSnapshot, checkChatTools } from './chat-tools-db.ts'
 import { chatFailures } from './chat-failures-db.ts'
 
 let stage = '检查隔离环境'
@@ -780,22 +780,24 @@ async function chatImageIsolation(first: Store, second: Store) {
     const {store,who,own} = owner
     const other = owner === a ? b : a
     const api = imageApi(store,()=>assert.fail('只读工具不得触发新任务'))
+    const detail = owner === a ? {status:'模拟生图 · 失败',reason:'素材格式或尺寸不符合要求'} : {status:queued}
     await store.transaction(who,async db=>{
-      const detail = owner === a ? {status:'模拟生图 · 失败',reason:'素材格式或尺寸不符合要求'} : {status:queued}
       assert.deepEqual(await api.recentForChat(db,who,session),[
         {taskId:own,simulated:true,status:queued},{taskId:shared,simulated:true,status:detail.status},
       ])
       assert.equal(await api.statusForChat(db,who,session,other.own),undefined)
       assert.equal(await api.statusForChat(db,who,digest('other'),own),undefined)
       assert.deepEqual(await api.recentForChat(db,who,digest('other')),[])
+    })
+    await checkChatSnapshot({store,binding:who},sessionId,text,detail,()=>store.transaction(who,async db=>{
       const latest = await registerImage(db,who,{...input(),sessionId},policy(),true)
       assert.deepEqual(await api.recentForChat(db,who,session),[
         {taskId:latest.task.taskId,simulated:true,status:queued},{taskId:own,simulated:true,status:queued},
       ])
       assert.deepEqual(await api.statusForChat(db,who,session,shared),detail)
-    })
+    }))
   }
-  console.info('PASS 两个只读工具同号隔离、会话隔离、稳定序号和脱敏状态')
+  console.info('PASS 双账号同号隔离，模拟模型按列表查失败原因或直接回答，新任务插入后仍命中原第二条')
 }
 
 async function quotaDrill(first:Store,second:Store,phase:string) {

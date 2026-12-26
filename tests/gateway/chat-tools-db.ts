@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mock } from 'node:test'
+import { chatService } from '../../apps/gateway/chat-service.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { serveMemory } from '../../apps/gateway/memory-bridge.ts'
-import { digest } from '../../apps/gateway/memory-store.ts'
+import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import type { Binding, Store } from '../../apps/gateway/store.ts'
 import { resolveChat } from '../../apps/pilot/model.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
@@ -14,6 +15,69 @@ interface Account { store: Store; binding: Binding }
 
 function call(id: string, name: string, args: object) {
   return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } }
+}
+
+/** 同一问题根据列表选择不同操作。模拟模型读完列表后，另一条任务挤掉原本的第二条。 */
+export async function checkChatSnapshot({store,binding}: Account, sessionId: string, privateInstruction: string,
+  older: {status:string; reason?:string}, insertNewer: () => Promise<void>) {
+  const sessionKey = digest('chat',sessionId)
+  const eventKey = digest('chat',sessionId,randomUUID())
+  await store.transaction(binding,async db => {
+    const memory = memoryStore(db,binding.employeeId,randomUUID())
+    await memory.lock()
+    assert.ok(await memory.claim({sessionKey,eventKey}))
+  })
+  const text = '帮我查最近两张图，有失败的就核实原因，否则只列状态。'
+  const requests: string[] = []
+  const list = call('list','list_recent_images',{})
+  const provider: typeof fetch = async (_, init) => {
+    const raw = String(init?.body)
+    requests.push(raw)
+    const last = JSON.parse(raw).messages.at(-1)
+    let next
+    if (last.role === 'user') next = list
+    if (last.tool_call_id === list.id) {
+      const failed = JSON.parse(last.content).items.find((row: {status:string}) => row.status.endsWith('失败'))
+      await insertNewer()
+      if (failed) next = call('detail','get_image_status',{index:failed.index})
+    }
+    const target = last.tool_call_id === 'detail' ? 'previous' : 'both'
+    const message = next ? {role:'assistant',content:null,tool_calls:[next]}
+      : {role:'assistant',content:JSON.stringify({action:'report',target})}
+    return Response.json({choices:[{message,finish_reason:next ? 'tool_calls' : 'stop'}]})
+  }
+  const images = imageApi(store,()=>assert.fail('查图不能唤醒生图'))
+  const lists = mock.method(images,'recentForChat')
+  const details = mock.method(images,'statusForChat')
+  const chat = chatService(store,'fixture-key',images,provider)
+  const reply = await chat.respond({binding,sessionKey,eventKey,text,refs:[],omitHistory:true},AbortSignal.timeout(5000))
+  const queued = '模拟生图 · 已登记，等待提交'
+  assert.equal(lists.mock.callCount(),1)
+  assert.equal(details.mock.callCount(),older.reason ? 1 : 0)
+  assert.equal(requests.length,older.reason ? 3 : 2)
+  for (const body of requests) {
+    const {messages,tool_choice} = JSON.parse(body)
+    assert.equal(tool_choice,'auto')
+    assert.deepEqual(messages[1],{role:'user',content:text})
+    assert.ok(![sessionKey,eventKey,privateInstruction,'不可外发的模拟指令'].some(value=>body.includes(value)))
+    assert.doesNotMatch(body,/taskId|assetId|employeeId|[a-f0-9]{8}-[a-f0-9]{4}-/u)
+  }
+  assert.equal(JSON.parse(requests[0]).messages.length,2)
+  const second = JSON.parse(requests[1]).messages
+  assert.deepEqual(second.slice(2),[
+    {role:'assistant',content:null,tool_calls:[list]},
+    {role:'tool',tool_call_id:list.id,content:JSON.stringify({items:[{index:1,status:queued},{index:2,status:older.status}]})},
+  ])
+  if (older.reason) {
+    assert.ok(!requests[1].includes(older.reason))
+    assert.deepEqual(JSON.parse(requests[2]).messages,[...second,
+      {role:'assistant',content:null,tool_calls:[call('detail','get_image_status',{index:2})]},
+      {role:'tool',tool_call_id:'detail',content:JSON.stringify({index:2,...older})},
+    ])
+    assert.equal(reply,'上一条 · '+older.status+'。'+older.reason+'。')
+  } else {
+    assert.equal(reply,'最新一条 · '+queued+'\n上一条 · '+queued)
+  }
 }
 
 export async function checkChatTools(a: Account, b: Account, sessionId: string) {
