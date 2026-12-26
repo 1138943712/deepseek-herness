@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-chat-steps.sql
   run_sql /opt/pilot/db/rollback-image-review.sql
   run_sql /opt/pilot/db/rollback-image-template.sql
   run_sql /opt/pilot/db/rollback-image-scope.sql
@@ -201,6 +202,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-chat-steps.sql
 run_sql /opt/pilot/db/rollback-image-review.sql
 run_sql /opt/pilot/db/rollback-image-template.sql
 query_db <<'SQL'
@@ -246,6 +248,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-chat-steps.sql
 run_sql /opt/pilot/db/rollback-image-review.sql
 if run_sql /opt/pilot/db/rollback-image-template.sql >/dev/null 2>&1; then
   echo '已有通用生图尝试仍允许降级' >&2
@@ -254,7 +257,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>9 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>10 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -262,3 +265,57 @@ DO $$ BEGIN
 END $$;
 SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本、旧任务保留和降级保护';
 SQL
+
+# v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-chat-steps.sql
+query_db <<'SQL'
+UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
+CREATE TABLE public.chat_before AS SELECT to_jsonb(t) AS original FROM app.chat_usage t;
+CREATE TABLE app.ux_chat_usage_pending(dummy integer);
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '同名对象未阻止 v10 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>9 OR
+       (SELECT to_jsonb(t) FROM app.chat_usage t) IS DISTINCT FROM (SELECT original FROM public.chat_before)
+    THEN RAISE EXCEPTION 'v10 中断未完整回滚'; END IF;
+END $$;
+DROP TABLE app.ux_chat_usage_pending;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT to_jsonb(t)-'step_no' FROM app.chat_usage t WHERE step_no=1)
+        IS DISTINCT FROM (SELECT original FROM public.chat_before)
+    THEN RAISE EXCEPTION 'v9 原用量在升级后发生变化'; END IF;
+END $$;
+BEGIN;
+SET LOCAL ROLE pilot_app;
+SET LOCAL app.employee_id='101';
+INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+    VALUES (101,repeat('e',64),'deepseek-flash',1,10,2);
+UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
+    WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
+COMMIT;
+SQL
+if run_sql /opt/pilot/db/rollback-chat-steps.sql >/dev/null 2>&1; then
+  echo '已有多步用量仍允许降级' >&2
+  exit 1
+fi
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.chat_usage)<>2 OR (SELECT sum(input_tokens) FROM app.chat_usage)<>115
+    THEN RAISE EXCEPTION '拒绝降级后多步用量不完整'; END IF;
+END $$;
+COMMENT ON COLUMN app.chat_usage.step_no IS NULL;
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '未查出对话步骤注释缺失' >&2
+  exit 1
+fi
+echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及注释检查'

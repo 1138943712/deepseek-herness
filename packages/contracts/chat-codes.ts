@@ -1,4 +1,4 @@
-/** 普通对话按员工和事件登记一次。结果不明也不允许重复调用。 */
+/** 每名员工按原消息和模型请求步骤登记一次。结果不明时停止，不重发。 */
 export const ChatStatus = { Registered: 10, Completed: 20, Unconfirmed: 30 } as const
 
 export const chatEnumRegistry = {

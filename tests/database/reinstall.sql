@@ -29,6 +29,17 @@ END $$;
 \ir image.sql
 \ir chat.sql
 \ir image-scope.sql
+\ir ../../db/rollback-chat-steps.sql
+\ir ../../db/rollback-chat-steps.sql
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>9
+       OR to_regclass('app.ux_chat_usage_pending') IS NOT NULL
+       OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
+           AND attname='step_no' AND NOT attisdropped)
+       OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND conname='pk_chat_usage' AND pg_get_constraintdef(oid)='PRIMARY KEY (employee_id, event_key)')
+    THEN RAISE EXCEPTION '回退未恢复 v9 对话用量结构'; END IF;
+END $$;
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
@@ -103,6 +114,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
 \ir ../../db/rollback-image-scope.sql
@@ -125,6 +137,7 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
+\ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
 \ir ../../db/rollback-image-scope.sql
@@ -140,6 +153,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
 END $$;
 \ir review.sql
+\ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
 \ir ../../db/rollback-image-scope.sql
@@ -155,7 +169,7 @@ COMMIT;
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
-       OR (SELECT count(*) FROM app.schema_migration) <> 9
+       OR (SELECT count(*) FROM app.schema_migration) <> 10
     THEN RAISE EXCEPTION '升级丢失 v3 整理记录'; END IF;
 END $$;
-\echo 'PASS 安装、重入、v9 到 v1 独立回退、重装、带数据升级和隔离测试'
+\echo 'PASS 安装、重入、v10 到 v1 独立回退、重装、带数据升级和隔离测试'

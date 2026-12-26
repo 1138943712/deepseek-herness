@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=9))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=9)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=8)
@@ -188,7 +190,7 @@ DO $$ BEGIN
            AND a.attnum>0 AND NOT a.attisdropped AND (
                NOT has_column_privilege('pilot_app',a.attrelid,a.attnum,'SELECT')
                OR has_column_privilege('pilot_app',a.attrelid,a.attnum,'INSERT') <>
-                   (a.attname IN ('employee_id','event_key','model_id','template_version','status_code'))
+                   (a.attname IN ('employee_id','event_key','model_id','template_version','status_code','step_no'))
                OR has_column_privilege('pilot_app',a.attrelid,a.attnum,'UPDATE') <>
                    (a.attname IN ('status_code','input_tokens','output_tokens'))))
     THEN RAISE EXCEPTION '对话用量表、员工隔离、结算策略或权限不匹配'; END IF;
@@ -256,6 +258,35 @@ DO $$ BEGIN
        OR has_function_privilege('pilot_app','app.review_image_receipt(uuid,uuid,text)','EXECUTE')
        OR has_function_privilege('pilot_worker','app.review_image_receipt(uuid,uuid,text)','EXECUTE')
     THEN RAISE EXCEPTION '生图人工核对权限或约束不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10) AS add_chat_steps \gset
+\if :add_chat_steps
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/010-chat-steps.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10)
+       OR NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_attrdef d
+           ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+           WHERE a.attrelid='app.chat_usage'::regclass AND a.attname='step_no'
+           AND a.atttypid='smallint'::regtype AND a.attnotnull AND pg_get_expr(d.adbin,d.adrelid)='1'
+           AND col_description(a.attrelid,a.attnum) LIKE '%请求序号%'
+           AND has_column_privilege('pilot_app',a.attrelid,a.attnum,'INSERT')
+           AND NOT has_column_privilege('pilot_app',a.attrelid,a.attnum,'UPDATE'))
+       OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND conname='pk_chat_usage' AND convalidated
+           AND pg_get_constraintdef(oid)='PRIMARY KEY (employee_id, event_key, step_no)')
+       OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND conname='ck_chat_usage_step_no' AND convalidated
+           AND pg_get_expr(conbin,conrelid)='((step_no >= 1) AND (step_no <= 5))')
+       OR NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
+           AND indrelid='app.chat_usage'::regclass AND indisunique AND indisvalid AND indnkeyatts=2
+           AND pg_get_indexdef(indexrelid,1,false)='employee_id'
+           AND pg_get_indexdef(indexrelid,2,false)='event_key'
+           AND pg_get_expr(indpred,indrelid)='(status_code = 10)')
+    THEN RAISE EXCEPTION '对话请求步骤、主键或单笔待核实保护不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

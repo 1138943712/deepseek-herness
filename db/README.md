@@ -94,10 +94,18 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 
 [增量迁移 8](./migrations/008-image-template.sql) 为 `app.reserve_image` 增加第八个参数 `p_template_version`。七参数调用仍记录版本 1。版本 2 仅用于模拟或本人自助文生图。提交权、额度、原单、模板版本和审计在同一事务登记。历史任务保留原版本，应用角色不能直接修改它。升级时先备份，确认业务空闲，运行 `docker compose run --rm --no-deps migrate`，再启动新版入口和工作区。
 
-备份和隔离恢复兼容 v5 至 v9。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
+备份和隔离恢复兼容 v5 至 v10。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
 
 ## 无回执任务的人工核对
 
 [增量迁移 9](./migrations/009-image-review.sql) 增加 `app.image_task.reviewed_at`。核对服务商账户、模型、提交时间、单笔明细和账单后，未匹配原单时由运维在本人事务中调用 `app.review_image_receipt(p_task,p_attempt,p_account)`。保留原始尝试、未知结果和未知费用，同时登记核对时间及审计。业务角色不能写入核对结论。晚到的原单凭据可唤醒原任务，清除本次核对标记并按原节点继续查单。
 
 先执行迁移再启动新版入口。已核对且没有新增证据的任务可随备份恢复，独立账本仍逐单核对。只有没有核对记录时才能在停止写入后用[回退脚本](./rollback-image-review.sql)退回 v8。
+
+## 对话模型逐步计量
+
+[增量迁移 10](./migrations/010-chat-steps.sql) 将 `app.chat_usage` 主键扩为 `(employee_id, event_key, step_no)`。步骤 1 至 5 分别记录同一原消息发出的各次模型请求。历史行和省略步骤的旧调用均使用 1。原消息仍按员工和事件去重，每步先登记再外发，结算时核对同一步骤和状态 10。每个事件最多一笔待核实登记，失败或结果未知时停止本轮。
+
+升级前停写、确认无在途调用并备份，记下用量表行数。运行 `docker compose run --rm --no-deps migrate`，锁等待上限 5 秒，语句上限 30 秒。核对原行数、步骤默认值和既有用量，再启动新版网关。旧恢复点仅在比对历史第一步时忽略新增列。已有后续步骤须使用包含这些记录的恢复点。
+
+停止写入并核对恢复点后，所有记录均为第一步时，可用[回退脚本](./rollback-chat-steps.sql)恢复 v9 主键。已有多步记录时保留 v10，向前修复。运行 `sh scripts/test-image-db.sh` 验证旧数据升级、重复执行、授权隔离、步骤范围、并发登记和降级保护。
