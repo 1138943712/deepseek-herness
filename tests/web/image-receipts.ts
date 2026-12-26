@@ -11,6 +11,7 @@ const legacy = '00000000-0000-4000-8000-000000000002'
 const file = '00000000-0000-4000-8000-000000000003'
 const taskPrefix = '/api/v1/image-tasks/'
 const oldLink = '<a href="' + portalUrl + '#image-' + legacy + '">查看进度和成品</a>'
+const retiredLink = oldLink.replace(portalUrl, 'http://localhost:18682/portal')
 const assistant = 'data-chat-flow-kind="assistant-step"'
 const png = await sharp({ create: { width: 12, height: 8, channels: 3, background: '#369' } }).png().toBuffer()
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -26,6 +27,7 @@ try {
       if (path === '/portal') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: portal() })
       if (path === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body:
         '<main><section id="history" ' + assistant + '><p>模拟文生图任务已登记。' + oldLink + '</p></section>' +
+        '<section id="retired" ' + assistant + '><p>真实参考图生图任务已登记。' + retiredLink + '</p></section>' +
         '<section id="user" data-chat-flow-kind="user"><p>' + oldLink + '</p></section>' +
         '<section id="latest" ' + assistant + '></section></main>' })
       const json = (data: unknown) => route.fulfill({ json: { code: 200, data, message: '成功' } })
@@ -57,6 +59,16 @@ try {
   assert.equal(await history.getByRole('link').count(), 0)
   assert.doesNotMatch(await history.innerText(), /查看进度和成品|任务编号/u)
   assert.ok(await frame.locator('#user').getByRole('link', { name: '查看进度和成品' }).isVisible())
+  const retired = frame.locator('#retired')
+  assert.equal(await retired.locator('[data-image-task]').count(), 0)
+  await retired.evaluate((element, id) => {
+    const number = document.createElement('p')
+    number.textContent = '任务编号 ' + id
+    element.append(number)
+  }, legacy)
+  await retired.getByRole('img', { name: '本次生成的图片' }).waitFor()
+  assert.equal(await retired.getByRole('link').count(), 0)
+  assert.doesNotMatch(await retired.innerText(), /任务编号|查看进度和成品|任务已登记/u)
 
   const latest = frame.locator('#latest')
   const reply = taskReply({ taskId: fresh, executionModeCode: ImageMode.Mock, inputTypeCode: ImageInputType.Text }, 'a')

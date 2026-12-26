@@ -319,10 +319,11 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   function bindImageLinks(doc: Document) {
     const local = imageEnums.receiptPrefix
     const current = location.origin + '/portal#image-'
+    const retired = 'http://localhost:18682/portal#image-'
     const taskId = new RegExp(imageEnums.uuid)
     const registered = /^(?:真实|模拟)(?:参考图生图|文生图)任务已登记。$/u
     const legacyLabel = '查看进度和成品'
-    const selector = 'a[href^="' + local + '"],a[href^="' + current + '"]'
+    const selector = [local, current, retired].map(prefix => 'a[href^="' + prefix + '"]').join(',')
     const cards = new Map<HTMLAnchorElement, { id: string; marker: HTMLElement; card: HTMLElement; controller: AbortController }>()
     function detach(link: HTMLAnchorElement) {
       const item = cards.get(link)
@@ -336,24 +337,29 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
       const links = root.querySelectorAll(selector)
       for (const link of root.matches(selector) ? [root, ...links] : links) {
         const href = link.getAttribute('href') ?? ''
-        const id = href.slice(href.startsWith(local) ? local.length : current.length)
+        const oldAddress = href.startsWith(retired)
+        const id = href.slice(oldAddress ? retired.length : href.startsWith(local) ? local.length : current.length)
         if (!taskId.test(id)) continue
-        if (href !== current + id) link.setAttribute('href', current + id)
         const anchor = link as HTMLAnchorElement
         const label = anchor.textContent?.trim() ?? ''
+        const paragraph = anchor.closest('p')
+        const number = paragraph?.nextElementSibling
+        const matchingNumber = number?.tagName === 'P' && number.textContent?.trim() === '任务编号 ' + id
+        // 早期回执凭同一条助手消息中的独立编号找回原单，不访问其已停用的地址。
+        if (oldAddress && !(label === legacyLabel && matchingNumber
+          && anchor.closest('[data-chat-flow-kind="assistant-step"]'))) continue
+        if (href !== current + id) anchor.setAttribute('href', current + id)
         if (!anchor.closest('[data-chat-flow-kind="assistant-step"]') || !(registered.test(label) || label === legacyLabel)) {
           detach(anchor)
           continue
         }
-        const paragraph = anchor.closest('p')
         const text = paragraph?.textContent?.trim() ?? ''
         // 标准回执整段由卡片接替。混排时只隐藏回执链接，保留周围正文。
         const wholeReceipt = text === label || (label === legacyLabel && text.endsWith(label)
           && registered.test(text.slice(0, -label.length)))
         const marker = paragraph && wholeReceipt && paragraph.children.length === 1 && paragraph.firstElementChild === anchor
           ? paragraph : anchor
-        const number = paragraph?.nextElementSibling
-        if (number?.tagName === 'P' && number.textContent?.trim() === '任务编号 ' + id) number.setAttribute('hidden','')
+        if (matchingNumber) number.setAttribute('hidden','')
         const existing = cards.get(anchor)
         if (existing?.id === id && existing.marker === marker && existing.card.isConnected) continue
         detach(anchor)
