@@ -53,9 +53,10 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
   for (const {scenario, statuses} of [
     {scenario: '第二步服务错误', statuses: [Completed, Unconfirmed]},
     {scenario: '工具后要求生图', statuses: [Completed, Unconfirmed]},
-    {scenario: '更换调用号重复查列表', statuses: [Completed, Completed]},
-    {scenario: '更换调用号重复查详情', statuses: [Completed, Completed, Completed]},
-    {scenario: '第五步仍要求工具', statuses: [Completed, Completed, Completed, Completed, Unconfirmed]},
+    {scenario: '更换调用号重复查列表', statuses: [Completed, Unconfirmed]},
+    {scenario: '更换调用号重复查详情', statuses: [Completed, Completed, Unconfirmed]},
+    {scenario: '未查列表先查详情', statuses: [Unconfirmed]},
+    {scenario: '只有一条却查第二条', statuses: [Completed, Unconfirmed]},
     {scenario: '收到首步回执时取消', statuses: [Completed]},
   ]) {
     const sourceMessageId = randomUUID()
@@ -81,19 +82,18 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
         const content = JSON.stringify({action: 'create', description: '水杯图'})
         return Response.json({usage, choices: [{finish_reason: 'stop', message: {role: 'assistant', content}}]})
       }
-      const detail = scenario === '第五步仍要求工具' ? step !== 2
-        : scenario === '更换调用号重复查详情' && step > 1
-      const fn = detail ? {name:'get_image_status',arguments:JSON.stringify({index:step === 3 && scenario === '第五步仍要求工具' ? 2 : 1})}
+      const outside = scenario === '只有一条却查第二条'
+      const detail = scenario === '未查列表先查详情' || (outside || scenario === '更换调用号重复查详情') && step > 1
+      const fn = detail ? {name:'get_image_status',arguments:JSON.stringify({index:outside ? 2 : 1})}
         : {name:'list_recent_images',arguments:'{}'}
       const call = {id: 'query_' + step, type:'function', function:fn}
       const message = {role: 'assistant', content: null, tool_calls: [call]}
       return Response.json({usage, choices: [{finish_reason: 'tool_calls', message}]})
     }
     const chat = chatService(store, 'synthetic-key', images, fakeFetch)
-    const expected = scenario.startsWith('更换调用号') ? '模拟生图 · 已生成并归档' : unavailable
-    assert.equal(await chat.respond(turn, client.signal), expected, scenario)
+    assert.equal(await chat.respond(turn, client.signal), unavailable, scenario)
     assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
-    assert.deepEqual(choices, statuses.map((_, i) => i === 4 ? 'none' : 'auto'), scenario)
+    assert.deepEqual(choices, statuses.map((_, i) => i === 2 ? 'none' : 'auto'), scenario)
     await store.transaction(binding, async db => {
       const usage = await db.query(`SELECT step_no,status_code,input_tokens,output_tokens FROM app.chat_usage
         WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`, [binding.employeeId,eventKey])
@@ -106,5 +106,5 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
     })
   }
   await missingEvidence(store,binding,sessionId)
-  console.info('PASS 对话步骤上限、取消、查询后生图阻断、服务错误及重放，逐步计量且无新图')
+  console.info('PASS 动态工具权限、越界与重复调用、取消、查询后生图阻断、服务错误及重放，逐步计量且无新图')
 }

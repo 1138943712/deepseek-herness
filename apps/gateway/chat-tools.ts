@@ -6,27 +6,40 @@ export const maxChatSteps = 5
 const list = 'list_recent_images'
 const detail = 'get_image_status'
 
-export const chatTools = [
-  {
+const indexes = [1, 2] as const
+type Ordinal = typeof indexes[number]
+type Access = 'list' | readonly Ordinal[]
+export interface ToolContext { messages: ToolMessage[]; access: Access }
+
+/** 仅从网关本轮的查询快照派生；对外的参数范围和实际读库使用同一份约束。 */
+export function chatTools(access: Access) {
+  if (access === 'list') return [{
     type: 'function',
     function: {
       name: list,
       description: '列出本人当前会话的生图记录，最多返回两条，序号 1 最新。每轮只需查一次列表。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
-  },
-  {
+  }]
+  if (!access.length) return []
+  return [{
     type: 'function',
     function: {
       name: detail,
       description: '按本轮列表返回的序号核实任务详情，包括进度、归档或失败原因。',
       parameters: {
         type: 'object', additionalProperties: false, required: ['index'],
-        properties: { index: { type: 'integer', enum: [1, 2], description: '本轮列表中的序号' } },
+        properties: { index: { type: 'integer', enum: access, description: '本轮尚未核实的序号' } },
       },
     },
-  },
-]
+  }]
+}
+
+function permitted(access: Access, calls: ToolCall[]) {
+  if (access === 'list') return calls.length === 1 && calls[0].name === list
+  const remaining = new Set(access)
+  return calls.length > 0 && calls.every(call => call.name === detail && remaining.delete(call.index))
+}
 
 type ToolCall = { id: string; name: typeof list } | { id: string; name: typeof detail; index: 1 | 2 }
 export interface ToolRequest { content: string | null; calls: ToolCall[] }
@@ -39,11 +52,11 @@ interface ToolReply { role: 'tool'; tool_call_id: string; content: string }
 export type ToolMessage = AssistantMessage | ToolReply
 
 /** 整批校验后才允许执行。只回传协议所需字段，丢弃服务商附带的其他内容。 */
-export function toolRequest(message: Record<string, unknown>, key: string, history: ToolMessage[]): ToolRequest | undefined {
+export function toolRequest(message: Record<string, unknown>, key: string, context: ToolContext): ToolRequest | undefined {
   const { content, tool_calls: calls } = message
   if (content != null && (typeof content !== 'string' || content.length > 2000 || content.includes(key))) return
   if (!Array.isArray(calls) || calls.length < 1 || calls.length > 2) return
-  const ids = new Set(history.flatMap(item => item.role === 'tool' ? [item.tool_call_id] : []))
+  const ids = new Set(context.messages.flatMap(item => item.role === 'tool' ? [item.tool_call_id] : []))
   const checked: ToolCall[] = []
   for (const call of calls) {
     // 非流式响应也可能带有批内序号，回传时只保留调用标识、类型和函数。
@@ -64,7 +77,7 @@ export function toolRequest(message: Record<string, unknown>, key: string, histo
     }
     ids.add(call.id)
   }
-  return { content: content ?? null, calls: checked }
+  if (permitted(context.access,checked)) return { content: content ?? null, calls: checked }
 }
 
 export type ReportTarget = 'latest' | 'previous' | 'both' | 'clarify'
@@ -79,25 +92,21 @@ interface ImageReader<Db> {
 export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sessionKey: string) {
   let snapshot: Awaited<Recent> | undefined
   const details = new Map<number, Awaited<Detail>>()
-  let corrected = false
+  function access(): Access {
+    if (!snapshot) return 'list'
+    const size = snapshot.length
+    return indexes.filter(index => index <= size && !details.has(index))
+  }
   async function query(db: Db, call: ToolCall) {
     if (call.name === list) {
-      snapshot ??= await images.recentForChat(db, binding, sessionKey)
-      return { items: snapshot.map(({ status }, i) => {
-        const index = i + 1
-        return { index, status: details.has(index) ? details.get(index)?.status ?? '详情暂时无法核实' : status }
-      }) }
+      snapshot = await images.recentForChat(db, binding, sessionKey)
+      return { items: snapshot.map(({ status }, i) => ({ index: i + 1, status })) }
     }
     const { index } = call
-    if (!snapshot) {
-      corrected = true
-      return { error: '请先调用 list_recent_images 获取本轮序号。' }
-    }
-    const task = snapshot[index - 1]
-    if (!details.has(index)) {
-      details.set(index, task ? await images.statusForChat(db, binding, sessionKey, task.taskId) : undefined)
-    }
-    const result = details.get(index)
+    const task = snapshot?.[index - 1]
+    if (!task) throw Error('本轮没有该图片记录')
+    const result = await images.statusForChat(db, binding, sessionKey, task.taskId)
+    details.set(index,result)
     if (result) {
       const { status, progress, reason } = result
       return { index, status, progress, reason }
@@ -126,7 +135,7 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     return rows.map((_, i) => line(i + 1)).join('\n')
   }
   async function run(db: Db, request: ToolRequest, signal: AbortSignal) {
-    const before = { snapshot, count: details.size, corrected }
+    if (!permitted(access(),request.calls)) throw Error('本轮未开放该查询')
     const messages: ToolMessage[] = [{
       role: 'assistant',
       content: request.content,
@@ -139,9 +148,7 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
       const result = await query(db, call)
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
     }
-    // 空列表没有可查的序号。更换调用号重复同一批查询时，也不为相同结果再付费。
-    const repeated = before.snapshot === snapshot && before.count === details.size && before.corrected === corrected
-    return { messages, done: snapshot?.length === 0 || repeated ? report() : undefined }
+    return { messages, done: snapshot?.length === 0 ? report() : undefined }
   }
-  return { run, report }
+  return { run, report, access }
 }

@@ -124,7 +124,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,trace),accepted)
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access()}),accepted)
       } catch {
         // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
         result = {inputTokens:null, outputTokens:null}

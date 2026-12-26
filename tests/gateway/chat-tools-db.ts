@@ -55,9 +55,13 @@ export async function checkChatSnapshot({store,binding}: Account, sessionId: str
   assert.equal(lists.mock.callCount(),1)
   assert.equal(details.mock.callCount(),older.reason ? 1 : 0)
   assert.equal(requests.length,older.reason ? 3 : 2)
-  for (const body of requests) {
+  for (const [step,body] of requests.entries()) {
     const {messages,tool_choice} = JSON.parse(body)
     assert.equal(tool_choice,'auto')
+    const tools = JSON.parse(body).tools
+    assert.equal(tools.length,1)
+    assert.equal(tools[0].function.name,step ? 'get_image_status' : 'list_recent_images')
+    if (step) assert.deepEqual(tools[0].function.parameters.properties.index.enum,step === 1 ? [1,2] : [1])
     assert.deepEqual(messages[1],{role:'user',content:text})
     assert.ok(![sessionKey,eventKey,privateInstruction,'不可外发的模拟指令'].some(value=>body.includes(value)))
     assert.doesNotMatch(body,/taskId|assetId|employeeId|[a-f0-9]{8}-[a-f0-9]{4}-/u)
@@ -130,6 +134,9 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       if (found) {
         const second = JSON.parse(requests[1])
         assert.doesNotMatch(second.messages[0].content,/action":"create/u)
+        assert.deepEqual(second.tools[0].function.parameters.properties.index.enum,[1])
+        assert.equal(JSON.parse(requests[2]).tool_choice,'none')
+        assert.equal(JSON.parse(requests[2]).tools,undefined)
         assert.deepEqual(second.messages.slice(1),messages.slice(1))
         assert.deepEqual(JSON.parse(requests[2]).messages,[...second.messages,
           {role:'assistant',content:null,tool_calls:[detail]},

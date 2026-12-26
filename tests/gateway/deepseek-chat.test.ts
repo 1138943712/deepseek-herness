@@ -6,45 +6,74 @@ import { join } from 'node:path'
 import { readDeepSeek } from '../../apps/gateway/deepseek.ts'
 import { blockedChat, completeChat } from '../../apps/gateway/deepseek-chat.ts'
 import { chooseImage, missingImage, selectImage } from '../../apps/gateway/image-intent.ts'
-import { toolRequest } from '../../apps/gateway/chat-tools.ts'
+import { toolRequest, type ToolContext } from '../../apps/gateway/chat-tools.ts'
 
 const key = 'synthetic-chat-only'
 const signal = new AbortController().signal
 const fixture = { role:'assistant', content:'六只杯子', reasoning_content:'hidden' }
 const payload = { choices:[{ finish_reason:'stop', message:fixture }], usage:{ prompt_tokens:52, completion_tokens:4 } }
 
-test('普通对话允许本轮两个查询工具，兼容非流式批内序号，拒绝混入的未知调用和伪造参数',async () => {
+test('首轮只开放列表，禁止同批猜测详情或伪造参数，允许后续同批核对两个不同序号',async () => {
   const list = {id:'call_0',type:'function',function:{name:'list_recent_images',arguments:'{}'}}
   const status = {id:'call_1',type:'function',function:{name:'get_image_status',arguments:'{"index":1}'}}
-  const calls = [{...list,index:0},{...status,index:1}]
+  const calls = [{...list,index:0}]
+  const first: ToolContext = {messages:[],access:'list'}
   const message = {role:'assistant',content:null,reasoning_content:'hidden',tool_calls:calls}
   const reply = await completeChat(key,'查一下图片进度',[],[],signal,async (_,opts)=>{
     const body = JSON.parse(String(opts?.body))
     assert.equal(body.tool_choice,'auto')
     assert.deepEqual(body.tools.map((tool:{function:{name:string}})=>tool.function.name),
-      ['list_recent_images','get_image_status'])
+      ['list_recent_images'])
     return Response.json({...payload,choices:[{finish_reason:'tool_calls',message}]})
-  },1,[])
+  },1,first)
   assert.deepEqual(reply,{inputTokens:52,outputTokens:4,
-    tools:{content:null,calls:[{id:'call_0',name:'list_recent_images'},{id:'call_1',name:'get_image_status',index:1}]}})
+    tools:{content:null,calls:[{id:'call_0',name:'list_recent_images'}]}})
+  const other = {...status,id:'call_2',function:{...status.function,arguments:'{"index":2}'}}
+  const both = {...message,tool_calls:[{...other,index:0},{...status,index:1}]}
+  const pending:ToolContext = {messages:[{role:'tool',tool_call_id:list.id,content:'{}'}],access:[1,2]}
+  assert.deepEqual(toolRequest(both,key,pending)?.calls,[
+    {id:other.id,name:'get_image_status',index:2},{id:status.id,name:'get_image_status',index:1},
+  ])
+  assert.equal(toolRequest(both,key,{...pending,access:[1]}),undefined)
+  assert.equal(toolRequest({...message,tool_calls:[status,{...status,id:'again'}]},key,pending),undefined)
+  assert.equal(toolRequest({...message,tool_calls:[{...status,id:list.id}]},key,pending),undefined)
   for (const invalid of [
-    [],[list,list],[list,status,list],[{...list,index:1}], [{...list,type:'command'}],
+    [],[list,list],[list,status],[status],[list,status,list],[{...list,index:1}], [{...list,type:'command'}],
     [{...list,id:''}], [{...list,id:key}], [{...list,function:{name:'list_recent_images',arguments:'{"employee":1}'}}],
     [list,{...status,function:{name:'enterprise_generate_image',arguments:'{}'}}],
-    ...['{','null','[]','{}','{"index":"1"}','{"index":3}','{"index":1,"taskId":"a"}'].map(args=>
-      [{...status,function:{...status.function,arguments:args}}]),
-  ]) assert.equal(toolRequest({...message,tool_calls:invalid},key,[]),undefined)
-  assert.equal(toolRequest(message,key,[{role:'tool',tool_call_id:list.id,content:'{}'}]),undefined)
+  ]) assert.equal(toolRequest({...message,tool_calls:invalid},key,first),undefined)
+  for (const args of ['{','null','[]','{}','{"index":"1"}','{"index":3}','{"index":1,"taskId":"a"}']) {
+    const invalid = {...status,function:{...status.function,arguments:args}}
+    assert.equal(toolRequest({...message,tool_calls:[invalid]},key,pending),undefined)
+  }
+  assert.equal(toolRequest(message,key,pending),undefined)
+})
+
+test('工具用尽或达到步骤上限只能结束，拒绝服务商返回的额外调用',async()=>{
+  for (const exhausted of [true,false]) {
+    const messages:ToolContext['messages'] = Array.from({length:exhausted ? 1 : 4},()=>({
+      role:'assistant',content:null,tool_calls:[],
+    }))
+    const result = await completeChat(key,'查图',[],[],signal,async (_,opts)=>{
+      const body = JSON.parse(String(opts?.body))
+      assert.equal(body.tool_choice,'none')
+      assert.equal(body.tools,undefined)
+      assert.equal(body.response_format.type,'json_object')
+      const call = {type:'function',id:'unexpected',function:{name:'get_image_status',arguments:'{"index":1}'}}
+      return Response.json({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[call]}}]})
+    },1,{messages,access:exhausted?[]:[1]})
+    assert.deepEqual(result,{inputTokens:null,outputTokens:null})
+  }
 })
 
 test('自动选工具前后都可直接回答，损坏的协议和查询后的生图意图均不执行',async () => {
   const question = '刚才的水杯图进度呢？'
   function respond(content: string, queried: boolean) {
     const provider = async () => Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]})
-    return completeChat(key,question,[],[],signal,provider,1,queried ? [
+    return completeChat(key,question,[],[],signal,provider,1,queried ? {access:[],messages:[
       {role:'assistant',content:null,tool_calls:[{id:'a',type:'function',function:{name:'list_recent_images',arguments:'{}'}}]},
       {role:'tool',tool_call_id:'a',content:'{"items":[]}'},
-    ] : [])
+    ]} : {access:'list',messages:[]})
   }
   for (const queried of [false,true]) {
     const reply = await respond('暂无记录。',queried)
