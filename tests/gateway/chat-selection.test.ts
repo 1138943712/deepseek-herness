@@ -267,4 +267,9 @@ test('数量、序数、排除和条件叠加时不得扩大查询目标或回�
     await q.run(list('check'))
     assert.deepEqual(q.access(),[1,2])
   }
+  for (const question of ['只查上张图的失败原因是什么','只看上一张的失败原因']) {
+    const q = fixture(tasks,question)
+    await q.run(list('check'))
+    assert.deepEqual(q.access(),[2])
+  }
 })

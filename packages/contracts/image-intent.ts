@@ -29,9 +29,13 @@ function sceneText(text: string) {
 
 const picture = /图(?!表|书|标|形)|海报|照片|头像|(?:这|那|上|最近|最新|倒数第|第)[一二两12]?张|生成任务/u
 const specific = /刚才|刚刚|我的|本次|本轮|会话|这张|那张|上[一张次]|最近|最新|倒数|第[一二12]张/u
-export const otherConversation = /(?:前|上|另|其他|别的|之前)(?:一?个|一?次|一?段)?(?:会话|聊天|对话)/u
+export const otherConversation = /(?:前|上|另|其他|别的|之前)(?:一?个|一?次|一?段)?的?(?:会话|聊天|对话)/u
 const lookupRequest = /查|看|核实|进度|状态|详情|结果|失败|原单|扣费|记录|归档|好了吗/u
-const imageTarget = /(?:最新|上一|倒数第[二2]|最近)[一两二12]?(?:条|张)(?:图|生图|的?详情|的?进度|的?状态|$)/u
+const imageTarget = /(?:最新|上|前|倒数第|最近)[一两二12]?(?:条|张)(?:图|生图|的?详情|的?进度|的?状态|$)/u
+const queryStart = /^(?:麻烦|帮我|请|请帮我|我想|我想要|想|只|仅)?(?:查|看|核实|核对)/u
+const unnamedRecord = /(?:最新一条|上一条|[两2]条记录)(?:的|现在|[,，]?只列|[,，]?(?:若|有)失败)/u
+const queryField = /进度|状态|失败|详情(?!图|页)|结果/u
+const unrelated = /物流|快递|发货|订单|消息|项目|工单|审批|退款|付款|报表|图表|商品记录|销售|库存/u
 const lesson = /翻译|润色|改写|举例|假设|比如|教程|教我|怎么办|状态有哪些|(?:如何|怎么|怎样).{0,6}(?:查|看|找到)|\bhow (?:to|can i|do i)\b/iu
 const feedback = /^(?:这[张幅]|那[张幅])?(?:画面|画质|画风|画布|画法)(?!(?:中|里)?(?:请|帮我|加|改|换|调|去掉|增加|放|删除|移除|变成|调整))/u
 const locationOrDelay = /到哪(?:了|一步|儿|里)|在哪|什么时候|啥时候|多长时间|多久|几分钟|还要等|排队(?:吗|中|了|呢)|卡住|太慢了|现在(?:啥|什么)情况/u
@@ -60,7 +64,7 @@ export function followReference(text:string) {
 /** 在查询候选或提供工具之前判断，与服务端提交检查共用。排除某一张仍可查询另一张。 */
 export function lookupPolicy(text: string) {
   const question = compact(text)
-  if (/(?:不要|不必|不用|禁止|别|不准|无需|不需要)(?:再|去|帮我|为我|实际|自动){0,3}(?:调用(?:任何)?工具|(?:查看|查询|查|读取|访问)(?:我的|本会话的?|当前会话的?|任何|历史|已有|最近的?){0,3}(?:生图|图片|图像|生成|任务)?(?:记录|历史|任务|图片|生图|原单|工具))/u.test(question)) {
+  if (/(?:不要|不必|不用|禁止|别|不准|无需|不需要)(?:再|去|帮我|为我|实际|自动){0,3}(?:调用(?:任何)?工具|(?:查看|查询|查|看|读取|访问)(?:我的|本会话的?|当前会话的?|任何|历史|已有|最近的?){0,3}(?:生图|出图|图片|图像|生成|任务)?(?:记录|历史|任务|图片|生图|原单|工具))/u.test(question)) {
     return 'disabled'
   }
   if (lookupRequest.test(question) && (/第(?:[三四五六七八九十]+|[3-9]|[1-9][0-9]+)张/u.test(question) ||
@@ -75,6 +79,8 @@ export function requiresImageEvidence(text: string, hasImages = false) {
   if (lesson.test(raw) || /地图加载|图片上传|图像识别/u.test(phrase)) return false
   if (lookupPolicy(text)==='disabled') return false
   if (hasImages && followReference(text)) return true
+  if (queryStart.test(phrase) && queryField.test(phrase) && !unrelated.test(phrase) &&
+    (picture.test(phrase) || /前一张/u.test(phrase) || (hasImages && unnamedRecord.test(phrase)))) return true
   if ((picture.test(phrase) || imageTarget.test(phrase)) &&
     /(?:只|仅)(?:查|看|核实)|(?:查|看|核实).{0,16}详情|(?:上一张|最新一张|倒数第[二2]张)的?详情/u.test(phrase)) return true
   if (/\b(?:image|generation) (?:status|progress)\b/iu.test(raw)) return true
@@ -95,6 +101,7 @@ export function requiresImageEvidence(text: string, hasImages = false) {
 /** 同时用于快捷指令、模型意图和服务端提交前检查。否定出图与画面中不要水印等局部约束分开处理。 */
 export function blocksImageSubmission(text: string) {
   const phrase = compact(text)
+  if (queryStart.test(phrase) && queryField.test(phrase)) return true
   if (followReference(text) || lookupPolicy(text)!=='allowed' || requiresImageEvidence(text) || feedback.test(phrase)) return true
   if (/(?:不要|不必|无[须需]|不用|不准|不可以|不需要|不想|禁止|别|勿|不)(?:再|重新|继续|帮我|给我|立即|直接|新|去|要|用){0,4}(?:画|绘制|生成|生图|出图|重画|改图|做图|作图|图片|图像|海报|设计|制作|做海报|做头像)/u.test(phrase)
     || /只(?:要|能|输出|用|回复|给我|出)(?:文字|文本|文案)/u.test(phrase)) return true

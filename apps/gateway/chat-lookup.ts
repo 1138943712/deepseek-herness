@@ -20,14 +20,14 @@ export function matchFocus(key:string,rows:readonly {taskId:string}[]): LookupPl
   return {allowed:[],notice:'上次查询的图片已不在当前会话最近两条记录中，请在“生图”面板核对原任务。'}
 }
 
-const previous = /倒数第[二2]|上[一1][条张幅]|较早(?:的)?(?:那|这|一|1)|早一点的|前一[张条]|第[二2][张条]/u
+const previous = /倒数第[二2]|上[一1][条张幅]|上张图|较早(?:的)?(?:那|这|一|1)|早一点的|前一[张条]|第[二2][张条]/u
 const latest = /最新(?!的?[两二2])|最近[一1][条张幅]|刚才那[张条]|刚刚那[张条]|较新(?:的)?(?:那|这|一|1)|最后[一1][张条]/u
 const multiple = /(?<!第)[两二2](?:[条张幅]|个任务)|都(?:查|要|看|核实)|各自|分别|全部|所有/u
 const exclude = /(?:不(?:需(?:要)?|用|要|必|想|是)?|别|禁止|排除|跳过)(?:再|去)?(?:查看|查询|查|看|核实|选)?(?:一下)?$/u
 function excluded(question:string, target:RegExp) {
   return Array.from(question.matchAll(new RegExp(target,'gu'))).some(m=>exclude.test(question.slice(0,m.index)))
 }
-const conditional = /(?:如果|要是|若|有|只查|只看|仅查|仅看).{0,6}失败.{0,12}(?:原因|详情|核实|再查)/u
+const conditional = /(?:(?:如果|要是|若|有).{0,6}失败|(?:只查|只看|仅查|仅看)(?:已|生成)?失败的).{0,12}(?:原因|详情|核实|再查)/u
 const overview = /(?:只|仅)(?:需|要|用)?(?:看|查|列出|列|显示|告诉我|给我)?.{0,5}(?:概览|列表|状态)|不(?:用|必|需|要)查详情/u
 
 /** 只缩小本轮可查的序号，不主动触发任何工具。失败条件来自任务终态，不能从文案猜测。 */
