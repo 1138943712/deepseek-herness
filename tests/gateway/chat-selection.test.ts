@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ChatStep } from '../../packages/contracts/chat-progress.ts'
-import { imageQueries, type ToolRequest } from '../../apps/gateway/chat-tools.ts'
+import { chatTools, imageQueries, toolRequest, type ToolRequest } from '../../apps/gateway/chat-tools.ts'
 
 type Call = ToolRequest['calls'][number]
 const list = (id: string): Call => ({ id, name: 'list_recent_images' })
@@ -40,6 +40,35 @@ test('空列表直接结束，只报告本会话没有记录', async () => {
   assert.match(done, /暂无|没有|未找到|未查到/u)
   assert.doesNotMatch(done, /两次|2 次|失败|重试/u)
   assert.deepEqual(reads, ['list'])
+})
+
+test('注册表的声明和实际接受的调用一致，丢弃调用附言和重复键', () => {
+  for (const access of ['list',[],[1],[2],[1,2]] as const) {
+    const tools = chatTools(access)
+    assert.equal(tools.length,access.length ? 1 : 0)
+    for (const name of ['list_recent_images','get_image_status','fromChat','constructor','__proto__','toString']) {
+      for (const args of ['{}','{"index":1}','{"index":2}','{"index":1,"index":2}','{"index":2,"index":2}']) {
+        const item = {id:'one',type:'function',function:{name,arguments:args}}
+        const parsed = toolRequest({content:'不可带入下一步',tool_calls:[item]},'fake-key',{access,messages:[]})
+        const offered = tools[0]?.function.name === name && (access === 'list' ? args==='{}'
+          : access.some(n=>args===JSON.stringify({index:n})))
+        assert.equal(!!parsed,offered)
+        if (parsed) assert.equal(parsed.content,null)
+      }
+    }
+  }
+})
+
+test('实际执行时也拒绝批内和跨步重号、额外参数与伪造工具，同批零读取', async () => {
+  const {run,reads} = fixture()
+  await run(list('first'))
+  for (const wrong of [detail('first',2),detail('same',2),detail('bad id',2),
+    {...detail('extra',2),taskId:'private-a'}, {id:'other',name:'constructor',index:2}]) {
+    await assert.rejects(run(detail('same',1),wrong as Call),/未开放/u)
+  }
+  assert.deepEqual(reads,['list'])
+  await run(detail('same',1),detail('other',2))
+  assert.deepEqual(reads,['list','private-a','private-b'])
 })
 
 test('按目标展示混合模式，详情替代列表旧状态，未知结果不补百分比或推断费用', async () => {
