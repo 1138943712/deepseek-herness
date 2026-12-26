@@ -209,3 +209,27 @@ test('两张都查具体进度时允许分步或同批执行，齐备后直接�
     assert.deepEqual(access(),[])
   }
 })
+
+test('数量、序数、排除和条件叠加时不得扩大查询目标或回传被排除的状态',async()=>{
+  for (const question of ['只查倒数第二张，如果失败再查原因','最近两张里只查上一张，如果失败再查原因',
+    '查第2张，若失败核实原因','不查最新一张，只看上一张，有失败的再查原因']) {
+    const {run,access,reads} = fixture([{...tasks[0],failed:true},tasks[1]],question)
+    const result = await run(list('check'))
+    assert.match(result.done ?? '',/^上一条/u)
+    assert.doesNotMatch(JSON.stringify(result.messages),/已登记/u)
+    assert.deepEqual(access(),[])
+    assert.deepEqual(reads,['list'])
+  }
+  for (const question of ['只查最新一张，不查上一张','跳过倒数第二张，只核实最新一张','不要查上一张，查最新一张']) {
+    const {run,access} = fixture(tasks,question)
+    const first = await run(list('check'))
+    assert.doesNotMatch(JSON.stringify(first.messages),/生成中/u)
+    assert.deepEqual(access(),[1])
+    await assert.rejects(run(detail('wrong',2)))
+  }
+  for (const question of ['最新两张图都查具体进度','最新的2张分别查详情']) {
+    const q = fixture(tasks,question)
+    await q.run(list('check'))
+    assert.deepEqual(q.access(),[1,2])
+  }
+})

@@ -134,7 +134,10 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
       snapshot = await images.recentForChat(db, binding, sessionKey)
       plan = lookupPlan(question,snapshot)
       progress.push({ kindCode: ChatStep.List, count: snapshot.length })
-      return { items: snapshot.map(({ status }, i) => ({ index: i + 1, status })) }
+      const items = snapshot.map(({ status }, i) => ({ index: i + 1, status }))
+      // 保留原始序号，不把已排除记录的状态送回模型。
+      const selected = plan.target === 'previous' ? 2 : plan.target === 'latest' ? 1 : undefined
+      return { items: selected ? items.filter(item=>item.index===selected) : items }
     }
     async function status(index: Ordinal) {
       const task = snapshot?.[index - 1]
