@@ -169,9 +169,14 @@ test('限定较早一张，防止模型查错或提前结束时切换目标', as
   const one = fixture([tasks[0]],'上一张的详情')
   assert.match((await one.run(list('l'))).done ?? '',/没有对应/u)
   assert.deepEqual(one.access(),[])
-  const old = fixture(tasks,'倒数第三张的状态')
-  assert.match((await old.run(list('l'))).done ?? '',/只能查询当前会话最近两条/u)
-  assert.deepEqual(old.access(),[])
+  for (const question of ['倒数第三张的状态','上一个会话最新图片的详情','别的聊天里那张图的进度',
+    '不要查我的生图记录，只解释怎么用','这次不用调用工具，说明查图方法']) {
+    const q = fixture(tasks,question)
+    assert.deepEqual(q.access(),[],question)
+    await assert.rejects(q.run(list('l')),/未开放/u)
+    assert.match(q.report(),/只能查询当前会话最近两条|跳过图片记录查询/u)
+    assert.deepEqual(q.reads,[])
+  }
 })
 
 test('仅概览及按失败条件查详情，未知状态不推断为失败', async () => {

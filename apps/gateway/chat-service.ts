@@ -2,7 +2,8 @@ import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
-import { requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
+import { lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
+import { outsideLookup } from './chat-lookup.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
@@ -60,6 +61,7 @@ export function localNotice(text: string, pureText: boolean, key: string): strin
   if (!pureText) return '普通对话只接收文字，本轮未向 DeepSeek 发送附件或消息。'
   if (!text.trim()) return '请输入 1 至 2000 字的纯文本，本轮未调用 DeepSeek。'
   if (blockedChat(text,key)) return '消息可能包含凭据或隐私数据，请移除后再发送。本轮没有外发对话。'
+  if (lookupPolicy(text)==='outside') return outsideLookup
 }
 
 async function activeRevision(db: PoolClient, employee: string) {
@@ -94,6 +96,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const employee = binding.employeeId
     const notice = localNotice(text,true,key)
     if (notice) return notice
+    const textOnly = lookupPolicy(text)==='disabled'
     signal.throwIfAborted()
     const permit = await store.transaction(binding, async db => {
       const memory = memoryStore(db,employee,randomUUID())
@@ -106,13 +109,13 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       // 只比较版本，不持久化规则正文或会话历史。删除、停用或替换后不沿用旧答复。
       const revision = await activeRevision(db,employee)
       if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
-      const candidates = await images.candidates(db,binding,turn.sessionKey)
+      const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey)
       signal.throwIfAborted()
       return { rules, revision, candidates }
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
     const {rules,revision,candidates} = permit
-    const pairs = history.get(turn,revision)
+    const pairs = textOnly ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
     const query = imageQueries(images,binding,turn.sessionKey,text)
     const count = turn.selected ? 1 : candidates.length
@@ -172,7 +175,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if (step === 1 && (result.answer || result.image) && requiresImageEvidence(text,count > 0)) {
         return query.report()
       }
-      if (result.image && turn.source && step === 1) {
+      if (!textOnly && result.image && turn.source && step === 1) {
         const reply = await images.fromChat(binding,turn.source,text,result.image,candidates,signal,turn.selected)
         history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
         return reply

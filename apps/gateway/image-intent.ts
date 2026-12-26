@@ -1,18 +1,18 @@
 import { fields } from '../../packages/contracts/memory.ts'
 import { isImageInput, type ImageInput } from '../../packages/contracts/image.ts'
-import { blocksImageSubmission } from '../../packages/contracts/image-intent.ts'
+import { blocksImageSubmission, otherConversation } from '../../packages/contracts/image-intent.ts'
 
 export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
 export interface Candidate { assetId: string | null; sha256: string | null; mode: number }
 
 const newest = /上一张|刚才那张|最新一张|最后一张|上张/u
-const differentSource = /(?:前|上|另|其他|别的|之前)(?:一?个|一?次|一?段)?(?:会话|聊天|对话)|第[二三四五六七八九十2-9]张|前一张|上上张|倒数第[二三四五六七八九十2-9]|之前那张|另一张|另一个图|最早那张/u
+const differentSource = /第[二三四五六七八九十2-9]张|前一张|上上张|倒数第[二三四五六七八九十2-9]|之前那张|另一张|另一个图|最早那张/u
 const excludedSource = /(?:不用|不要|别用|不要用|不是|不选|排除|跳过)(?:再|这次)?(?:用|改|选)?(?:上|最新|这|最后|刚才那|原来那)一?张/u
 
 function referencesOtherImage(text: string) {
   const phrase = text.normalize('NFKC').replace(/\s/gu,'')
-  return differentSource.test(phrase) || excludedSource.test(phrase)
+  return otherConversation.test(phrase) || differentSource.test(phrase) || excludedSource.test(phrase)
 }
 
 // 只作外发边界检查。主体、口语表达和画面风格由模型判断，不维护主体词表。

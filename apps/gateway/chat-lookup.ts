@@ -1,3 +1,4 @@
+export const outsideLookup = '只能查询当前会话最近两条生图记录。请回到对应会话或到“生图”面板核对原任务。'
 export type ReportTarget = 'latest' | 'previous' | 'both' | 'clarify'
 export type Ordinal = 1 | 2
 export interface LookupPlan {
@@ -21,9 +22,6 @@ export function lookupPlan(text: string, rows: readonly {failed?: boolean}[]): L
   const question = text.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')
   const available = ([1,2] as const).filter(n=>n<=rows.length)
   if (!rows.length) return {allowed:[]}
-  if (/倒数第[三四五六七八九十3-9]|第[三四五六七八九十3-9][张条]|其他会话|另一个会话|上个会话/u.test(question)) {
-    return {allowed:[],notice:'只能查询当前会话最近两条生图记录。更早的任务请到“生图”面板核对。'}
-  }
   const noOlder = excluded(question,previous)
   const noNewer = excluded(question,latest)
   const older = previous.test(question) && !noOlder

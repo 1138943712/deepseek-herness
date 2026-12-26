@@ -2,7 +2,8 @@ import { fields, record } from '../../packages/contracts/memory.ts'
 import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Binding } from './store.ts'
-import { lookupPlan, type LookupPlan, type Ordinal, type ReportTarget } from './chat-lookup.ts'
+import { lookupPlan, outsideLookup, type LookupPlan, type Ordinal, type ReportTarget } from './chat-lookup.ts'
+import { lookupPolicy } from '../../packages/contracts/image-intent.ts'
 
 export const maxChatSteps = 5
 const list = 'list_recent_images'
@@ -125,7 +126,9 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
   let plan: LookupPlan | undefined
   const details = new Map<number, Awaited<Detail>>()
   const usedIds = new Set<string>()
+  const policy = lookupPolicy(question)
   function access(): Access {
+    if (policy !== 'allowed') return []
     if (!plan) return 'list'
     return plan.allowed.filter(index => !details.has(index))
   }
@@ -155,6 +158,8 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
   }
   // 明确指定的目标优先。模式、进度和原因只采用本人实际回执。
   function report(target?: ReportTarget) {
+    if (policy === 'outside') return outsideLookup
+    if (policy === 'disabled') return '已按要求跳过图片记录查询。'
     const rows = snapshot
     if (!rows) return '暂时无法核实当前会话的生图记录，请在“生图”面板查看原任务。'
     if (!rows.length) return '当前会话暂无生图记录。可以回到发起生图的会话查询，或在“生图”面板查看历史任务。'

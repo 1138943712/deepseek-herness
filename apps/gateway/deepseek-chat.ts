@@ -60,6 +60,8 @@ export async function completeChat(key: string, question: string, rules: string[
   const trace = context?.messages
   if (trace?.length) {
     messages[0].content = followUp
+  } else if (context && !context.access.length) {
+    messages[0].content += '\n本轮只提供文字说明，不读取或推测任何图片记录。只输出 {"action":"chat","answer":"文字回答"}。'
   } else if (imageCount !== undefined) {
     if (trace) messages[0].content += '\n' + lookup
     messages[0].content += '\n' + routing + '\n本会话近期图片任务数（2 表示至少两张） ' + imageCount

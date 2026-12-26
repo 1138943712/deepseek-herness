@@ -45,6 +45,36 @@ async function missingEvidence(store: Store, binding: Binding, sessionId: string
   console.info('PASS 跳过工具的状态直答和改图意图均不执行、不进入历史，只结算一次，普通教程正常')
 }
 
+async function beforeList(store:Store,binding:Binding,sessionId:string) {
+  const sessionKey = digest('chat',sessionId)
+  const images = imageApi(store,()=>assert.fail('不可生成'))
+  let reads=0
+  const forbidden = async ():Promise<never>=>{reads++;throw Error('不应读取图片')}
+  const requests:string[]=[]
+  const lesson='可在原会话发送查询消息。'
+  const chat=chatService(store,'synthetic-key',{
+    ...images,candidates:forbidden,recentForChat:forbidden,statusForChat:forbidden,fromChat:forbidden,
+  },async (_,init)=>{
+    requests.push(String(init?.body))
+    const message={role:'assistant',content:JSON.stringify({action:'chat',answer:lesson})}
+    return Response.json({choices:[{finish_reason:'stop',message}]})
+  })
+  for (const text of ['上一个会话最新图片的详情','查倒数第三张图的进度','不要查我的生图记录，只解释怎么用']) {
+    const eventKey=digest('chat',sessionId,randomUUID())
+    const turn={binding,eventKey,sessionKey,text,refs:[],omitHistory:false}
+    await store.transaction(binding,async db=>assert.ok(await memoryStore(db,binding.employeeId,randomUUID()).claim(turn)))
+    const answer=await chat.respond(turn,AbortSignal.timeout(5000),()=>assert.fail('禁止回传数量'))
+    if (text.startsWith('不要')) assert.equal(answer,lesson)
+    else assert.match(answer,/只能查询当前会话最近两条/u)
+  }
+  assert.equal(reads,0)
+  assert.equal(requests.length,1)
+  const body=JSON.parse(requests[0])
+  assert.equal(body.tool_choice,'none')
+  assert.equal(body.tools,undefined)
+  assert.doesNotMatch(requests[0],/本会话近期图片任务数|list_recent_images/u)
+}
+
 /** 由一次性隔离库演练调用。每个场景重放同一事件，逐步核对请求及用量。 */
 export async function chatFailures(store: Store, binding: Binding, sessionId: string) {
   const sessionKey = digest('chat', sessionId)
@@ -123,5 +153,6 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
     })
   }
   await missingEvidence(store,binding,sessionId)
+  await beforeList(store,binding,sessionId)
   console.info('PASS 动态工具权限、越界与重复调用、取消、查询后生图阻断、服务错误及重放，逐步计量且无新图')
 }

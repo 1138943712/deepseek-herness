@@ -9,6 +9,7 @@ test('明确查询已有图片必须以本轮回执为准，即使本会话还�
     '查询本会话的生图记录', '我的主图失败原因是什么', '核实最近两张里较早那张，已经保存好了吗？',
     '查一下图片状态', '生成水杯图进度', '图\u200b片生成完成了没？', '海报做完了吗？', 'check my image status',
     '刚画的那张怎么样了？','刚才那张有没有保存下来？','我有哪些生图记录？',
+    '只查上一张的详情','只看上一张的详情','只查最新一条详情','查倒数第二张的详情',
   ]) {
     assert.ok(requiresImageEvidence(question),question)
     assert.equal(parseImageIntent(question),undefined,question)
