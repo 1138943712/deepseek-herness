@@ -6,6 +6,45 @@ import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import type { Binding, Store } from '../../apps/gateway/store.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 
+/** 伪造的状态不能出现在页面或后续模型上下文。正常教程仍应正常答复。 */
+async function missingEvidence(store: Store, binding: Binding, sessionId: string) {
+  const sessionKey = digest('chat',sessionId)
+  const images = imageApi(store,()=>assert.fail('只读问题不能唤醒生图'))
+  const lesson = '在生图面板查看当前任务。'
+  const replies = ['已成功归档并扣费。', JSON.stringify({action:'chat',answer:'因余额不足生成失败。'}),
+    JSON.stringify({action:'edit',description:'进度呢？'}),lesson]
+  const requests:string[] = []
+  const provider:typeof fetch = async (_,options) => {
+    requests.push(String(options?.body))
+    const message = {role:'assistant',content:replies[requests.length-1]}
+    return Response.json({choices:[{message,finish_reason:'stop'}],usage:{prompt_tokens:37,completion_tokens:5}})
+  }
+  const chat = chatService(store,'synthetic-key',images,provider)
+  for (const text of ['图好了吗？','最新一张的失败原因','进度呢？','如何查看图片进度？']) {
+    const sourceMessageId = randomUUID()
+    const eventKey = digest('chat',sessionId,sourceMessageId)
+    const turn:Turn = {binding,sessionKey,eventKey,text,refs:[],omitHistory:false,source:{sessionId,sourceMessageId,outputIndex:1}}
+    await store.transaction(binding,async db => {
+      const memory = memoryStore(db,binding.employeeId,randomUUID())
+      await memory.lock()
+      assert.ok(await memory.claim(turn))
+    })
+    const answer = await chat.respond(turn,AbortSignal.timeout(5000))
+    if (text.startsWith('如何')) assert.equal(answer,lesson)
+    else assert.match(answer,/暂时无法核实/u)
+    await store.transaction(binding,async db => {
+      const usage = await db.query('SELECT step_no,status_code,input_tokens,output_tokens FROM app.chat_usage ' +
+        'WHERE employee_id=$1 AND event_key=$2',[binding.employeeId,eventKey])
+      assert.deepEqual(usage.rows,[{step_no:1,status_code:ChatStatus.Completed,input_tokens:37,output_tokens:5}])
+      assert.equal((await db.query('SELECT 1 FROM app.image_task WHERE employee_id=$1 AND session_key=$2',
+        [binding.employeeId,sessionKey])).rowCount,1)
+    })
+  }
+  assert.equal(requests.length,4)
+  for (const body of requests) assert.equal(JSON.parse(body).messages.length,2)
+  console.info('PASS 跳过工具的状态直答和改图意图均不执行、不进入历史，只结算一次，普通教程正常')
+}
+
 /** 由一次性隔离库演练调用。每个场景重放同一事件，逐步核对请求及用量。 */
 export async function chatFailures(store: Store, binding: Binding, sessionId: string) {
   const sessionKey = digest('chat', sessionId)
@@ -66,5 +105,6 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
         [binding.employeeId,sessionKey])).rowCount, 1)
     })
   }
+  await missingEvidence(store,binding,sessionId)
   console.info('PASS 对话步骤上限、取消、查询后生图阻断、服务错误及重放，逐步计量且无新图')
 }

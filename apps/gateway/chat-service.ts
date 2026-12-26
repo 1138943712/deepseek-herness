@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
+import { requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
@@ -152,6 +153,10 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         if (replies.done) return finish(replies.done)
         trace.push(...replies.messages)
         continue
+      }
+      // 模型可能跳过工具，直接复述旧状态或要求生成。结算本步后仅提示未核实，不执行、不回写历史。
+      if (step === 1 && (result.answer || result.image) && requiresImageEvidence(text,count > 0)) {
+        return query.report()
       }
       if (result.image && turn.source && step === 1) {
         const reply = await images.fromChat(binding,turn.source,text,result.image,candidates,signal,turn.selected)

@@ -27,10 +27,30 @@ function sceneText(text: string) {
   return /^[\p{Script=Han}1，,、。:：]+$/u.test(plain)
 }
 
+/** 只对本人当前图片的事实查询要求回执。教程、翻译和其他业务进度仍可正常对话。 */
+export function requiresImageEvidence(text: string, hasImages = false) {
+  const raw = text.normalize('NFKC').replace(/\p{Cf}/gu,'').trim()
+  const phrase = raw.replace(/\s/gu,'').replace(/[。!?]+$/u,'')
+  if (/翻译|润色|改写|举例|假设|比如|教程|教我|怎么办|状态有哪些|(?:如何|怎么|怎样|在哪[里儿]?).{0,6}(?:查|看|找到)|\bhow (?:to|can i|do i)\b/iu.test(raw)) return false
+  if (/\b(?:image|generation) (?:status|progress)\b/iu.test(raw)) return true
+  // 省略对象的短追问必须有会话图片线索。空会话中明确提到图片仍要查，不能根据候选数量推断结果。
+  if (hasImages && /^(?:现在|目前|刚才)?(?:进度|状态|结果|好了吗|完成了吗|出来了吗)(?:呢|如何|怎么样)?$/u.test(phrase)) return true
+  const image = /图(?!表|书|标|形)|海报|照片|头像|(?:这|那|上|最近|最新|倒数第|第)[一二两12]?张/u
+  if (!image.test(phrase)) return false
+  const specific = /刚才|刚刚|我的|本次|本轮|会话|这张|那张|上[一张]|最近|最新|倒数|第[一二12]张/u.test(phrase)
+  if (!specific && /通常|一般|常见|比如|举个|是什么意思|代表什么|如何处理|怎么处理/u.test(phrase)) return false
+  if (!specific && /^(?:请)?(?:帮我|给我)?(?:画|制作|生成|设计|做)(?:一|1)[张幅]/u.test(phrase)
+    && !/[?？]|吗|呢|查一下|查看|查询|核实|没出来|到哪一步|失败原因|(?:进度|状态)$/u.test(raw)) return false
+  return /进度(?!条)|状态|结果|(?:图|生成|本次|最近的?)记录|原单|失败|没出来|没出图|到哪一步/u.test(phrase)
+    || (specific && /怎么样|咋样|卡在哪|到哪了|好没|有没有.{0,6}(?:保存|完成|生成|归档|扣费)/u.test(phrase))
+    || /(?:好|完成|做完|生成|出来|成功|保存|归档|扣费)了?(?:吗|么|没)|是否.{0,6}(?:完成|成功|保存|归档)/u.test(phrase)
+    || /(?:查一下|查查|查看|查询|核实).{0,16}(?:最新|上一|刚才|最近|生图)/u.test(phrase)
+}
+
 /** 查已有图片时，快捷指令和模型意图都不能取得新任务的提交权。 */
 export function asksImageStatus(text: string) {
   const phrase = text.normalize('NFKC').trim().replace(/[。!?]+$/u, '')
-  return /(?:查一下|查查|看看|查看).{0,20}(?:进度|状态|记录|原单)/u.test(phrase)
+  return requiresImageEvidence(text) || /(?:查一下|查查|看看|查看).{0,20}(?:进度|状态|记录|原单)/u.test(phrase)
     || /(?:图|任务|生成).{0,16}(?:失败原因|好了吗|完成了吗|出来了吗|没出来|到哪一步|(?:进度|状态)(?:呢|如何|怎么样|$))/u.test(phrase)
     || /\b(?:image|generation) (?:status|progress)\b/iu.test(phrase)
 }
