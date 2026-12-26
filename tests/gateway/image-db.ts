@@ -297,12 +297,10 @@ async function referenceFlow(a: Account,b: Account) {
   await assert.rejects(b.register({...request,referenceAssetIds:['812']}),{code:Reason.Conflict})
   const mock = provider('original-b',await png('#fcf9f2'))
   await runNext(b.store,{root:b.root,policy:()=>({...policy(),reference:selected.sha256}),mock:mock.mock,
-    chatKey:'fixture-only',optimize:async(_,plan)=>{
-      assert.match(plan.request.prompt,/暖白背景/u)
-      return {detail:'背景光影沿杯沿柔和过渡，色调自然。',inputTokens:20,outputTokens:10}
-    }})
+    chatKey:'fixture-only',optimize:async()=>assert.fail('局部换背景不应调用扩写模型')})
   assert.deepEqual(mock.submitted[0].reference,selected.bytes)
-  assert.match(mock.submitted[0].prompt,/背景光影沿杯沿/u)
+  const event=digest('image-prompt',digest('chat',request.sessionId,request.sourceMessageId))
+  assert.equal((await b.store.transaction(b.binding,db=>db.query('SELECT 1 FROM app.chat_usage WHERE event_key=$1',[event]))).rowCount,0)
   assert.match(mock.submitted[0].prompt,/暖白背景/u)
   assert.doesNotMatch(mock.submitted[0].prompt,/浅灰/u)
   stage = 'J03 下载失败仅补归档，损坏文件不入库'

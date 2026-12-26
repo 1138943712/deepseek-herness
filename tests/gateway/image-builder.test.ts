@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {buildImage,inputDigest,refineImage} from '../../apps/gateway/image-builder.ts'
+import {buildImage,imageScope,inputDigest,refineImage} from '../../apps/gateway/image-builder.ts'
+import {relevant} from '../../packages/contracts/memory-rules.ts'
+import {MemoryKind,MemoryTopic} from '../../packages/contracts/memory-codes.ts'
 import {optimizePrompt} from '../../apps/gateway/deepseek-image.ts'
 import {ImageTemplate, type ImageInput} from '../../packages/contracts/image.ts'
 
@@ -46,7 +48,7 @@ test('商品图保留本轮风格和文字要求，不替用户布光或假设�
 
 test('优化只外发构造后的要求，参考图、素材和记忆编号留在本地，最终摘要绑定视觉细节',async()=>{
   const bytes=Buffer.from('private-png')
-  const base=buildImage(change,[rule],bytes,{category:'水杯'})
+  const base=buildImage({...change,instruction:'用这张图生成一张水杯主图'},[rule],bytes,{category:'水杯'})
   const detail='杯沿的柔光与浅灰背景自然过渡，杯身轮廓清晰。'
   const goal='水杯主图轮廓'
   const response=(value:object,finish_reason='stop')=>Response.json({
@@ -103,6 +105,34 @@ test('按用途传递需求，版式留白、插画画风和原样生成不套�
   const original=buildImage({...sample,instruction:'画一只橘猫，按原样生成，不要扩写'},[],undefined,{},true)
   assert.equal(original.brief.preserve,true)
   assert.equal(refineImage(original,'柔光沿猫耳自然过渡。'),original)
+})
+
+test('局部改图不扩写，召回与最终请求均排除无关偏好，仍核对同款失真提醒',()=>{
+  const global={...rule,category:'',purpose:''}
+  const light={...global,topicCode:MemoryTopic.Light,ruleText:'柔和侧光',memoryId:'21'}
+  const center={...global,topicCode:MemoryTopic.Composition,ruleText:'主体居中',memoryId:'22'}
+  const warm={...global,topicCode:MemoryTopic.Tone,ruleText:'暖色调',memoryId:'23'}
+  const warning={...global,product:'SKU-X',kindCode:MemoryKind.Warning,topicCode:MemoryTopic.Shape,ruleText:'核对形状',memoryId:'24'}
+  const rules=[global,light,center,warm,warning]
+  const context={product:'SKU-X'}
+  const bytes=Buffer.from('fixture')
+  for(const instruction of ['只把杯子改成红色，其他不动','把主图背景换成纯白','把上一张图里的杯子往左移一点']) {
+    const scope=imageScope(instruction,context,true)
+    assert.deepEqual(rules.filter(x=>relevant(x,instruction,scope)),[warning])
+    const plan=buildImage({...change,instruction},rules,bytes,context,true)
+    assert.equal(plan.brief.preserve,true)
+    assert.deepEqual(plan.refs,[{memoryId:'24',versionNo:2}])
+    assert.deepEqual(plan.brief.preferences,['核对形状'])
+    assert.doesNotMatch(plan.request.prompt,/浅灰|侧光|居中|暖色/u)
+    assert.equal(refineImage(plan,'边缘勾勒金色的轮廓光。'),plan)
+  }
+  const background=buildImage(change,rules,bytes)
+  assert.deepEqual(background.brief.preferences,['浅灰背景'])
+  assert.equal(background.brief.preserve,true)
+  const original='画一只橘猫，按原样生成'
+  assert.equal(relevant(global,original,imageScope(original)),false)
+  const newImage=buildImage({...sample,instruction:'生成一张水杯主图，逆光随手拍'},[light,global])
+  assert.deepEqual(newImage.brief.preferences,['浅灰背景'])
 })
 
 test('会话改图使用上一张成品和本轮修改，原工具和旧摘要不能冒用对话授权',()=>{

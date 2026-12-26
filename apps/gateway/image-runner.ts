@@ -75,7 +75,7 @@ async function prepare(store:Store,job:Job,options:Options) {
     !permitted(id,input,job.reference_sha256,policy,routed))) throw new Rejected(Reason.Forbidden)
   if(live && !selfService && consumed(id)) throw new Rejected(Reason.OverLimit)
   const context=assetContext(id,job.reference_sha256,policy)
-  const scope=imageScope(input.instruction,context)
+  const scope=imageScope(input.instruction,context,routed && !!ref)
   const attempt=randomUUID()
   const event={sessionKey:job.session_key,eventKey:job.event_key}
   const usageEvent={...event,eventKey:digest('image-prompt',job.event_key)}

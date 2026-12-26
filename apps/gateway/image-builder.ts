@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { imageModel, ImageTemplate, isImageInput, type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
 import { parseImageCommand } from '../../packages/contracts/image-intent.ts'
 import { analyze, relevant, validateEdit, type Scope } from '../../packages/contracts/memory-rules.ts'
-import { MemoryKind, MemoryStatus } from '../../packages/contracts/memory-codes.ts'
+import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
@@ -13,11 +13,22 @@ export function inputDigest(input:ImageInput,version:string|null,routed=false) {
   // 版本 2 只用于网关核实过的对话意图，旧任务保留原摘要。
   return sha256(JSON.stringify([routed?2:1,input.instruction,input.inputTypeCode,input.referenceAssetIds,version,input.outputIndex]))
 }
-export function imageScope(text:string,context:Partial<Scope>={}) {
-  // “换个背景”只指定动作。明确颜色及白底要求仍覆盖背景偏好。
-  const scope = analyze(text.replace(/换(?:个|一个)?背景(?=[，,]?(?:生成|制作|画))/gu,''),context)
-  // 此处只处理已登记的生图任务，口语绘画指令也能召回适用的生图偏好。
-  return {...scope, image:true}
+export function imageScope(text:string,context:Partial<Scope>={},routedEdit=false) {
+  // “换个背景生成主图”未指定背景时可沿用本人偏好，明确颜色及白底仍优先。
+  const remaining=text.replace(/换(?:个|一个)?背景(?=[，,]?(?:生成|制作|画))/gu,'')
+  const backgroundEdit=remaining!==text
+  const scope=analyze(remaining,context)
+  const original=/按原样|原样生成|不要优化|无需优化|不做扩写|不要扩写|不要发挥|不要加(?:任何|其他|额外)|只按原文/u.test(text)
+  const localEdit=routedEdit || backgroundEdit
+  // 召回计次和最终构造共用过滤条件。局部修改不套用其他风格，同款失真提醒仍可用。
+  const overrides=new Set(scope.overrides)
+  if(localEdit) {
+    for(const topic of [MemoryTopic.Light,MemoryTopic.Composition,MemoryTopic.Props,MemoryTopic.Tone,MemoryTopic.TextArea])
+      overrides.add(topic)
+    if(!backgroundEdit) overrides.add(MemoryTopic.Background)
+  }
+  if(/逆光|背光|顶光|顺光|阳光|日光|窗光|棚拍|随手拍|抓拍/u.test(text)) overrides.add(MemoryTopic.Light)
+  return {...scope,overrides:[...overrides],image:!original,preserve:original || localEdit}
 }
 type Preference=Pick<Memory,'statusCode'|'topicCode'|'kindCode'|'ruleText'|keyof Scope|keyof Reference>
 export interface ImagePlan {
@@ -62,12 +73,11 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
     (input.inputTypeCode===20)!==!!reference || reference && (!reference.length || reference.length>8*1024*1024)) {
     throw new Rejected(Reason.UnsupportedImageOptions)
   }
-  const preserve = /按原样|原样生成|不要优化|无需优化|不做扩写|不要扩写|不要发挥|不要加(?:任何|其他|额外)|只按原文/u.test(input.instruction)
-  const analysis=imageScope(input.instruction,context)
+  const analysis=imageScope(input.instruction,context,routed && !!reference)
   if(analysis.skip) throw new Rejected(Reason.UnsupportedImageOptions)
   const seen=new Set<number>()
   const selected=rules.filter(rule=>{
-    if(preserve || rule.statusCode!==MemoryStatus.Active || rule.kindCode===MemoryKind.Personal ||
+    if(rule.statusCode!==MemoryStatus.Active || rule.kindCode===MemoryKind.Personal ||
       !relevant(rule,input.instruction,analysis) || seen.has(rule.topicCode) ||
       validateEdit(rule.topicCode,rule.ruleText)!==rule.ruleText) return false
     seen.add(rule.topicCode)
@@ -78,7 +88,7 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
   const templateVersion = product || reference ? ImageTemplate.Product : ImageTemplate.General
   const facts=reference?'以所附实物为准，保留商品的颜色、轮廓、比例和结构，不增加配件。':'保持商品的真实比例，不虚构商品属性或配件。'
   const style=selected.map(x=>x.ruleText)
-  const brief={description:command.description,preferences:style,product,reference:!!reference,preserve}
+  const brief={description:command.description,preferences:style,product,reference:!!reference,preserve:analysis.preserve}
   const opening=reference && (routed || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
     : product ? '一张方形商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张方形图片。'
   const prompt=[opening,'本次画面要求为'+command.description+'。',
