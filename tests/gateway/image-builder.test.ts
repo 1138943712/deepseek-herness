@@ -11,6 +11,39 @@ const rule={category:'水杯',purpose:'主图',product:'',shop:'',platform:'',me
 const change:ImageInput={...sample,inputTypeCode:20,referenceAssetIds:['8412'],
   instruction:'保留杯身颜色和把手形状，换个背景生成一张主图'}
 
+test('快捷指令与对话保留插画用途，场景图和否定商品图不套用商品模板',()=>{
+  for(const routed of [false,true]) {
+    const forest=buildImage({...sample,instruction:'画一张插画，森林场景图'},[],undefined,{},routed)
+    assert.equal(forest.templateVersion,ImageTemplate.General)
+    assert.equal(forest.brief.product,false)
+    assert.match(forest.brief.description,/插画，森林场景图/u)
+    assert.doesNotMatch(forest.request.prompt,/商品|摄影|棚拍/u)
+    const product=buildImage({...sample,instruction:'生成一张水杯商品场景图'},[],undefined,{},routed)
+    assert.equal(product.brief.product,true)
+  }
+  const cat=buildImage({...sample,instruction:'画一只橘猫，别做成商品图'},[],undefined,{},true)
+  assert.equal(cat.brief.product,false)
+})
+
+test('商品图保留本轮风格和文字要求，不替用户布光或假设商品结构',()=>{
+  for(const [instruction,routed] of [
+    ['生成一张车载支架主图，装在车里，像随手拍的',false],
+    ['生成一张水杯主图，逆光拍摄',false],
+    ['做一张窗边的水杯主图，别用棚拍',true],
+    ['做一张水杯主图，标题写夏日',true],
+  ] as const) {
+    const plan=buildImage({...sample,instruction},[],undefined,{},routed)
+    assert.equal(plan.brief.product,true)
+    assert.ok(plan.request.prompt.includes(instruction.split('，').at(-1) ?? instruction))
+    assert.doesNotMatch(plan.request.prompt,/棚拍光线|无文字|电商商品摄影/u)
+  }
+  const mat=buildImage({...change,instruction:'用这张图生成一张汽车脚垫主图'},[],Buffer.from('fixture'))
+  assert.doesNotMatch(mat.request.prompt,/把手|杯身|棚拍/u)
+  assert.match(mat.request.prompt,/颜色.*轮廓.*比例/u)
+  const studio=buildImage({...sample,instruction:'生成一张水杯主图，柔和棚拍光线'},[])
+  assert.equal(studio.request.prompt.match(/柔和棚拍光线/gu)?.length,1)
+})
+
 test('优化只外发构造后的要求，参考图、素材和记忆编号留在本地，最终摘要绑定视觉细节',async()=>{
   const bytes=Buffer.from('private-png')
   const base=buildImage(change,[rule],bytes,{category:'水杯'})

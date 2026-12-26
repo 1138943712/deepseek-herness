@@ -41,7 +41,8 @@ export function parseImageCommand(text: string) {
   if (!verb) return
   const action = verb[1]
   if (/^(?:做|来|出|生)$/u.test(action) && !verb[2]) return
-  const target = phrase.slice(verb[0].length).replace(/^[：:]/u, '')
+  const content = phrase.slice(verb[0].length).replace(/^[：:]/u, '')
+  const target = content
     .replace(/^(?:一张)?(?:图片|图像|图|插画)[，,：:]/u, '').replace(/^一个(?=一只)/u, '')
   if (multiple.test(target) || otherTask.test(target) || mixed.test(target) || /[：:]/u.test(target)) return
   const [subject, ...options] = target.split(/[，,、。]/u)
@@ -54,9 +55,10 @@ export function parseImageCommand(text: string) {
   if (selected && (!kind || !/[一1]张$/u.test(verb[0]) || !options.every(item => option.test(item)))) return
   if (options.some(item => !item || output.test(item) && !option.test(item))) return
   const intent: ImageIntent = { instruction, referenceAssetIds: selected ? [selected[1]] : [] }
-  // 参考图的换背景动作要保留。文生图直接使用核实后的主体和画面选项。
-  const description = verb[1] ? target : phrase.replace(/换(?:个|一个)?背景[，,]?(?:生成|制作|画)[一1]张/u, '更换背景，制作')
-  return { intent, description, name, product: !!selected || /主图|展示图|场景图|白底图|商品图|产品图/u.test(subject) }
+  // 解析主体时跳过的“插画”仍是画风要求。参考图也要保留换背景动作。
+  const description = verb[1] ? (/^(?:一张)?插画[，,：:]/u.test(content) ? content : target)
+    : phrase.replace(/换(?:个|一个)?背景[，,]?(?:生成|制作|画)[一1]张/u, '更换背景，制作')
+  return { intent, description, name }
 }
 
 export function parseImageIntent(text: string): ImageIntent | undefined {

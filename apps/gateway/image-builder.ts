@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { imageModel, ImageTemplate, isImageInput, type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
 import { parseImageCommand } from '../../packages/contracts/image-intent.ts'
 import { analyze, relevant, validateEdit, type Scope } from '../../packages/contracts/memory-rules.ts'
-import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
+import { MemoryKind, MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
@@ -42,11 +42,21 @@ export function refineImage(plan:ImagePlan,detail:string,goal?:string):ImagePlan
   return {...plan,request,digest:requestDigest(plan.templateVersion,request)}
 }
 
+// 只决定内容模板，不参与生图授权。两种入口都不能仅凭“场景图”或被否定的用途套用商品约束。
+function productRequest(text:string) {
+  const compact=text.replace(/\s/gu,'')
+  const excluded=/(?:别|不要|不用|无需|不是|不|非)(?:做成|画成|像|用|做)?(?:电商)?$/u
+  for(const match of compact.matchAll(/主图|展示图|白底图|(?:商品|产品)(?:场景图|图|摄影)/gu)) {
+    if(!excluded.test(compact.slice(0,match.index))) return true
+  }
+  return false
+}
+
 /** 只合并已验权输入。候选值二次核实词表、版本和场景，不能传出记忆摘录、素材编号或私有路径。 */
 export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer,context:Partial<Scope>={},routed=false):ImagePlan {
   const prefix=input.referenceAssetIds.length?'【参考图 #'+input.referenceAssetIds[0]+'】':''
   const command = routed && routedInput(input)
-    ? {intent:input,description:input.instruction,name:input.instruction,product:/主图|商品图|产品图|白底图|展示图/u.test(input.instruction)}
+    ? {intent:input,description:input.instruction}
     : parseImageCommand(prefix+input.instruction)
   if(!isImageInput(input)||!command||command.intent.instruction!==input.instruction||
     (input.inputTypeCode===20)!==!!reference || reference && (!reference.length || reference.length>8*1024*1024)) {
@@ -64,15 +74,13 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
     return true
   })
   if(selected.length>9) throw new Rejected(Reason.UnsupportedImageOptions)
-  const product = /主图|商品图|产品图|白底图|展示图|商品摄影/u.test(input.instruction)
-    || !reference && command.product
+  const product = productRequest(input.instruction)
   const templateVersion = product || reference ? ImageTemplate.Product : ImageTemplate.General
-  const facts=reference?'仅参考所附实物。保留原商品的颜色、轮廓、比例和把手开口形状，禁止增加配件或改变商品。':'只呈现指定商品，保持真实比例和自然材质。'
+  const facts=reference?'以所附实物为准，保留商品的颜色、轮廓、比例和结构，不增加配件。':'保持商品的真实比例，不虚构商品属性或配件。'
   const style=selected.map(x=>x.ruleText)
-  const brief={description:command.description,preferences:[...style],product,reference:!!reference,preserve}
-  if(product && !preserve && !seen.has(MemoryTopic.Light) && !analysis.overrides.includes(MemoryTopic.Light)) style.push('柔和棚拍光线')
+  const brief={description:command.description,preferences:style,product,reference:!!reference,preserve}
   const opening=reference && (routed || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
-    : product ? '一张方形电商商品摄影作品。'+facts+'无水印、无文字、无边框，不拼图。' : '一张方形图片。'
+    : product ? '一张方形商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张方形图片。'
   const prompt=[opening,'本次画面要求为'+command.description+'。',
     style.length?'在符合以上要求的前提下采用'+style.join('、')+'。':''].join('')
   const request:ImageRequest={model:imageModel,prompt,aspectRatio:'1:1',...(reference?{reference}:{})}
