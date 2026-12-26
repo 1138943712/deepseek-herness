@@ -107,6 +107,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       const revision = await activeRevision(db,employee)
       if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
       const candidates = await images.candidates(db,binding,turn.sessionKey)
+      signal.throwIfAborted()
       return { rules, revision, candidates }
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
@@ -121,6 +122,19 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       return answer
     }
     for (let step = 1; step <= maxChatSteps; step++) {
+      if (step > 1) {
+        // 进度回调可能断开连接或改变授权。再次核实后才登记即将发出的步骤。
+        if (signal.aborted) return unavailable
+        const ready = await store.transaction(binding,async db => {
+          await memoryStore(db,employee,randomUUID()).lock()
+          if (revision !== await activeRevision(db,employee)) return false
+          signal.throwIfAborted()
+          if (!await registerUsage(db,employee,eventKey,chatTemplateVersion,step)) throw Error('重复的模型步骤')
+          signal.throwIfAborted()
+          return true
+        })
+        if (!ready) return changed
+      }
       let result: Completion
       try {
         signal.throwIfAborted()
@@ -145,9 +159,6 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           if (revision !== await activeRevision(db,employee)) return
           const output = await query.run(db,tools,signal)
           signal.throwIfAborted()
-          if (!output.done && !await registerUsage(db,employee,eventKey,chatTemplateVersion,step + 1)) {
-            throw Error('重复的模型步骤')
-          }
           return output
         })
         if (!replies) return changed

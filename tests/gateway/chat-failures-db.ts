@@ -58,6 +58,9 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
     {scenario: '未查列表先查详情', statuses: [Unconfirmed]},
     {scenario: '只有一条却查第二条', statuses: [Completed, Unconfirmed]},
     {scenario: '收到首步回执时取消', statuses: [Completed]},
+    {scenario: '读取候选图片时取消', statuses: []},
+    {scenario: '列表进度通知时取消', statuses: [Completed]},
+    {scenario: '列表进度写入失败', statuses: [Completed]},
   ]) {
     const sourceMessageId = randomUUID()
     const eventKey = digest('chat', sessionId, sourceMessageId)
@@ -90,9 +93,22 @@ export async function chatFailures(store: Store, binding: Binding, sessionId: st
       const message = {role: 'assistant', content: null, tool_calls: [call]}
       return Response.json({usage, choices: [{finish_reason: 'tool_calls', message}]})
     }
-    const chat = chatService(store, 'synthetic-key', images, fakeFetch)
-    assert.equal(await chat.respond(turn, client.signal), unavailable, scenario)
-    assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
+    const chat = chatService(store, 'synthetic-key', {
+      ...images,
+      async candidates(...args) {
+        const found = await images.candidates(...args)
+        if (scenario === '读取候选图片时取消') client.abort()
+        return found
+      },
+    }, fakeFetch)
+    const result = chat.respond(turn, client.signal, () => {
+      if (scenario === '列表进度通知时取消') client.abort()
+      if (scenario === '列表进度写入失败') throw Error('工作区连接已关闭')
+    })
+    if (scenario === '读取候选图片时取消') await assert.rejects(result, {name:'AbortError'})
+    else if (scenario === '列表进度写入失败') await assert.rejects(result, /连接已关闭/u)
+    else assert.equal(await result, unavailable, scenario)
+    if (statuses.length) assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
     assert.deepEqual(choices, statuses.map((_, i) => i === 2 ? 'none' : 'auto'), scenario)
     await store.transaction(binding, async db => {
       const usage = await db.query(`SELECT step_no,status_code,input_tokens,output_tokens FROM app.chat_usage
