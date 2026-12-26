@@ -84,6 +84,7 @@ export async function checkChatSnapshot({store,binding}: Account, sessionId: str
 
 export async function checkChatTools(a: Account, b: Account, sessionId: string) {
   const eventId = randomUUID()
+  const raceId = randomUUID()
   const question = '我刚才那张图为什么还没出来？'
   const list = call('list_1','list_recent_images',{})
   const detail = call('detail_1','get_image_status',{index:1})
@@ -202,6 +203,17 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       assert.equal(replay.status,503)
       assert.match((await ask(failedId)).reply,/不会重复提交/u)
       assert.equal(requests.length,failStep)
+      // 两个入口使用相同的会话、事件编号，各自并发收到不同票据；每个账号只有一份能进入模型循环。
+      const progress:ChatProgress[]=[]
+      const replies=await Promise.all(Array.from({length:8},()=>ask(raceId,e=>progress.push(e))))
+      assert.equal(replies.filter(item=>item.reply===(found ? status : empty)).length,1)
+      assert.equal(replies.filter(item=>/不会重复提交/u.test(item.reply)).length,7)
+      assert.deepEqual(progress,events)
+      assert.equal(requests.length-failStep,found ? 2 : 1)
+      const raceUsage=await store.transaction(binding,db=>db.query(
+        'SELECT step_no,status_code FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no',
+        [binding.employeeId,digest('chat',sessionId,raceId)]))
+      assert.deepEqual(raceUsage.rows,(found ? [1,2] : [1]).map(step_no=>({step_no,status_code:20})))
     } finally {
       intercepted.mock.restore()
       await server[Symbol.asyncDispose]()
