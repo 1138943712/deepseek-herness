@@ -1,7 +1,7 @@
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {readFileSync,rmSync} from 'node:fs'
 import {createServer} from 'node:http'
-import {setTimeout as delay} from 'node:timers/promises'
+import {turnTickets} from './turn-tickets.ts'
 import type {PoolClient} from 'pg'
 import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
 import {isChatProgress,type ChatProgress} from '../../packages/contracts/chat-progress.ts'
@@ -18,7 +18,7 @@ import {digest,memoryStore} from './memory-store.ts'
 import type {Binding,Store} from './store.ts'
 import { observe, recordCode } from './monitor.ts'
 
-interface Receipt { binding:Binding; expires:number; notice:string; inspect:boolean; refs:Reference[]; chat?:Turn }
+interface Receipt { binding:Binding; notice:string; inspect:boolean; refs:Reference[]; chat?:Turn }
 interface Last { scope:Scope; eventKey:string; expires:number }
 function ref(x:Reference):Reference {return {memoryId:x.memoryId,versionNo:x.versionNo}}
 function identifier(x:unknown):x is string {
@@ -36,13 +36,17 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
   const queue=reviews(store,keys.review)
   const chat=keys.chat ? chatService(store,keys.chat,images) : undefined
   const recent=new Map<string,Last>()
-  const tickets=new Map<string,Receipt>()
-  setInterval(()=>{
+  const tickets=turnTickets<Receipt>()
+  const timer=setInterval(()=>{
     void chat?.sweep().catch(()=>console.error('过期对话登记暂未核对'))
-    for(const map of [recent,tickets]) for(const [k,v] of map) if(v.expires<=Date.now()) map.delete(k)
+    tickets.sweep()
+    for(const [k,v] of recent) if(v.expires<=Date.now()) recent.delete(k)
   },30000).unref()
 
-  async function record(marker:string,input:Input,pureText:boolean) {
+  function record(marker:string,input:Input,pureText:boolean) {
+    return tickets.register(marker,()=>prepare(input,pureText))
+  }
+  async function prepare(input:Input,pureText:boolean) {
     const binding=await store.current()
     if(!binding) throw Error('绑定不可用')
     const {text,sessionId,eventId}=input
@@ -63,7 +67,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const result=await store.transaction(binding,async db=>{
       const memory=memoryStore(db,employee,requestId)
       await memory.lock()
-      const ticket:Receipt={binding,notice:'',inspect,refs:[],expires:Date.now()+60000}
+      const ticket:Receipt={binding,notice:'',inspect,refs:[]}
       if(!await memory.claim(event)) {
         ticket.notice='本条消息已处理，不会重复提交。'
         return ticket
@@ -118,17 +122,12 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     if(!blocked && queue.enabled && items.length) void queue.wake()
     // 会话范围不含原话。聊天票据短期保留本人输入，兑换一次即移除。
     recent.set(recentKey,{scope:analysis.scope,eventKey:event.eventKey,expires:Date.now()+1800000})
-    tickets.set(marker,result)
+    return result
   }
 
   async function context(marker:string,signal:AbortSignal,allowChat:boolean,progress?:(event:ChatProgress)=>void) {
     // 个别适配器未提供 sessionId，先于异步登记结束返回工具结果。
-    const deadline=Date.now()+(allowChat?7500:2700)
-    while(!tickets.has(marker) && Date.now()<deadline) await delay(30,undefined,{signal})
-    signal.throwIfAborted()
-    const ticket=tickets.get(marker)
-    tickets.delete(marker)
-    if(!ticket || ticket.expires<=Date.now()) throw Error('本轮已失效')
+    const ticket=await tickets.take(marker,signal,allowChat?7500:2700)
     if(allowChat && chat && ticket.chat) {
       return {notice:await chat.respond(ticket.chat,signal,progress),label:'',rules:[]}
     }
@@ -148,7 +147,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       return {notice:ticket.notice,label:ticket.inspect?'已记录':'本轮采用',rules}
     })
   }
-  return {record,context,enabled:!!chat}
+  return {record,context,enabled:!!chat,close:()=>clearInterval(timer)}
 }
 
 /** 插件和入口一对一共享私有套接字。此接口无 TCP 监听、无员工字段、无通用 SQL 或代理能力。 */
@@ -219,5 +218,5 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       if(res.headersSent) res.destroy()
       else res.writeHead(403).end()
     })
-  }).listen(socket)
+  }).once('close',service.close).listen(socket)
 }

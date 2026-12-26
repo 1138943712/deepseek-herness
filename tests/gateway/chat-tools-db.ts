@@ -166,6 +166,7 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       const marker = randomUUID()
       failStep = requests.length + (found ? 2 : 1)
       assert.equal((await gateway('/turn',{marker,sessionId,eventId:failedId,text:question,pureText:true})).status,204)
+      assert.equal((await gateway('/turn',{marker,sessionId,eventId:randomUUID(),text:'另一条',pureText:true})).status,403)
       if (found) {
         const prior: ChatProgress[] = []
         await assert.rejects(resolveChat(marker,AbortSignal.timeout(5000),e=>prior.push(e)),/无法核实本轮对话结果/u)
@@ -178,6 +179,8 @@ export async function checkChatTools(a: Account, b: Account, sessionId: string) 
       const metric = metrics.snapshot().groups.find(g=>g.metric==='POST /api/v1/chat')
       assert.equal(metric?.failureRate,1)
       assert.equal(metric?.counts[found ? 'protocol' : 'service'],1)
+      const replay = await gateway('/api/v1/chat',{marker},AbortSignal.timeout(1500))
+      assert.equal(replay.status,503)
       assert.match((await ask(failedId)).reply,/不会重复提交/u)
       assert.equal(requests.length,failStep)
     } finally {
