@@ -29,6 +29,7 @@ import { ImageInputType, ImageMode, ImageResult, ImageStage, ImageTemplate, imag
 import { analyze } from '../../packages/contracts/memory-rules.ts'
 import { checkChatSnapshot, checkChatTools } from './chat-tools-db.ts'
 import { chatFailures } from './chat-failures-db.ts'
+import { chatDeadlines } from './chat-deadlines-db.ts'
 
 let stage = '检查隔离环境'
 type Account = Awaited<ReturnType<typeof account>>
@@ -886,6 +887,10 @@ async function main() {
   if(process.argv[3]==='--recover') return restore(process.argv[4])
   const first = createStore(BindingSlot.A), second = createStore(BindingSlot.B)
   try {
+    if (process.argv[3] === '--chat-deadlines') {
+      stage = '隔离双账号对话超时与过期登记'
+      return await chatDeadlines(first, await checkIsolated(first), second, await checkIsolated(second))
+    }
     if(process.argv[3]==='--self') return await selfService([first,second])
     if(process.argv[3]==='--contender') {
       stage = 'J01 第二进程只能查回同一任务，不得再次领取'

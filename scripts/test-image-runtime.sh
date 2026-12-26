@@ -36,6 +36,20 @@ for attempt in $(seq 1 30); do
 done
 docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot -f /opt/pilot/db/migrate.sql \
   -c "ALTER DATABASE pilot SET pilot.image_runtime_test='isolated'"
+execute_tests() {
+  docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
+  -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
+  -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" --tmpfs /run/memory:rw,mode=0700,uid=1000 \
+  -v "$work/memory_token:/run/secrets/memory_token:ro" \
+  -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
+  -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \
+  "$image" node tests/gateway/image-db.ts --isolated "$@"
+}
+# 单独运行约五分钟，不改时钟、超时配置或登记时间。
+if [ "${1:-}" = "--chat-deadlines" ]; then
+  execute_tests --chat-deadlines
+  exit 0
+fi
 # 专用集群中只有测试脚本持有运维权限。等最后一条合成消息的提交意图落库，模拟撤权先于发包。
 docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL' &
 DO $$ BEGIN
@@ -50,15 +64,6 @@ END $$;
 UPDATE app.employee_binding SET status_code=20 WHERE employee_id IN (101,102);
 SQL
 watcher=$!
-execute_tests() {
-  docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
-  -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
-  -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" --tmpfs /run/memory:rw,mode=0700,uid=1000 \
-  -v "$work/memory_token:/run/secrets/memory_token:ro" \
-  -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
-  -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \
-  "$image" node tests/gateway/image-db.ts --isolated "$@"
-}
 execute_tests
 wait "$watcher"
 docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL'
