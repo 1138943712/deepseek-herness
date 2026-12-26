@@ -12,14 +12,14 @@ cleanup() {
   if [ -n "$cluster" ]; then docker stop -t 3 "$cluster" >/dev/null || true; fi
   if [ -n "$ledger" ]; then docker volume rm "$ledger" >/dev/null || true; fi
   if [ -n "$network" ]; then docker network rm "$network" >/dev/null || true; fi
-  for file in db_admin db_app db_worker grsai; do
+  for file in db_admin db_app db_worker memory_token grsai; do
     if [ -f "$work/$file" ]; then unlink "$work/$file"; fi
   done
   rmdir "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-for file in db_admin db_app db_worker; do
+for file in db_admin db_app db_worker memory_token; do
   node -p "require('node:crypto').randomBytes(32).toString('hex')" > "$work/$file"
 done
 printf '%s\n' 'GRSAI_SUBMIT_ENABLED=false' 'GRSAI_MODEL=gpt-image-2.6' > "$work/grsai"
@@ -53,6 +53,8 @@ watcher=$!
 execute_tests() {
   docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
+  -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" --tmpfs /run/memory:rw,mode=0700,uid=1000 \
+  -v "$work/memory_token:/run/secrets/memory_token:ro" \
   -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
   -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \
   "$image" node tests/gateway/image-db.ts --isolated "$@"

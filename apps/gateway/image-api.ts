@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto'
 import type {IncomingMessage,ServerResponse} from 'node:http'
 import type {PoolClient} from 'pg'
-import {AuditAction,AuditOutcome,Reason} from '../../packages/contracts/enums.ts'
-import {imageModel,imagePath,ImageMode,isImageInput,isImageTask,lookupKey,taskIdPattern,taskReply,
+import {AuditAction,AuditOutcome,enumRegistry,Reason} from '../../packages/contracts/enums.ts'
+import {imageModel,imagePath,ImageMode,ImageResult,ImageStage,isImageInput,isImageTask,lookupKey,taskIdPattern,taskReply,
   type ImageInput,type ImageTask,type MessageKey} from '../../packages/contracts/image.ts'
 import {ImageScope} from '../../packages/contracts/image-scope.ts'
 import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
@@ -50,6 +50,64 @@ async function list(db:PoolClient,employee:string,cursor:string|null) {
     ' ORDER BY t.created_at DESC,t.task_id DESC LIMIT 21) s',cursor?[employee,cursor]:[employee])
   const items=result.rows.slice(0,20).map(x=>decode(x.task))
   return {items,nextCursor:result.rows.length>20 ? items[19].taskId:null}
+}
+
+/** 工具只返回本地状态文案和已知进度。原单号、成品链接、素材和记忆引用留在网关。 */
+function describeForChat(task: ImageTask): {status: string; progress?: number; reason?: string} {
+  const mode = task.executionModeCode === ImageMode.Live ? '真实生图 · ' : '模拟生图 · '
+  if (task.frozenAt) return {status: mode + '已冻结', reason: '授权已变更，不会自动提交'}
+  if (task.stageCode === ImageStage.Registered) return {status: mode + '已登记，等待提交'}
+  if (task.stageCode === ImageStage.Submitting) return {status: mode + '正在提交'}
+  if (task.stageCode === ImageStage.Checking) {
+    if (task.resultCode === ImageResult.Unknown) {
+      if (task.reviewedAt) return {status: mode + '结果未知', reason: '已核对，未查到原单或扣费记录'}
+      const status = task.isReconciling ? '正在核对原任务' : '结果待人工核对'
+      return {status: mode + status, reason: '结果尚未确认，请勿重复生成'}
+    }
+    return {status: mode + '生成中', ...(task.progress > 0 ? {progress: task.progress} : {})}
+  }
+  if (task.stageCode === ImageStage.Archiving) {
+    if (task.archivePaused) return {status: mode + '归档暂停', reason: '图片已生成，下载中断，等待补归档'}
+    return {status: mode + '成品归档中', reason: '图片已生成，正在保存成品'}
+  }
+  if (task.resultCode === ImageResult.Success) return {status: mode + '已生成并归档'}
+  const failures: Readonly<Record<number, string>> = enumRegistry.reasonCode.labels
+  const reason = task.failureCode === null ? undefined : failures[task.failureCode]
+  return {status: mode + '失败', reason: reason ?? '原因待核对'}
+}
+
+/** 只在已验权的本人事务中查询。详情固定到本轮列表选中的内部任务，不随新图插入改变序号。 */
+async function chatTasks(db: PoolClient, who: Binding, sessionKey: string, taskId?: string) {
+  const scope = ' AND t.auth_version=$2 AND t.session_key=$3'
+  const filter = taskId === undefined ? ' ORDER BY t.created_at DESC,t.task_id DESC LIMIT 2' : ' AND t.task_id=$4'
+  const params = [who.employeeId, who.version, sessionKey]
+  if (taskId !== undefined) params.push(taskId)
+  const result = await db.query<{task: unknown}>(
+    'SELECT row_to_json(s) AS task FROM (SELECT ' + projection + source + scope + filter + ') s', params)
+  const tasks = result.rows.map(row => decode(row.task))
+  const request = randomUUID()
+  for (const task of tasks) {
+    await db.query('SELECT app.audit($1,$2,$3,$4,NULL)', [request,AuditAction.Reconcile,AuditOutcome.Success,task.taskId])
+  }
+  if (!tasks.length) {
+    const missing = taskId !== undefined
+    await db.query('SELECT app.audit($1,$2,$3,NULL,$4)', [request,AuditAction.Reconcile,
+      missing ? AuditOutcome.Denied : AuditOutcome.Success, missing ? Reason.NotFound : null])
+  }
+  return tasks
+}
+
+async function recentForChat(db: PoolClient, who: Binding, sessionKey: string) {
+  const tasks = await chatTasks(db, who, sessionKey)
+  return tasks.map(task => ({
+    taskId: task.taskId, simulated: task.executionModeCode === ImageMode.Mock, status: describeForChat(task).status,
+  }))
+}
+
+async function statusForChat(db: PoolClient, who: Binding, sessionKey: string, taskId: string) {
+  if (!taskIdPattern.test(taskId)) return
+  const [task] = await chatTasks(db, who, sessionKey, taskId)
+  return task ? describeForChat(task) : undefined
 }
 
 export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,policy:ImagePolicy,verified:boolean,routed=false) {
@@ -195,6 +253,6 @@ export function imageApi(store:Store,wake:()=>void) {
       send(Math.floor(code/100),null,hints[code]??'暂时无法核实，请查原单',code)
     }
   }
-  return {authorize,handle,candidates,fromChat}
+  return {authorize,handle,candidates,fromChat,recentForChat,statusForChat}
 }
 export type ImageApi=ReturnType<typeof imageApi>

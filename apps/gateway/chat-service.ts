@@ -6,6 +6,7 @@ import type { Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
 import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair, type Usage } from './deepseek-chat.ts'
 import { measureModel } from './monitor-model.ts'
+import { imageQueries, maxChatSteps, type ToolMessage } from './chat-tools.ts'
 import type { Binding, Store } from './store.ts'
 import type { ImageApi } from './image-api.ts'
 import type { MessageKey } from '../../packages/contracts/image.ts'
@@ -66,23 +67,27 @@ async function activeRevision(db: PoolClient, employee: string) {
   return digest(version.rows[0].revision)
 }
 
-export async function registerUsage(db:PoolClient,employee:string,event:string,version:number) {
+export async function registerUsage(db:PoolClient,employee:string,event:string,version:number,step=1) {
   const result=await db.query(`INSERT INTO app.chat_usage
-    (employee_id,event_key,model_id,template_version,status_code) VALUES ($1,$2,$3,$4,$5)
-    ON CONFLICT DO NOTHING`,[employee,event,chatModel,version,ChatStatus.Registered])
+    (employee_id,event_key,model_id,template_version,status_code,step_no) VALUES ($1,$2,$3,$4,$5,$6)
+    ON CONFLICT DO NOTHING`,[employee,event,chatModel,version,ChatStatus.Registered,step])
   return result.rowCount===1
 }
 
-export async function settleUsage(db:PoolClient,employee:string,event:string,usage:Usage,success:boolean) {
+export async function settleUsage(db:PoolClient,employee:string,event:string,usage:Usage,success:boolean,step=1) {
   const updated=await db.query(`UPDATE app.chat_usage SET status_code=$3,input_tokens=$4,output_tokens=$5
-    WHERE employee_id=$1 AND event_key=$2 AND status_code=$6`,[employee,event,
-    success ? ChatStatus.Completed : ChatStatus.Unconfirmed,usage.inputTokens,usage.outputTokens,ChatStatus.Registered])
+    WHERE employee_id=$1 AND event_key=$2 AND status_code=$6 AND step_no=$7`,[employee,event,
+    success ? ChatStatus.Completed : ChatStatus.Unconfirmed,usage.inputTokens,usage.outputTokens,ChatStatus.Registered,step])
   if(updated.rowCount!==1) throw Error('模型用量未确认')
 }
 
-export function chatService(store: Store, key: string, images: ImageApi, invoke = completeChat) {
+const changed = '本轮对话期间记忆已变更，已隐藏旧回答。请重新提问。'
+const accepted = (result: Completion) => !!(result.answer || result.image || result.tools)
+
+export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch) {
   const history = recentChat()
-  async function respond(turn: Turn, signal: AbortSignal): Promise<string> {
+  async function respond(turn: Turn, client: AbortSignal): Promise<string> {
+    const signal = AbortSignal.any([client, AbortSignal.timeout(50_000)])
     const { binding, eventKey, text } = turn
     const employee = binding.employeeId
     const notice = localNotice(text,true,key)
@@ -104,33 +109,53 @@ export function chatService(store: Store, key: string, images: ImageApi, invoke 
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
     const {rules,revision,candidates} = permit
-    let result: Completion = { inputTokens:null, outputTokens:null }
-    try {
-      signal.throwIfAborted()
-      result = await measureModel(chatModel,'chat',false,
-        () => invoke(key,text,rules,history.get(turn,revision),signal,fetch,turn.selected ? 1 : candidates.length),
-        value => !!value.answer || !!value.image)
-    } catch {
-      // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
-      result = {inputTokens:null, outputTokens:null}
+    const pairs = history.get(turn,revision)
+    const trace: ToolMessage[] = []
+    const query = imageQueries(images,binding,turn.sessionKey)
+    const count = turn.selected ? 1 : candidates.length
+    for (let step = 1; step <= maxChatSteps; step++) {
+      let result: Completion
+      try {
+        signal.throwIfAborted()
+        result = await measureModel(chatModel,'chat',false,
+          () => completeChat(key,text,rules,pairs,signal,request,count,trace),accepted)
+      } catch {
+        // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
+        result = {inputTokens:null, outputTokens:null}
+      }
+      // 先独立结算本步。工具失败、取消或下一步无法登记时仍保留已发生的用量。
+      const unchanged = await store.transaction(binding,async db => {
+        await memoryStore(db,employee,randomUUID()).lock()
+        await settleUsage(db,employee,eventKey,result,accepted(result),step)
+        return revision === await activeRevision(db,employee)
+      })
+      if (!unchanged) return changed
+      if (signal.aborted) return unavailable
+      const tools = result.tools
+      if (tools && step < maxChatSteps) {
+        const replies = await store.transaction(binding,async db => {
+          await memoryStore(db,employee,randomUUID()).lock()
+          if (revision !== await activeRevision(db,employee)) return
+          const output = await query.run(db,tools,signal)
+          signal.throwIfAborted()
+          if (!await registerUsage(db,employee,eventKey,chatTemplateVersion,step + 1)) throw Error('重复的模型步骤')
+          return output
+        })
+        if (!replies) return changed
+        trace.push(...replies)
+        continue
+      }
+      if (result.image && turn.source && step === 1) {
+        const reply = await images.fromChat(binding,turn.source,text,result.image,candidates,signal,turn.selected)
+        history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
+        return reply
+      }
+      if (!result.answer) return unavailable
+      const answer = query.labelAnswer(result.answer)
+      history.add(turn,revision,answer)
+      return answer
     }
-    // 等待模型期间不占用连接。交付前再次验证原授权，旧授权不得读取结果。
-    const unchanged = await store.transaction(binding,async db => {
-      await memoryStore(db,employee,randomUUID()).lock()
-      await settleUsage(db,employee,eventKey,result,!!(result.answer || result.image))
-      return revision === await activeRevision(db,employee)
-    })
-    if (!unchanged) return '本轮对话期间记忆已变更，已隐藏旧回答。请重新提问。'
-    if (signal.aborted) return unavailable
-    if (result.image && turn.source) {
-      const reply = await images.fromChat(binding,turn.source,text,result.image,candidates,signal,turn.selected)
-      // 仅保留语义，后续模型看不到任务号、素材编号、图片及服务商回执。
-      history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
-      return reply
-    }
-    if (!result.answer) return unavailable
-    history.add(turn,revision,result.answer)
-    return result.answer
+    return unavailable
   }
   // 断电、撤权等情况可能中断回写。仅在本人授权有效时结转过期登记，不补发或推断费用。
   async function sweep() {

@@ -27,6 +27,8 @@ import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, ImageTemplate, imagePath, isImageTask,
   type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
 import { analyze } from '../../packages/contracts/memory-rules.ts'
+import { checkChatTools } from './chat-tools-db.ts'
+import { chatFailures } from './chat-failures-db.ts'
 
 let stage = '检查隔离环境'
 type Account = Awaited<ReturnType<typeof account>>
@@ -263,6 +265,12 @@ async function textFlow(a: Account, b: Account) {
   assert.equal((await b.store.transaction(b.binding,db=>db.query('SELECT 1 FROM app.chat_usage'))).rowCount,0)
   assert.match(mock.submitted[0].prompt,/浅灰背景/u)
   assert.doesNotMatch(mock.submitted[0].prompt,/暖白/u)
+  await a.store.transaction(a.binding,async db=>{
+    await db.query('UPDATE app.image_task SET progress=37 WHERE employee_id=$1 AND task_id=$2',
+      [a.binding.employeeId,id])
+    assert.deepEqual(await endpoint.api.statusForChat(db,a.binding,digest('chat',request.sessionId),id),
+      {status:'模拟生图 · 生成中',progress:37})
+  })
   stage = 'J02 查单异常不能重画，恢复只查原单'
   mock.script.query = async()=>{throw new Error('模拟查询超时')}
   await a.due(id)
@@ -272,6 +280,9 @@ async function textFlow(a: Account, b: Account) {
     const current = await pending.call('/'+id,200,200)
     assert.ok(isImageTask(current) && current.resultCode===ImageResult.Unknown && current.isReconciling)
     assert.equal(current.assetId,null)
+    assert.deepEqual(await a.store.transaction(a.binding,db=>
+      pending.api.statusForChat(db,a.binding,digest('chat',request.sessionId),id)),
+    {status:'模拟生图 · 正在核对原任务',reason:'结果尚未确认，请勿重复生成'})
   } finally {pending.close()}
   mock.script.query = async()=>receipt(null,'unknown')
   await a.due(id)
@@ -315,6 +326,10 @@ async function referenceFlow(a: Account,b: Account) {
   await b.due(id)
   await step(b,mock)
   assert.equal((await b.ledger(id)).stage,ImageStage.Archiving)
+  const api = imageApi(b.store,()=>assert.fail('查状态不得唤醒生图'))
+  const status = () => b.store.transaction(b.binding,db=>
+    api.statusForChat(db,b.binding,digest('chat',request.sessionId),id))
+  assert.deepEqual(await status(),{status:'模拟生图 · 成品归档中',reason:'图片已生成，正在保存成品'})
   assert.equal(await existingImage(b.root,id),undefined)
   mock.script.download = async()=>({...mock.file,bytes:Buffer.alloc(6)})
   await b.due(id)
@@ -327,15 +342,21 @@ async function referenceFlow(a: Account,b: Account) {
   await b.store.transaction(b.binding,db=>db.query(
     'UPDATE app.image_task SET archive_count=6,next_at=NULL WHERE employee_id=$1 AND task_id=$2',
     [b.binding.employeeId,id]))
+  assert.deepEqual(await status(),{status:'模拟生图 · 归档暂停',reason:'图片已生成，下载中断，等待补归档'})
   assert.equal(await resumeArchive(a.store,id,recovery),false)
   const attempts=await Promise.all([resumeArchive(b.store,id,recovery),resumeArchive(b.store,id,recovery)])
   assert.equal(attempts.filter(Boolean).length,1)
   assert.equal(await resumeArchive(b.store,id,recovery),false)
   assert.equal(mock.submitted.length,1)
   const asset = await success(b,id,mock)
+  assert.deepEqual(await status(),{status:'模拟生图 · 已生成并归档'})
   assert.equal(mock.downloaded.length,3)
   await assert.rejects(a.store.transaction(a.binding,db=>find(db,a.binding.employeeId,'asset_id',asset.assetId)),
     {code:Reason.NotFound})
+  stage = '普通对话经网关连续查询本人图片'
+  await checkChatTools(b,a,request.sessionId)
+  stage = '查询失败、取消和重复请求'
+  await chatFailures(a.store,a.binding)
 }
 
 async function lateReceipt(a: Account) {
@@ -613,6 +634,11 @@ async function checkReenabled(store:Store) {
     const request = scenario('queued')
     const old = await endpoint.call(byEvent(request),200,200)
     assert.ok(isImageTask(old) && old.stageCode===ImageStage.Registered && old.frozenAt)
+    await store.transaction(who, async db=>{
+      const session = digest('chat',request.sessionId)
+      assert.deepEqual(await endpoint.api.recentForChat(db,who,session),[])
+      assert.equal(await endpoint.api.statusForChat(db,who,session,old.taskId),undefined)
+    })
     assert.deepEqual(await endpoint.call('/'+old.taskId,200,200),old)
     assert.deepEqual(await endpoint.call('',200,200,request),old)
     assert.equal(endpoint.wakes(),0)
@@ -704,6 +730,9 @@ async function quota(store:Store,phase:string) {
       const task = await api.call(byEvent(trial(event)),200,200)
       assert.ok(isImageTask(task) && task.stageCode===ImageStage.Finished && task.resultCode===ImageResult.Failed)
       assert.equal(task.failureCode,Reason.OverLimit)
+      assert.deepEqual(await store.transaction(who,db=>
+        api.api.statusForChat(db,who,digest('chat','quota'),task.taskId)),
+      {status:'真实生图 · 失败',reason:'员工日月上限或验收名额不足'})
       assert.deepEqual(await api.call('/'+task.taskId,200,200),task)
       assert.deepEqual(await api.call('',200,200,trial(event)),task)
       assert.equal(api.wakes(),0)
@@ -724,6 +753,51 @@ async function quota(store:Store,phase:string) {
   assert.equal(stats.archivePaused,0)
 }
 
+// 在所有恢复断言完成后建立同号夹具，避免影响预占或撤权演练的队列顺序。
+async function chatImageIsolation(first: Store, second: Store) {
+  stage = 'S04a 只读工具按账号、授权版本和会话隔离，限定最近两张'
+  const shared = randomUUID()
+  const sessionId = randomUUID()
+  const session = digest('chat',sessionId)
+  async function seed(store: Store) {
+    const who = await checkIsolated(store)
+    const own = await store.transaction(who,async db=>{
+      await db.query(`INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,
+        fingerprint,model_id,execution_mode_code,input_type_code,request_text,stage_code)
+        VALUES ($1,$2,$3,$4,$5,$6,'gpt-image-2.6',10,10,$7,10)`,
+      [who.employeeId,shared,who.version,session,digest('shared'),digest('test'),'不可外发的模拟指令'])
+      return (await registerImage(db,who,{...input(),sessionId},policy(),true)).task.taskId
+    })
+    return {store,who,own}
+  }
+  const a = await seed(first), b = await seed(second)
+  const job = await claim(first)
+  assert.equal(job?.task_id,shared)
+  assert.ok(job)
+  await first.transaction(a.who,db=>endFailure(db,job,Reason.InvalidAsset))
+  const queued = '模拟生图 · 已登记，等待提交'
+  for (const owner of [a,b]) {
+    const {store,who,own} = owner
+    const other = owner === a ? b : a
+    const api = imageApi(store,()=>assert.fail('只读工具不得触发新任务'))
+    await store.transaction(who,async db=>{
+      const detail = owner === a ? {status:'模拟生图 · 失败',reason:'素材格式或尺寸不符合要求'} : {status:queued}
+      assert.deepEqual(await api.recentForChat(db,who,session),[
+        {taskId:own,simulated:true,status:queued},{taskId:shared,simulated:true,status:detail.status},
+      ])
+      assert.equal(await api.statusForChat(db,who,session,other.own),undefined)
+      assert.equal(await api.statusForChat(db,who,digest('other'),own),undefined)
+      assert.deepEqual(await api.recentForChat(db,who,digest('other')),[])
+      const latest = await registerImage(db,who,{...input(),sessionId},policy(),true)
+      assert.deepEqual(await api.recentForChat(db,who,session),[
+        {taskId:latest.task.taskId,simulated:true,status:queued},{taskId:own,simulated:true,status:queued},
+      ])
+      assert.deepEqual(await api.statusForChat(db,who,session,shared),detail)
+    })
+  }
+  console.info('PASS 两个只读工具同号隔离、会话隔离、稳定序号和脱敏状态')
+}
+
 async function quotaDrill(first:Store,second:Store,phase:string) {
   const config = readPolicy()
   assert.ok(config.mode===ImageMode.Mock && !config.key)
@@ -732,6 +806,7 @@ async function quotaDrill(first:Store,second:Store,phase:string) {
   try {
     await quota(first,phase)
     await quota(second,phase)
+    if(phase==='--restored') await chatImageIsolation(first,second)
     assert.equal(forbidden.mock.callCount(),0)
   } finally {
     forbidden.mock.restore()
@@ -849,7 +924,7 @@ async function main() {
 
 if(import.meta.main) main().catch((error: unknown)=>{
   const code = error instanceof Error && 'code' in error ? String(error.code) : ''
-  const location = error instanceof Error ? error.stack?.match(/(?:image-[a-z]+|store)\.ts:\d+/g) : []
+  const location = error instanceof Error ? error.stack?.match(/(?:image-[a-z]+|chat-[a-z-]+|store)\.ts:\d+/g) : []
   console.error('未通过',stage,code,location)
   process.exitCode = 1
 })

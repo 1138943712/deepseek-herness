@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { chatService, unavailable, type Turn } from '../../apps/gateway/chat-service.ts'
+import { imageApi } from '../../apps/gateway/image-api.ts'
+import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
+import type { Binding, Store } from '../../apps/gateway/store.ts'
+import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
+
+/** 由一次性隔离库演练调用。每个场景重放同一事件，逐步核对请求及用量。 */
+export async function chatFailures(store: Store, binding: Binding) {
+  const sessionId = randomUUID()
+  const sessionKey = digest('chat', sessionId)
+  const images = imageApi(store, () => assert.fail('查询不能提交生图'))
+  const { Completed, Unconfirmed } = ChatStatus
+  for (const {scenario, statuses} of [
+    {scenario: '第二步服务错误', statuses: [Completed, Unconfirmed]},
+    {scenario: '工具后要求生图', statuses: [Completed, Unconfirmed]},
+    {scenario: '第五步仍要求工具', statuses: [Completed, Completed, Completed, Completed, Unconfirmed]},
+    {scenario: '收到首步回执时取消', statuses: [Completed]},
+  ]) {
+    const sourceMessageId = randomUUID()
+    const eventKey = digest('chat', sessionId, sourceMessageId)
+    const turn: Turn = {
+      binding, sessionKey, eventKey, refs: [], omitHistory: false, text: '刚才的水杯图进度呢？',
+      source: {sessionId, sourceMessageId, outputIndex: 1},
+    }
+    await store.transaction(binding, async db => {
+      const guard = await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AS isolated")
+      assert.equal(guard.rows[0].isolated, true)
+      assert.ok(await memoryStore(db,binding.employeeId,randomUUID()).claim(turn))
+    })
+    const client = new AbortController()
+    const choices: string[] = []
+    const fakeFetch: typeof fetch = async (_, options) => {
+      choices.push(JSON.parse(String(options?.body)).tool_choice)
+      const step = choices.length
+      const usage = {prompt_tokens: 10 + step, completion_tokens: step}
+      if (scenario === '收到首步回执时取消') client.abort()
+      if (step === 2 && scenario === '第二步服务错误') return new Response(null, {status: 503})
+      if (step === 2 && scenario === '工具后要求生图') {
+        const content = JSON.stringify({action: 'create', description: '水杯图'})
+        return Response.json({usage, choices: [{finish_reason: 'stop', message: {role: 'assistant', content}}]})
+      }
+      const call = {id: 'list_' + step, type: 'function', function: {name: 'list_recent_images', arguments: '{}'}}
+      const message = {role: 'assistant', content: null, tool_calls: [call]}
+      return Response.json({usage, choices: [{finish_reason: 'tool_calls', message}]})
+    }
+    const chat = chatService(store, 'synthetic-key', images, fakeFetch)
+    assert.equal(await chat.respond(turn, client.signal), unavailable, scenario)
+    assert.match(await chat.respond(turn, new AbortController().signal), /不会重复提交/u)
+    assert.deepEqual(choices, statuses.map((_, i) => i === 4 ? 'none' : 'auto'), scenario)
+    await store.transaction(binding, async db => {
+      const usage = await db.query(`SELECT step_no,status_code,input_tokens,output_tokens FROM app.chat_usage
+        WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`, [binding.employeeId,eventKey])
+      assert.deepEqual(usage.rows, statuses.map((status_code, i) => {
+        const missing = i === 1 && scenario === '第二步服务错误'
+        return {step_no: i + 1, status_code, input_tokens: missing ? null : 11 + i, output_tokens: missing ? null : 1 + i}
+      }), scenario)
+      assert.equal((await db.query('SELECT 1 FROM app.image_task WHERE employee_id=$1 AND session_key=$2',
+        [binding.employeeId,sessionKey])).rowCount, 0)
+    })
+  }
+  console.info('PASS 对话步骤上限、取消、查询后生图阻断、服务错误及重放，逐步计量且无新图')
+}

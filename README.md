@@ -10,6 +10,8 @@
 
 本机两个测试账号已启用[真实 DeepSeek 文字对话](./DeepSeek真实对话与双账号验收.md)，登录后可在顶栏确认 `DeepSeek · deepseek-flash`。普通对话和[记忆复核](./第三阶段本机运行与验收.md)分别开关、分别计量。新安装默认关闭外发。请只用合成数据试用。
 
+**对话查图**　升级到[数据库 v10](./db/README.md#对话模型逐步计量)并更新网关和工作区后，可在原会话问“我刚才那张图为什么还没出来？”。DeepSeek 能查询本人当前会话最近两条生图记录，根据列表决定是否继续查详情。查询工具只读，不能提交或重试生图。每条普通对话最多请求模型 5 次，按次计量。[查看工具范围和验证结果](./DeepSeek真实对话与双账号验收.md#图片查询工具)
+
 **两个账号共用 `http://127.0.0.1:18681/portal`。** 在登录页输入 `pilot-a` 或 `pilot-b` 和对应密码。双击[打开工作区.command](./打开工作区.command)只打开这一页。[查看测试账号.command](./查看测试账号.command)可在本机终端显示凭据，输入 A 或 B 后回车即可复制密码。
 
 同一浏览器内点击“退出”后可换账号。要同时登录，使用两个独立的浏览器配置。退出后原会话和长连接失效。系统按账号分开保存草稿及最近会话。以前的生图回执若指向已下线的地址，可在“生图”面板查看对应成品。
@@ -68,7 +70,7 @@ git -C upstream/deepseek-harness rev-parse HEAD
 | Web 前端与对话组件 | `upstream/deepseek-harness/apps/web`、`upstream/deepseek-harness/packages/client` |
 | 命令行、宿主和工具 | `upstream/deepseek-harness/apps/cli`、`upstream/deepseek-harness/packages` |
 | 企业插件 | [本人输入与附件检查](./plugins/harness/phase-one.ts) |
-| 普通对话 | [工作区路由](./apps/pilot/model.ts)、[对话授权与上下文](./apps/gateway/chat-service.ts)、[DeepSeek 适配器](./apps/gateway/deepseek-chat.ts) |
+| 普通对话 | [工作区路由](./apps/pilot/model.ts)、[对话授权与上下文](./apps/gateway/chat-service.ts)、[DeepSeek 适配器](./apps/gateway/deepseek-chat.ts)、[只读查询工具](./apps/gateway/chat-tools.ts) |
 | 个人与生图记忆 | [会话插件](./plugins/harness/memory.ts)、[提取与召回](./packages/contracts/memory-rules.ts)、[版本与依据](./apps/gateway/memory-store.ts)、[整理队列](./apps/gateway/memory-review.ts) |
 | 生图与归档 | [生图工具](./plugins/harness/image.ts)、[请求构造器](./apps/gateway/image-builder.ts)、[Grsai 适配器](./apps/gateway/grsai.ts)、[异步执行](./apps/gateway/image-runner.ts)、[私有归档](./apps/gateway/image-archive.ts) |
 | 登录、素材和作业 | [统一入口](./apps/gateway/entry.ts)、[工作区服务](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |

@@ -6,11 +6,57 @@ import { join } from 'node:path'
 import { readDeepSeek } from '../../apps/gateway/deepseek.ts'
 import { blockedChat, completeChat } from '../../apps/gateway/deepseek-chat.ts'
 import { chooseImage, missingImage, selectImage } from '../../apps/gateway/image-intent.ts'
+import { toolRequest } from '../../apps/gateway/chat-tools.ts'
 
 const key = 'synthetic-chat-only'
 const signal = new AbortController().signal
 const fixture = { role:'assistant', content:'六只杯子', reasoning_content:'hidden' }
 const payload = { choices:[{ finish_reason:'stop', message:fixture }], usage:{ prompt_tokens:52, completion_tokens:4 } }
+
+test('普通对话允许本轮两个查询工具，兼容非流式批内序号，拒绝混入的未知调用和伪造参数',async () => {
+  const list = {id:'call_0',type:'function',function:{name:'list_recent_images',arguments:'{}'}}
+  const status = {id:'call_1',type:'function',function:{name:'get_image_status',arguments:'{"index":1}'}}
+  const calls = [{...list,index:0},{...status,index:1}]
+  const message = {role:'assistant',content:null,reasoning_content:'hidden',tool_calls:calls}
+  const reply = await completeChat(key,'查一下图片进度',[],[],signal,async (_,opts)=>{
+    const body = JSON.parse(String(opts?.body))
+    assert.equal(body.tool_choice,'auto')
+    assert.deepEqual(body.tools.map((tool:{function:{name:string}})=>tool.function.name),
+      ['list_recent_images','get_image_status'])
+    return Response.json({...payload,choices:[{finish_reason:'tool_calls',message}]})
+  },1,[])
+  assert.deepEqual(reply,{inputTokens:52,outputTokens:4,
+    tools:{content:null,calls:[{id:'call_0',name:'list_recent_images'},{id:'call_1',name:'get_image_status',index:1}]}})
+  for (const invalid of [
+    [],[list,list],[list,status,list],[{...list,index:1}], [{...list,type:'command'}],
+    [{...list,id:''}], [{...list,id:key}], [{...list,function:{name:'list_recent_images',arguments:'{"employee":1}'}}],
+    [list,{...status,function:{name:'enterprise_generate_image',arguments:'{}'}}],
+    ...['{','null','[]','{}','{"index":"1"}','{"index":3}','{"index":1,"taskId":"a"}'].map(args=>
+      [{...status,function:{...status.function,arguments:args}}]),
+  ]) assert.equal(toolRequest({...message,tool_calls:invalid},key,[]),undefined)
+  assert.equal(toolRequest(message,key,[{role:'tool',tool_call_id:list.id,content:'{}'}]),undefined)
+})
+
+test('自动选工具前后都可直接回答，损坏的协议和查询后的生图意图均不执行',async () => {
+  const question = '刚才的水杯图进度呢？'
+  function respond(content: string, queried: boolean) {
+    const provider = async () => Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]})
+    return completeChat(key,question,[],[],signal,provider,1,queried ? [
+      {role:'assistant',content:null,tool_calls:[{id:'a',type:'function',function:{name:'list_recent_images',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:'a',content:'{"items":[]}'},
+    ] : [])
+  }
+  for (const queried of [false,true]) {
+    assert.equal((await respond('暂无记录。',queried)).answer,'暂无记录。')
+    for (const content of ['{"action":"chat",','{"action":"delete"}','{"tool_calls":[]}',key]) {
+      assert.deepEqual(await respond(content,queried),{inputTokens:null,outputTokens:null})
+    }
+  }
+  assert.deepEqual(await respond('{"action":"create","description":"水杯图"}',true),
+    {inputTokens:null,outputTokens:null})
+  assert.equal((await respond('{"action":"create","description":"水杯图"}',false)).image,undefined)
+  assert.equal((await respond('{"action":"edit","description":"水杯图"}',false)).image,undefined)
+})
 
 test('单次 DeepSeek 对话同时判断生图意图和回答，不接受工具参数、越权素材或编造描述', async () => {
   const route = (text: string, value: object) => completeChat(key,text,[],[],signal,async (_,opts)=>{
