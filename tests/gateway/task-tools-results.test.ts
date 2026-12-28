@@ -211,3 +211,25 @@ test('只给表格不重复汇总，存在相互矛盾的要求时澄清',()=>{
   assert.match(validateTaskAnswer('只给表格',order,'').answer,/^\| 项目/u)
   assert.equal(validateTaskAnswer('不要明细也不要合计',order,'').verified,false)
 })
+
+test('筛选后的查重与复核只使用指定行，表内序号按当前显示顺序计算',()=>{
+  const filtered='筛选数量大于20盒后只查筛选结果的重复项，生成表格'
+  assert.deepEqual(runTaskTool('find_duplicates',repeated,filtered),{duplicates:[]})
+  assert.doesNotMatch(validateTaskAnswer(filtered,repeated,'').answer,/甲|17盒/u)
+  const two={rows:[a,b,a,b]}
+  const checked=validateTaskAnswer(filtered,two,'').answer
+  assert.match(checked,/筛选结果重复项为乙（盒） 第1、2行/u)
+  assert.doesNotMatch(checked,/甲/u)
+  assert.match(validateTaskAnswer('数量大于20盒，核对原始清单重复项',two,'').answer,/原始清单重复项为甲（盒） 第1、3行/u)
+  assert.deepEqual(runTaskTool('find_duplicates',two,'按数量降序取前2条，查重'),{
+    duplicates:[{label:'乙',unit:'盒',positions:[1,2],quantities:['29','29']}],
+  })
+})
+test('未支持分页时禁止自动放大到整份清单',()=>{
+  for(const text of ['按数量降序生成表格每页2行只返回第2页','查重并给我第二页','生成分页表格']) {
+    const check=validateTaskAnswer(text,repeated,'')
+    assert.equal(check.verified,false)
+    assert.match(check.answer,/不支持分页/u)
+    assert.deepEqual(runTaskTool('aggregate_data',repeated,text),{clarify:check.answer})
+  }
+})

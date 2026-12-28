@@ -17,10 +17,10 @@ function totals(stats:Stats,onlyAverage:boolean) {
   return [summary,groups].filter(Boolean).join('。\n')+'。'
 }
 
-function repeated(checks:TaskData['checks'],dedup:boolean) {
+function repeated(checks:TaskData['checks'],dedup:boolean,scoped:boolean) {
   if(!checks.length) return '未发现重复项。'
   const list=checks.map(row=>name(row)+(row.unit?'（'+row.unit+'）':'')+' 第'+row.positions.join('、')+'行').join('，')
-  return '原始清单重复项为'+list+'。'+(dedup?'已去除完全相同的行。':'')
+  return (scoped?'筛选结果重复项为':'原始清单重复项为')+list+'。'+(dedup?'已去除完全相同的行。':'')
 }
 
 function details(data:TaskData) {
@@ -51,8 +51,8 @@ function report(data:TaskData,order?:Order) {
   }
   const summary=combined(stats.count?totals(stats,onlyAverage):'没有符合条件的项目。',
     other && (other.stats.count?totals(other.stats,onlyAverage):'没有符合条件的项目。'))
-  const checksText=options.duplicates?combined(repeated(checks,options.dedup),
-    other && repeated(other.checks,options.dedup)):''
+  const checksText=options.duplicates?combined(repeated(checks,options.dedup,data.scoped),
+    other && repeated(other.checks,options.dedup,data.scoped)):''
   if(options.summaryOnly && !stats.groups && !other && !options.average && !options.duplicates) {
     if(stats.totals.length===1 && /只(?:给我?|要|输出)?数字|不带单位/u.test(options.text)) return stats.totals[0].quantity
     const values=stats.totals.map(item=>item.quantity+item.unit)

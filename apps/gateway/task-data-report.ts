@@ -7,12 +7,19 @@ export function analyzeTask(input:TaskInput,text:string) {
   const options=taskOptions(text)
   if(input.expression!==undefined) return {kind:'expression' as const,options,result:calculate(input.expression)}
   if(options.compare && !input.compare) throw new TaskIssue('请列出需要比较的两组清单。')
+  if(/分页|每页|第[零一二三四五六七八九十百两\d]+页|上[一]?页|下[一]?页/u.test(options.text))
+    throw new TaskIssue('当前清单不支持分页，请直接提供需要核对的行，或指定数量范围。')
   const rows=selectRows(input.rows,options)
   const other=input.compare && selectRows(input.compare,options)
-  const checks=duplicates(input.rows)
+  // 有范围限制时只向复核提供范围内的重复项。显式核对原始清单和无限制的排序保留原行号。
+  const scoped=(options.filter.length>0 || options.top!==undefined) &&
+    !/(?:原始清单|原始数据|全部行).{0,8}(?:查重|重复)|(?:查重|重复).{0,8}(?:原始清单|原始数据|全部行)/u.test(options.text)
+  const checked=(source:TaskRow[],selected:TaskRow[])=>duplicates(!scoped?source:
+    options.dedup?selectRows(source,{...options,dedup:false}):selected)
+  const checks=checked(input.rows,rows)
   const changes=other && compareRows(rows,other)
-  return {kind:'rows' as const,options,rows,checks,changes,stats:aggregate(rows,options),
-    other:other && {rows:other,checks:duplicates(input.compare??[]),stats:aggregate(other,options)}}
+  return {kind:'rows' as const,options,rows,checks,scoped,changes,stats:aggregate(rows,options),
+    other:other && {rows:other,checks:checked(input.compare??[],other),stats:aggregate(other,options)}}
 }
 
 export type TaskData=Extract<ReturnType<typeof analyzeTask>,{kind:'rows'}>
