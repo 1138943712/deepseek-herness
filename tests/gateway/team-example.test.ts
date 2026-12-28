@@ -66,3 +66,23 @@ test('各文字角色使用同一来源的参考排班，不读历史、不拼�
     assert.equal(data.example,undefined)
   }
 })
+
+test('自动分段起草只看主题、分工和科目，独立终审仍收到本轮完整原话及原金额',async()=>{
+  const task='为春风书屋策划阅读节活动方案并分析风险，写出春风书屋全名。预算上限为470元，材料费120元、场地费240元、茶点费80元。列出三项开支和合计，计算剩余金额。'
+  const records:Record<string,unknown>[]=[]
+  const opts:TeamModelOptions={request:async(_,init)=>{
+    const body=JSON.parse(String(init?.body))
+    assert.equal(body.tool_choice,'none')
+    records.push(JSON.parse(body.messages[1].content))
+    return Response.json({choices:[]})
+  },key:'test-local',signal:AbortSignal.timeout(3000),maxTokens:1000,requestTimeoutMs:1500}
+  await assessBrief(opts,task,true)
+  await checkBrief(opts,task,briefConstraints(task),'春风书屋组织分享。')
+  const [author,review]=records
+  assert.deepEqual(author.availableItems,['材料费','场地费','茶点费'])
+  assert.match(String(author.subject),/春风书屋.*阅读节/u)
+  assert.doesNotMatch(JSON.stringify(author),/470元|120元|240元|80元|合计|剩余金额/u)
+  assert.equal(review.question,task)
+  assert.match(String(review.facts),/合计440元.*结余30元/u)
+  assert.deepEqual(review.names,['春风书屋'])
+})

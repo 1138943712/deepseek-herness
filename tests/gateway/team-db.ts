@@ -346,9 +346,15 @@ async function calculatedBriefs(a:Account,b:Account) {
         const template=chain[calls++]
         assert.equal(body.tool_choice,'none')
         assert.equal(body.tools,undefined)
-        assert.equal(data.question,question)
         assert.ok(!String(init?.body).includes(i?'北松组':'南柳组'))
-        assert.equal(typeof data.facts==='string',mode!=='incomplete')
+        if(template===29 && chain===pair) {
+          assert.ok(data.assignment && data.subject.join('').includes('溪泉书社'))
+          assert.ok(!('question' in data) && !('facts' in data))
+          assert.doesNotMatch(body.messages[1].content,/700元|20个座位|60分钟/u)
+        } else {
+          assert.equal(data.question,question)
+          assert.equal(typeof data.facts==='string',mode!=='incomplete')
+        }
         if(template===29) return envelope({mode:'review',answer:draft})
         if(template!==30) return reply(draft)
         assert.equal(data.draft,draft)

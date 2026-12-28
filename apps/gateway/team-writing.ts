@@ -25,7 +25,7 @@ function independentCalculation(question:string) {
   const text=question.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')
   if(/多智能体|多角色|多方|协作|分工|多(?:个|种)?(?:视角|角度|立场|观点)|分(?:别|头)(?:从|给出|评估|分析|审查)|独立(?:风险)?(?:评估|分析|审查|复核)|交叉(?:复核|评估|验证)|(?:[两二三四2-9]|不同|各)(?:个|种)?(?:视角|角度|立场|角色)|从[^,;。!?]{1,18}[、与和及][^,;。!?]{1,18}(?:视角|角度|立场)/u.test(text)) return false
   const local=structuredPlan(question)
-  return local?.kind==='budget' || local?.kind==='schedule'
+  return local?.kind==='budget' || local?.kind==='schedule' || local?.kind==='conditional'
 }
 
 /** 文字协作的两个入口共用交付边界。每次恢复都核对原文区间、已完成的模板链和本人执行权。 */
