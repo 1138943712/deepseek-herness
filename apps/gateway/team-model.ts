@@ -1,3 +1,4 @@
+import { usageOf } from './chat-meter.ts'
 import { fields, record } from '../../packages/contracts/memory.ts'
 import { isTaskToolName, type TaskCall, type TaskToolName } from '../../packages/contracts/task-tools.ts'
 import { blockedChat, modelStep, type Usage } from './deepseek-chat.ts'
@@ -17,7 +18,7 @@ export type TeamResult<T>=Usage & ({value:T;failure?:never;diagnostic?:never}|
 type Report={results:{name:TaskToolName;data:object}[];draft:string}
 
 function failed(failure:TeamFailure,usage?:Usage,diagnostic?:TeamDiagnostic) {
-  return {failure,...diagnostic?{diagnostic}:{},inputTokens:usage?.inputTokens??null,outputTokens:usage?.outputTokens??null}
+  return {failure,...diagnostic?{diagnostic}:{},...usage?usageOf(usage):{inputTokens:null,outputTokens:null}}
 }
 
 // 各角色从零构造上下文。只发一次，不转发调用方的其他字段、历史、工具轨迹或服务商附言。
@@ -35,9 +36,10 @@ export async function teamStep(options:TeamModelOptions,system:string,content:st
     return response
   }
   try {
-    const {msg,reason,failure,inputTokens,outputTokens}=await modelStep(key,messages,undefined,tools,
+    const response=await modelStep(key,messages,undefined,tools,
       signal,send,!tools.length,maxTokens,requestTimeoutMs,tools.length>0)
-    const usage={inputTokens,outputTokens}
+    const {msg,reason,failure}=response
+    const usage=usageOf(response)
     // 已收到的有效回执仍按实结算。取消后的分派、复核和交付由执行器统一阻止。
     if(!msg) return failed(failure??'unconfirmed',usage,received?'bad_reply':undefined)
     if(!tools.length && (msg.tool_calls!=null || reason==='tool_calls')) return failed('forbidden',usage,'wrong_tool')
@@ -80,7 +82,7 @@ export async function assignTeam(options:TeamModelOptions,names:readonly TaskToo
   if(order.length!==allowed.length || new Set(order).size!==allowed.length)
     return failed('invalid_output',result,'bad_assignment')
   if(!order.every(permitted) || !order.every(name=>allowed.includes(name))) return failed('forbidden',result,'bad_assignment')
-  return {value:order,inputTokens:result.inputTokens,outputTokens:result.outputTokens}
+  return {value:order,...usageOf(result)}
 }
 
 /** 每个专业智能体只提议一个原生调用。任务数据留在网关，执行前由调用方重新检查权限。 */
@@ -101,7 +103,7 @@ export async function runSpecialist(options:TeamModelOptions,name:TaskToolName):
   if(calls.some(call=>call.name!==name || blockedChat(call.id,options.key))) return failed('forbidden',result,diagnose())
   const batch=validateBatch(registry,calls,new Set())
   if(batch?.length!==1) return failed('invalid_arguments',result,diagnose())
-  return {value:batch[0],inputTokens:result.inputTokens,outputTokens:result.outputTokens}
+  return {value:batch[0],...usageOf(result)}
 }
 
 // 汇总权限不能传递原始清单。外发字段按工具限定，嵌套的行和统计项也要检查。
@@ -147,5 +149,5 @@ export async function reviewTeam(options:TeamModelOptions,report:Report):Promise
   const answer=readField(result.value,options.key,'answer')
   if(typeof answer!=='string' || answer.length>16000 || blockedChat(answer,options.key))
     return failed('invalid_output',result,'bad_reply')
-  return {value:answer,inputTokens:result.inputTokens,outputTokens:result.outputTokens}
+  return {value:answer,...usageOf(result)}
 }

@@ -1,3 +1,4 @@
+import { usageOf } from './chat-meter.ts'
 import { briefConstraints } from './team-constraints.ts'
 import { validBrief } from './team-quality.ts'
 import { readField, teamStep, type TeamModelOptions, type TeamResult } from './team-model.ts'
@@ -21,7 +22,7 @@ export async function writeBrief(options:TeamModelOptions,role:keyof typeof temp
   const content=JSON.stringify({question,constraints:briefConstraints(question),...drafts?{plan:drafts.plan,risks:drafts.risks}:{}})
   const result=await teamStep({...options,maxTokens:role===editor?maxTokens:Math.min(maxTokens,1200)},system,content)
   if(result.failure) return result
-  const usage={inputTokens:result.inputTokens,outputTokens:result.outputTokens}
+  const usage=usageOf(result)
   const answer=readField(result.value,key,'answer')
   if(!validBrief(answer,key,role===editor?12000:draftLimit))
     return {...usage,failure:'invalid_output',diagnostic:'bad_reply'}

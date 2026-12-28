@@ -1,3 +1,4 @@
+import { usageOf } from './chat-meter.ts'
 import { blockedChat } from './deepseek-chat.ts'
 import { briefConstraints, type BriefConstraints } from './team-constraints.ts'
 import { record } from '../../packages/contracts/memory.ts'
@@ -87,7 +88,7 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   const content=JSON.stringify({question,constraints:original,numbered,draft})
   const result=await teamStep(options,instructions(count),content)
   if(result.failure) return result
-  const usage={inputTokens:result.inputTokens,outputTokens:result.outputTokens}
+  const usage=usageOf(result)
   const value=decision(result.value.content,count,draft,options.key)
   return value?{...usage,value}:{...usage,failure:'invalid_output',diagnostic:'bad_reply'}
 }

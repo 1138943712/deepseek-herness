@@ -1,4 +1,5 @@
-import { count, endpoint, readResponse, record, validKey } from './deepseek.ts'
+import { meterFlash, usageOf, type Usage } from './chat-meter.ts'
+import { endpoint, readResponse, record, validKey } from './deepseek.ts'
 import { chooseImage } from './image-intent.ts'
 import { imageCall, imageDefinitions, imageInstructions, type ImageCall, type ImageTool } from './image-agent.ts'
 import { fields } from '../../packages/contracts/memory.ts'
@@ -8,7 +9,7 @@ import type { ReportTarget } from './chat-lookup.ts'
 export const chatModel = 'deepseek-flash'
 export const chatTemplateVersion = 19
 export interface Pair { question: string; answer: string }
-export interface Usage { inputTokens: number | null; outputTokens: number | null }
+export type { Usage } from './chat-meter.ts'
 type Context = ToolContext & { policy?:import('../../packages/contracts/agent-settings.ts').AgentPolicy; taskData?:string; order?:'summary'|'details'; imageTools?:readonly ImageTool[]; references?:number }
 export interface Completion extends Usage {
   answer?: string; image?: ImageCall; tools?: ToolRequest; report?: { target?: ReportTarget }; applied?:number[]; matched?:number[]
@@ -186,8 +187,9 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   const allowed = hasNextStep && imageTurn(context) ? context.imageTools ?? [] : []
   const tools = allowed.length ? imageDefinitions(allowed) : hasNextStep ?
     chatTools(context.access,context.memory).filter(tool=>!context.policy || context.policy.tools[tool.function.name]) : []
-  const {msg,reason,inputTokens,outputTokens}=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs)
-  const result={inputTokens,outputTokens}
+  const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs)
+  const {msg,reason}=response
+  const result=usageOf(response)
   if(!msg) return result
   if (reason === 'tool_calls' && context && tools.length) {
     if (allowed.length) {
@@ -220,6 +222,7 @@ export async function modelStep(key:string,messages:ModelMessage[],trace:ToolCon
   }
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   deadline.throwIfAborted()
+  const started=Date.now()
   const response = await request(endpoint, {
     method: 'POST', redirect: 'error', signal: deadline,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
@@ -235,10 +238,7 @@ export async function modelStep(key:string,messages:ModelMessage[],trace:ToolCon
   }
   const payload = await readResponse(response)
   if (!record(payload)) return result
-  if (record(payload.usage)) {
-    result.inputTokens = count(payload.usage.prompt_tokens)
-    result.outputTokens = count(payload.usage.completion_tokens)
-  }
+  Object.assign(result,meterFlash(payload,started,key))
   if (!Array.isArray(payload.choices) || payload.choices.length !== 1) return result
   const choice: unknown = payload.choices[0]
   if (!record(choice) || !record(choice.message)) return result

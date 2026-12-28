@@ -1,3 +1,4 @@
+import { usageOf } from './chat-meter.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { retryRead } from './task-read.ts'
 import type { PoolClient } from 'pg'
@@ -95,8 +96,9 @@ export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,
       last && 'fault' in last ? '上一步未通过校验，原因 '+last.fault+'。请改用剩余工具的合法参数或按要求输出最终 JSON。':'',
     ].join('\n')
     const messages=[{role:'system',content:system},{role:'user',content:question}]
-    const {msg,reason,inputTokens,outputTokens,failure}=await modelStep(key,messages,trace,tools,signal,request,true,policy.maxTokens,policy.requestTimeoutMs)
-    const usage={inputTokens,outputTokens}
+    const response=await modelStep(key,messages,trace,tools,signal,request,true,policy.maxTokens,policy.requestTimeoutMs)
+    const {msg,reason,failure}=response
+    const usage=usageOf(response)
     if(!msg) return {...usage,failure:failure??'unconfirmed'}
     if(reason==='tool_calls') {
       const proposed=proposedCalls(msg,key)

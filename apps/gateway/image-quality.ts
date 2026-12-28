@@ -211,11 +211,11 @@ export async function qualityNext(store:Store,key:string|undefined,root:string,r
     if(registered) result=await measureModel(chatModel,'vision',false,async()=>{
       const info={criteria:job.criteria===null?null:control,referenceCount:parts.length-1,
         ...(values.length?{readbackCount:values.length}:{})}
-      const {content,inputTokens,outputTokens}=await completeText(key,[
+      const {content,...usage}=await completeText(key,[
         {role:'system',content:rubric(values.length>0)},
         {role:'user',content:[{type:'text',text:JSON.stringify(info)},...parts]},
       ],AbortSignal.timeout(25_000),request,true,values.length?1024:256)
-      return {inputTokens,outputTokens,verdict:qualityVerdict(content,ratio,width,height,values)}
+      return {...usage,verdict:qualityVerdict(content,ratio,width,height,values)}
     },response=>!!response.verdict)
   } catch {
     // 无论本地校验失败、请求超时还是回执异常，都不得补发或改变原生图结果。
