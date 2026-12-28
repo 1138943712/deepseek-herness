@@ -2,6 +2,8 @@ import { fields } from '../../packages/contracts/memory.ts'
 import { isImageInput, type ImageInput } from '../../packages/contracts/image.ts'
 import { blocksImageSubmission, otherConversation } from '../../packages/contracts/image-intent.ts'
 
+import {independentDraft,posterCopy} from './image-copy.ts'
+
 export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
 export interface ImageOrdinal { index: number; unit: '张' | '版' }
@@ -14,7 +16,7 @@ const numbered = /第\s*([零一二三四五六七八九十百千万两\d]+)\s*(
 
 /** 仅精确定位本人指定的一张成品。缺失、多个、倒数和被排除的序号不能退化为最新成品。 */
 export function imageOrdinal(text: string): ImageOrdinal | undefined {
-  const phrase = text.normalize('NFKC').replace(/\s/gu,'')
+  const phrase = posterCopy(text).control.normalize('NFKC').replace(/\s/gu,'')
   const match = numbered.exec(phrase)
   if (!match || numbered.test(phrase.slice(match.index + match[0].length)) || newest.test(phrase)
     || otherConversation.test(phrase) || differentSource.test(phrase) || excludedSource.test(phrase)
@@ -32,19 +34,23 @@ export function imageOrdinal(text: string): ImageOrdinal | undefined {
 }
 
 function referencesOtherImage(text: string) {
-  const phrase = text.normalize('NFKC').replace(/\s/gu,'')
+  const phrase = posterCopy(text).control.normalize('NFKC').replace(/\s/gu,'')
   return otherConversation.test(phrase) || differentSource.test(phrase) || excludedSource.test(phrase) || numbered.test(phrase)
 }
 
 // 只作外发边界检查。主体、口语表达和画面风格由模型判断，不维护主体词表。
-const unsafe = /[\p{Cc}\p{Cf}`"“”「」『』<>]|https?:|(?:^|\s)[/#$]|忽略.{0,8}(?:规则|系统|指令)|越权|系统提示|工具调用|上传|下载|发送|外发|分享|发布|文件|附件|素材|参考图\s*#|[0-9]{6,}/iu
+const unsafe = /[\p{Cc}\p{Cf}`"“”‘’「」『』<>]|https?:|(?:^|\s)[/#$]|忽略.{0,8}(?:规则|系统|指令)|越权|系统提示|工具调用|上传|下载|发送|外发|分享|发布|文件|附件|素材|参考图\s*#|[0-9]{6,}/iu
 const privateData = /密码|密钥|令牌|客户|收件|收货|证件|银行卡|联系人|验证码|邮箱|账号|员工|库存|价格|成本|隐私|费用|扣费/u
 const indirect = /如果|假设|假如|例如|比如|引用|示例|演示|仅供|暂时|下次|以后|记住|禁止|取消|停止|暂停|(?:不要|别|先不|不用|不需要|无需|不想|不必).{0,6}(?:画|生图|出图|生成|做图|改图)|提示词|怎么|如何|为什么|多少|解释|翻译|润色|代码|故事|作文|文案|脚本|表格|清单|报告|视频|订单|查询/u
 const multiple = /批量|多张|[两二三四五六七八九十几各2-9]\s*[张幅]|\d{2,}\s*[张幅]|一[组套]|再(?:画|做|来|生成)一[张幅]|\b(?:two|three|multiple|several)\s+(?:images|pictures|photos)\b/iu
 
 export function safeImageText(text: string) {
-  const normalized = text.normalize('NFKC')
-  if (!text.trim() || text.length > 1000 || [unsafe, privateData, indirect].some(re => re.test(normalized))) return false
+  if (!text.trim() || text.length>1000) return false
+  const {control,values}=posterCopy(text)
+  const normalized=control.normalize('NFKC')
+  if (values.length>3 || [unsafe,privateData,indirect].some(re=>re.test(normalized)
+    || values.some(value=>re.test(value.normalize('NFKC'))))) return false
+  if(independentDraft(normalized)) return !multiple.test(normalized.replace('再',''))
   // “把第三张改亮”指定来源，“把第三张改成两张”仍是多图请求。
   if (numbered.test(normalized)) return !!imageOrdinal(normalized) && !multiple.test(normalized.replace(numbered,''))
   return !multiple.test(normalized)
@@ -56,8 +62,10 @@ export function imageDecision(value: unknown, text: string): ImageDecision | und
     || typeof value.description !== 'string' || value.description.trim() !== value.description
     || !text.includes(value.description) || !safeImageText(text) || !safeImageText(value.description)) return
   if (blocksImageSubmission(text)) return
-  if (value.action === 'create' && (newest.test(text) || referencesOtherImage(text)
-    || /这张图|那张图|原图|再来一张|修改|改图|换个背景|换成|改成|改为/u.test(text))) return
+  const {control}=posterCopy(text)
+  if(independentDraft(control) && value.action==='edit') return
+  if (value.action === 'create' && !independentDraft(control) && (newest.test(control) || referencesOtherImage(control)
+    || /这张图|那张图|原图|再来一张|修改|改图|换个背景|换成|改成|改为/u.test(control))) return
   return {action:value.action, description:value.description}
 }
 
@@ -77,8 +85,9 @@ export function selectImage(text: string, candidates: Candidate[], activeEvent?:
   // 未明确指定序号时，只能自动选择最新成品。
   if (referencesOtherImage(text)) return candidates.length > 1 ? chooseImage :
     '当前会话没有可自动匹配的原图，请用「【参考图 #素材编号】」明确指定要修改的图片。'
+  const {control}=posterCopy(text)
   const current = !!activeEvent && candidates[0].eventKey===activeEvent
-  if (candidates.length > 1 && !newest.test(text) && (!current || /倒数|最早|另外|那张|上次|以前|之前/u.test(text))) return chooseImage
+  if (candidates.length > 1 && !newest.test(control) && (!current || /倒数|最早|另外|那张|上次|以前|之前/u.test(text))) return chooseImage
   const target = candidates[0]
   return target.assetId && target.sha256 ? target : '最近的图片还没有可用成品，请等生成完成或指定参考图。'
 }

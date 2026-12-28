@@ -6,7 +6,7 @@ import { chatTools, maxChatSteps, proposedCalls, toolRequest, type ToolContext, 
 import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
-export const chatTemplateVersion = 13
+export const chatTemplateVersion = 14
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
 type Context = ToolContext & { imageTools?:readonly ImageTool[]; references?:number }

@@ -7,6 +7,7 @@ import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
+import { posterCopy } from './image-copy.ts'
 import { routedInput } from './image-intent.ts'
 
 export const sha256=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
@@ -26,7 +27,7 @@ export function imageScope(text:string,context:Partial<Scope>={},routedReference
   // “换个背景生成主图”未指定背景时可沿用本人偏好，明确颜色及白底仍优先。
   const remaining=text.replace(/换(?:个|一个)?背景(?=[，,]?(?:生成|制作|画))/gu,'')
   const backgroundEdit=remaining!==text
-  const scope=analyze(remaining,context)
+  const scope=analyze(posterCopy(remaining).control,context)
   const original=/按原样|原样生成|(?:不要|别|不用|无需|不做)(?:优化|扩写|自由发挥|发挥)|不要加(?:任何|其他|额外)|只按原文/u.test(text)
     || /\b(?:as[ -]is|(?:do not|don['’]t) (?:expand|enhance|rewrite|embellish))\b/iu.test(text)
   // 对话中明确用所选参考图新建作品时，沿用快捷入口的构造规则。其余参考图按编辑处理。
@@ -133,7 +134,8 @@ export function buildImage(input:ImageInput,rules:Preference[],files?:Buffer|Buf
     ? '按上传顺序依次对应图一、图二'+(references.length===3?'、图三':'')+'。按本次要求分别参考各图，保留未要求改变的主体和细节。只输出一张'+format+'图片。'
     : reference && (analysis.localEdit || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张'+format+'图片。'
     : product ? '一张'+format+'商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张'+format+'图片。'
-  const prompt=[opening,description,/[。！？.!?]$/u.test(description)?'':'。',
+  const copy=posterCopy(description).values
+  const prompt=[opening,copy.length?'引号内是画面上需逐字呈现的文字，保留原字、时间与标点，不要把引号印在画面上。':'',description,/[。！？.!?]$/u.test(description)?'':'。',
     style.length?'不与上述要求冲突时采用'+style.join('、')+'。':''].join('')
   const request:ImageRequest={model:imageModel,prompt,aspectRatio,...(reference?{reference}:{}),
     ...(additionalReferences.length?{additionalReferences}:{})}
