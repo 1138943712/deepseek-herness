@@ -45,6 +45,23 @@ test('机构全名不允许自行扩写，待核实标签不改变事实来源�
   assert.deepEqual(check('写明“专属标记-17”全称，写出“专属标记-18”全名','另一段敏感文字'),['missing_name'])
 })
 
+test('Markdown 强调不能隔断原名与扩写部分，格式本身不构成扩写',()=>{
+  for(const text of ['林间书社先后举办两场。**林间书社**文化发展有限公司。','__林间书社__阅读与文化发展中心。','林间书社**文化传播有限公司**（待核）'])
+    assert.deepEqual(check(question,text),['invented_name'],text)
+  assert.deepEqual(check(question,'**林间书社**与文化中心分别派人。'),[])
+  assert.deepEqual(check('写出林间书社全名。登记名称为林间书社文化发展有限公司。','**林间书社**文化发展有限公司。'),[])
+})
+
+test('后置假设不掩盖主方案冲突，同时保留对被否决做法的解释',()=>{
+  assert.deepEqual(check(question,'林间书社主方案：两间教室可同时使用，如不可行则启用错时备选。'),['condition_conflict'])
+  assert.deepEqual(check(question,'林间书社首选安排三名志愿者，若不符合要求可再减员。'),['quantity_conflict'])
+  for(const text of ['严禁两间教室同时使用，务必错开。','两间教室同时使用，这违反错时要求。','安排三名志愿者，显然不可行。',
+    '两室同时开放不符合规定。','如获准取消错时，可让两间教室同时使用。'])
+    assert.deepEqual(check(question,'林间书社。'+text),[],text)
+  assert.deepEqual(check('两间教室不要求严格错时使用。','两间教室同时使用。'),[])
+  assert.deepEqual(check('不禁止增派志愿者。','建议增派志愿者。'),[])
+})
+
 test('原有硬性条件不能改成备选，数量按同类资源比较',()=>{
   assert.deepEqual(check(question,'林间书社。严格错时方案：两间教室同时使用'),['condition_conflict'])
   assert.deepEqual(check(question,'林间书社。禁止两间教室同时使用'),[])

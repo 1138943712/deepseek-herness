@@ -110,12 +110,12 @@ function conflicts(source:string,claims:string[]) {
 }
 
 function conditionConflict(source:string,claims:string[]) {
-  const stagger=/(?<!不)(?:必须|须|只能|需要?|要求|严格)(?:分时|错时|错峰)|(?:不得|不能|禁止|不允许|不可)(?:同时|并行)(?:使用|开放|进行|开课|启用)/u
+  const stagger=/(?<!不|不要求|不需要|无需|不必)(?:必须|须|只能|需要?|要求|严格)(?:分时|错时|错峰)|(?<!不)(?:不得|不能|禁止|不允许|不可)(?:同时|并行)(?:使用|开放|进行|开课|启用)/u
   const simultaneous=/(?:教室|会议室|两室|两间|两场|两个场地)(?:可以|可|允许|要)?(?:同时|同步|并行)(?:使用|开放|进行|开场|开课|启用|举办|运行|开展|$)|(?:同时|并行)(?:开放|启用|使用)(?:两|2)间(?:教室|会议室)/u
   return stagger.test(source) && claims.some(claim=>simultaneous.test(claim)) ||
     /主持人(?:只能|仅能|只有|仅有|最多)(?:到场|参加|出席|主持)?半天/u.test(source) &&
       claims.some(claim=>/主持人(?:到场|出席|参加|主持)?(?:全天|一整天|整天)/u.test(claim)) ||
-    /(?:不得|不能|禁止|不允许|不可)(?:增派|增加|新增|增招)(?:人手|志愿者|人员)/u.test(source) &&
+    /(?<!不)(?:不得|不能|禁止|不允许|不可)(?:增派|增加|新增|增招)(?:人手|志愿者|人员)/u.test(source) &&
       claims.some(claim=>/(?:增派|增加|新增|增招)(?:[一二三四五六七八九十两\d]+[名位])?(?:人手|志愿者|人员)/u.test(claim))
 }
 
@@ -133,15 +133,19 @@ export function briefViolations(constraints:BriefConstraints,answer:string):stri
   const {names,clauses}=constraints
   const source=clauses.join('。')
   const issues:string[]=[]
-  if(names.some(name=>!answer.includes(name))) issues.push('missing_name')
-  if(names.some(name=>extendedName(name,source,answer))) issues.push('invented_name')
+  // 行内强调可能只包住专名或扩写部分。原文仍用于逐字核对，避免改动名称中的符号。
+  const plain=answer.replace(/(\*{1,3}|_{1,3}|\x60{1,3})(.+?)\1/gu,'$2')
+  if(names.some(name=>!answer.includes(name) && !plain.includes(name))) issues.push('missing_name')
+  if(names.some(name=>extendedName(name,source,answer) || plain!==answer && extendedName(name,source,plain)))
+    issues.push('invented_name')
   const compact=(s:string)=>s.normalize('NFKC').replace(/[\s*]/gu,'')
   const claims=answer.split(/[。！？；;\n]/u).flatMap(sentence=>{
-    if(/不可行|违反|违背|不符合/u.test(sentence)) return []
     const claims:string[]=[]
     for(const part of parts(sentence).map(compact)) {
-      if(/若|如果|假如|除非|一旦|假设/u.test(part) && !/主方案|首选/u.test(part)) break
-      if(!/(?:不|勿|无须|禁止|避免|排除|否决|超出)/u.test(part)) claims.push(part)
+      // “如不可行再调整”仅限定备选。“这违反要求”则直接否定紧挨的上一项。
+      if(/若|如果|假如|除非|一旦|假设|^(?:但)?如(?!何|下|上|此|期)/u.test(part) && !/主方案|首选/u.test(part)) break
+      if(/^(?:这|此举|该做法|这样)?(?:会|将|显然)?(?:违反|违背|不符合|不可行|不能采用)/u.test(part)) claims.pop()
+      if(!/(?:不|勿|无须|禁止|严禁|违反|违背|避免|排除|否决|超出)/u.test(part)) claims.push(part)
     }
     return claims
   })
