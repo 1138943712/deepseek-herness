@@ -117,7 +117,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       const reference = followReference(text)
       const focusKey = reference && history.previous(turn,revision)?.[reference]
       if (reference==='other' && !focusKey) return {clarify:'无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。'}
-      const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey)
+      const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey,
+        requiresImageEvidence(text,true) ? '' : text)
       signal.throwIfAborted()
       if (reference==='current' && !focusKey && candidates.length && /它|那张|这张/u.test(text)) {
         return {clarify:'无法确定你指的图片。请说明要查当前会话的最新一条，还是上一条。'}

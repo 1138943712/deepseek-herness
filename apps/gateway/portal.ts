@@ -1,5 +1,6 @@
 import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
 import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
+import { isImageVersions } from '../../packages/contracts/image.ts'
 import { scopeBrowserCache } from '../../packages/contracts/browser-cache.ts'
 
 /** 登录页只显示企业入口，当前账号和对话模式由已验证的会话返回。 */
@@ -169,14 +170,15 @@ ${imageStyle}
 </dialog>
 ${memoryMarkup}
 ${imageMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()})</script>
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()})</script>
 </body>
 </html>`
 }
 
 /** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
 function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes,
-  mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache): void {
+  mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache,
+  checkVersions: typeof isImageVersions): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -313,7 +315,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   }
 
   const memories = mountMemory({ get, request, record, message }, codes)
-  const images = mountImages({ get, request, record, message, copyText }, imageEnums)
+  const images = mountImages({ get, request, record, message, copyText, checkVersions }, imageEnums)
 
   /** 同一份对话可从不同设备查看。只转换已知的生图回执，任务仍由服务端按当前登录账号查找。 */
   function bindImageLinks(doc: Document) {

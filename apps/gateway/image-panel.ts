@@ -2,7 +2,7 @@ import { Reason } from '../../packages/contracts/enums.ts'
 import { pngLimits } from '../../packages/contracts/assets.ts'
 import { portalUrl } from '../../packages/contracts/session.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel,
-  taskIdPattern } from '../../packages/contracts/image.ts'
+  taskIdPattern, type isImageVersions } from '../../packages/contracts/image.ts'
 
 export const imageCodes = {
   stage: ImageStage, result: ImageResult, input: ImageInputType, mode: ImageMode, model: imageModel,
@@ -56,9 +56,24 @@ export const imageStyle = `
 #imageNotice:empty{display:none}
 #imageNotice.error{color:#ad3036}
 #imageNotice:only-child{padding:36px 0;text-align:center}
-#imagePreview{width:min(820px,calc(100% - 24px));height:auto;max-height:95dvh;border-radius:16px;margin:auto;overflow:auto}
-#imagePreview img{min-height:0;max-height:75dvh;width:100%;object-fit:contain;display:block;background:#f6f8fc}
+#imagePreview{width:min(820px,calc(100% - 24px));height:fit-content;max-height:95dvh;border-radius:16px;margin:auto;overflow:auto}
+#imageFull{min-height:0;height:min(62dvh,calc(100vw - 24px),820px);width:100%;object-fit:contain;display:block;background:#f6f8fc}
+#imageFull:not([src]){visibility:hidden}
 #imagePreview .quiet{margin-left:auto}
+#imagePreview .row{flex-wrap:wrap}
+#imagePreview .preview-bar{padding-block:14px}
+#imagePreview .preview-bar button{flex:none}
+#imagePreview .preview-bar h2{font-size:17px}
+#imagePreview .version-tools{padding-block:12px}
+#imagePreview .version-tools h3{margin-right:auto}
+#imageVersions{display:flex;gap:8px;overflow-x:auto;padding:5px;margin:5px -5px -5px}
+#imagePreview #imageVersions button{flex:none;display:grid;gap:4px;padding:5px;min-width:76px;color:var(--muted)}
+#imagePreview #imageVersions [aria-pressed]{width:82px;grid-template-columns:minmax(0,1fr)}
+#imageVersions img{height:56px;width:100%;object-fit:contain;background:#f1f4fa;border-radius:5px}
+#imagePreview #imageVersions [aria-pressed=true]{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue);color:var(--blue);background:#eef3ff}
+#imagePreviewNotice,#imageVersionNotice{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#imagePreviewNotice:not(:empty),#imageVersionNotice:not(:empty){margin-top:8px}
+@media(max-height:540px){#imagePreview[open]{display:block}}
 #list .asset-actions{margin-left:auto;display:flex;gap:5px}
 #list .asset-actions button{white-space:nowrap;padding:5px 8px}
 @media(max-width:470px){
@@ -118,28 +133,44 @@ export const imageMarkup = `
   </footer>
 </dialog>
 <dialog id="imagePreview" aria-labelledby="imageTitle">
-  <section class="row">
+  <section class="row preview-bar">
     <h2 id="imageTitle">成品预览</h2>
     <button class="quiet" id="imagePreviewClose" aria-label="关闭成品预览">×</button>
   </section>
   <img id="imageFull" alt="本人的生图成品">
+  <section class="version-tools">
+    <div class="row">
+      <h3>历史版本</h3>
+      <button id="imageVersionDownload" disabled>下载</button>
+      <button id="imageVersionCopy" class="primary" disabled>复制为参考图</button>
+    </div>
+    <p id="imagePreviewNotice" role="status"></p>
+    <div id="imageVersions" role="group" aria-label="切换图片版本"></div>
+    <p id="imageVersionNotice" role="status"></p>
+  </section>
 </dialog>`
 
 interface Portal {
   get<T extends HTMLElement>(id: string, type: new () => T): T
   request(path: string, init?: RequestInit, binary?: boolean): Promise<unknown>
   copyText(text: string): Promise<void>
+  checkVersions: typeof isImageVersions
   message(error: unknown): string
   record(data: unknown): data is Record<string, unknown>
 }
 
 /** 浏览器只读展示。任务号取自本机链接，文件标识必须来自当前账号的最新任务快照。 */
-export function mountImagePanel({ get, request, message, record, copyText }: Portal, codes: typeof imageCodes) {
+export function mountImagePanel({ get, request, message, record, copyText, checkVersions }: Portal, codes: typeof imageCodes) {
   const node = (id: string) => get(id, HTMLElement)
   const button = (id: string) => get(id, HTMLButtonElement)
   const panel = get('imagePanel', HTMLDialogElement)
   const preview = get('imagePreview', HTMLDialogElement)
   const full = get('imageFull', HTMLImageElement)
+  const versions = node('imageVersions')
+  const previewNotice = node('imagePreviewNotice')
+  const versionNotice = node('imageVersionNotice')
+  const copyVersion = button('imageVersionCopy')
+  const saveVersion = button('imageVersionDownload')
   const list = node('imageList')
   const notice = node('imageNotice')
   const earlier = button('imageEarlier')
@@ -161,6 +192,8 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
   let next: string | null = null
   let cursor: string | null = null
   let target = ''
+  let previewRequest: AbortController | undefined
+  let selectedRequest: AbortController | undefined
   // 模式和素材请求独立于任务进度轮询。注销、关闭或刷新后，迟到的数据不得恢复旧选择。
   let guide = 0
 
@@ -257,9 +290,13 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
   button('imageReferenceCopy').onclick = () => copy('imageReferencePrompt')
 
   function clearPreview() {
-    const file = full.getAttribute('src')
-    if (file) URL.revokeObjectURL(file)
+    previewRequest?.abort()
+    selectedRequest?.abort()
     full.removeAttribute('src')
+    versions.replaceChildren()
+    copyVersion.disabled = saveVersion.disabled = true
+    copyVersion.onclick = saveVersion.onclick = null
+    versionNotice.textContent = previewNotice.textContent = ''
     node('imageTitle').textContent = '成品预览'
     preview.close()
   }
@@ -346,7 +383,8 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       typeof assetId !== 'string' || !/^[1-9]\d{0,11}$/u.test(assetId) : publicId !== null || assetId !== null) throw Error(invalid)
     const progress = task.stageCode === stage.Checking && task.resultCode === null ? task.progress : 0
     return { id: task.taskId, kind, label, when: task.createdAt, status, refs, progress,
-      live: task.executionModeCode === mode.Live, assetId, path: status.available ? 'files/' + publicId : '' }
+      live: task.executionModeCode === mode.Live, assetId: typeof assetId === 'string' ? assetId : '',
+      path: status.available ? 'files/' + publicId : '' }
   }
 
   type Task = ReturnType<typeof read>
@@ -418,7 +456,13 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
           if (signal.aborted) return
           status.textContent = task.live ? '已生成' : '模拟成品'
           animation?.cancel()
-          surface.replaceWith(img)
+          const enlarge = doc.createElement('button')
+          enlarge.type = 'button'
+          enlarge.setAttribute('aria-label', '查看成品和历史版本')
+          enlarge.style.cssText = 'display:block;background:none;border:0;padding:0;width:100%;cursor:zoom-in'
+          enlarge.append(img)
+          enlarge.onclick = () => showPreview(task, signal)
+          surface.replaceWith(enlarge)
         }
         failures = 0
         if (task.status.poll) timer = window.setTimeout(refresh, 3000)
@@ -444,6 +488,132 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
     if (generation !== expected) return
     if (!(blob instanceof Blob) || !blob.size) throw Error(invalid)
     return URL.createObjectURL(blob)
+  }
+
+  function save(url: string, assetId: string) {
+    const anchor = element('a')
+    anchor.download = 'image-' + assetId + '.png'
+    anchor.href = url
+    anchor.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  /** 预览独立于任务列表轮询。切换版本只取消正在读取的大图，关窗时再撤销所有缩略图。 */
+  function showPreview(task: Task, owner?: AbortSignal) {
+    if (!active || !task.path || owner?.aborted) return
+    clearPreview()
+    previewRequest = new AbortController()
+    const { signal } = previewRequest
+    owner?.addEventListener('abort', clearPreview, { once: true, signal })
+    preview.showModal()
+    let selected = task.id
+    const choices = new Map<string, HTMLButtonElement>()
+    const moreVersions = element('button', '更早版本')
+
+    async function loadImage(img: HTMLImageElement, path: string, lifetime: AbortSignal) {
+      const file = await request(path, { signal: lifetime }, true)
+      lifetime.throwIfAborted()
+      if (!(file instanceof Blob) || !file.size || !file.type.startsWith('image/')) throw Error(invalid)
+      const url = URL.createObjectURL(file)
+      lifetime.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true})
+      img.src = url
+      await img.decode()
+      lifetime.throwIfAborted()
+    }
+
+    async function select(id: string, path: string, assetId: string, title: string) {
+      selectedRequest?.abort()
+      selectedRequest = new AbortController()
+      const current = selectedRequest.signal
+      choices.get(selected)?.setAttribute('aria-pressed', 'false')
+      selected = id
+      choices.get(id)?.setAttribute('aria-pressed', 'true')
+      full.removeAttribute('src')
+      copyVersion.disabled = saveVersion.disabled = true
+      node('imageTitle').textContent = title
+      previewNotice.textContent = '正在加载图片…'
+      try {
+        await loadImage(full, path + '/preview', current)
+        if (current.aborted) return
+        previewNotice.textContent = ''
+        copyVersion.disabled = saveVersion.disabled = false
+      } catch {
+        if (!current.aborted) {
+          full.removeAttribute('src')
+          previewNotice.textContent = '暂时无法读取图片，请重新选择版本。'
+        }
+        return
+      }
+      copyVersion.onclick = async () => {
+        const token = '【参考图 #' + assetId + '】'
+        try {
+          await copyText(token)
+          if (!current.aborted) previewNotice.textContent = '已复制参考编号，请粘贴到对话里并写上修改要求。'
+        } catch {
+          if (!current.aborted) previewNotice.textContent = '请手动复制' + token + '，粘贴到对话里并写上修改要求。'
+        }
+      }
+      saveVersion.onclick = async () => {
+        saveVersion.disabled = true
+        try {
+          const file = await request(path + '/download', { signal: current }, true)
+          if (current.aborted) return
+          if (!(file instanceof Blob) || !file.size) throw Error(invalid)
+          save(URL.createObjectURL(file), assetId)
+        } catch (error) {
+          if (!current.aborted) previewNotice.textContent = message(error)
+        } finally { if (!current.aborted) saveVersion.disabled = false }
+      }
+    }
+
+    async function loadVersions(after = '') {
+      moreVersions.disabled = true
+      versionNotice.textContent = '正在读取版本…'
+      try {
+        const suffix = after ? '?cursor=' + encodeURIComponent(after) : ''
+        const page = await request('image-tasks/' + task.id + '/versions' + suffix, { signal })
+        if (signal.aborted) return
+        if (!checkVersions(page) || page.items.some(item => choices.has(item.taskId))) throw Error(invalid)
+        const origin = page.items.find(item => item.taskId === task.id)
+        if (origin && (origin.assetId !== task.assetId || 'files/' + origin.publicId !== task.path ||
+          (origin.executionModeCode === mode.Live) !== task.live)) throw Error(invalid)
+        versionNotice.textContent = !page.items.length && !after ? '暂无历史版本' : ''
+        for (const item of page.items) {
+          const path = 'files/' + item.publicId
+          const version = '第 ' + item.versionNo + ' 版'
+          const title = (item.executionModeCode === mode.Mock ? '模拟 · ' : '') + version +
+            (item.parentVersionNo ? ' · 基于第 ' + item.parentVersionNo + ' 版' : '')
+          const control = element('button', version)
+          const thumb = element('img')
+          thumb.alt = ''
+          control.prepend(thumb)
+          control.title = title
+          control.setAttribute('aria-pressed', String(selected === item.taskId))
+          control.onclick = () => select(item.taskId, path, item.assetId, title)
+          choices.set(item.taskId, control)
+          versions.append(control)
+          if (selected === item.taskId) node('imageTitle').textContent = title
+          void loadImage(thumb, path + '/thumbnail', signal).catch(() => {
+            if (!signal.aborted) thumb.alt = '无预览'
+          })
+        }
+        const next = page.nextCursor
+        moreVersions.remove()
+        if (next) {
+          moreVersions.textContent = '更早版本'
+          moreVersions.onclick = () => loadVersions(next)
+          versions.append(moreVersions)
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        versionNotice.textContent = message(error)
+        moreVersions.textContent = '重新读取'
+        moreVersions.onclick = () => loadVersions(after)
+        versions.append(moreVersions)
+      } finally { moreVersions.disabled = false }
+    }
+    void select(task.id, task.path, task.assetId, task.label + '成品')
+    void loadVersions()
   }
 
   function row(task: Task, version: number) {
@@ -480,23 +650,11 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       status.textContent = '成品暂时不可访问，请刷新核对。'
       thumb.textContent = '无预览'
     }
-    async function open(action: 'preview' | 'download', control: HTMLButtonElement) {
+    async function saveTask(control: HTMLButtonElement) {
       control.disabled = true
       try {
-        const url = await download(task.path + '/' + action, version)
-        if (!url) return
-        if (action === 'preview') {
-          clearPreview()
-          full.src = url
-          node('imageTitle').textContent = '成品 #' + task.assetId
-          preview.showModal()
-        } else {
-          const anchor = element('a')
-          anchor.download = 'image-' + task.assetId + '.png'
-          anchor.href = url
-          anchor.click()
-          window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-        }
+        const url = await download(task.path + '/download', version)
+        if (url) save(url, task.assetId)
       } catch (error) {
         if (generation === version) say(message(error), true)
       } finally { control.disabled = false }
@@ -513,12 +671,13 @@ export function mountImagePanel({ get, request, message, record, copyText }: Por
       status.textContent = '已归档 · 素材 #' + task.assetId
       thumb.replaceChildren(img)
       const actions = element('div', '', 'row actions')
-      for (const action of ['preview', 'download'] as const) {
-        const control = element('button', action === 'preview' ? '查看成品' : '下载', action === 'preview' ? 'primary' : '')
-        control.dataset.action = action
-        control.onclick = () => open(action, control)
-        actions.append(control)
-      }
+      const view = element('button', '查看成品与版本', 'primary')
+      view.dataset.action = 'preview'
+      view.onclick = () => showPreview(task)
+      const saveImage = element('button', '下载')
+      saveImage.dataset.action = 'download'
+      saveImage.onclick = () => saveTask(saveImage)
+      actions.append(view, saveImage)
       detail.append(actions)
     }).catch(() => { if (generation === version) unavailable() })
     return li

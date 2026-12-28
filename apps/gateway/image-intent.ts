@@ -4,15 +4,36 @@ import { blocksImageSubmission, otherConversation } from '../../packages/contrac
 
 export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
-export interface Candidate { assetId: string | null; sha256: string | null; mode: number }
+export interface ImageOrdinal { index: number; unit: '张' | '版' }
+export interface Candidate { assetId: string | null; sha256: string | null; mode: number; ordinal?: ImageOrdinal }
 
 const newest = /上一张|刚才那张|最新一张|最后一张|上张/u
-const differentSource = /第[二三四五六七八九十2-9]张|前一张|上上张|倒数第[二三四五六七八九十2-9]|之前那张|另一张|另一个图|最早那张/u
+const differentSource = /前一张|上上张|倒数第|之前那张|另一张|另一个图|最早那张/u
 const excludedSource = /(?:不用|不要|别用|不要用|不是|不选|排除|跳过)(?:再|这次)?(?:用|改|选)?(?:上|最新|这|最后|刚才那|原来那)一?张/u
+const numbered = /第\s*([零一二三四五六七八九十百千万两\d]+)\s*([张版])/u
+
+/** 仅精确定位本人指定的一张成品。缺失、多个、倒数和被排除的序号不能退化为最新成品。 */
+export function imageOrdinal(text: string): ImageOrdinal | undefined {
+  const phrase = text.normalize('NFKC').replace(/\s/gu,'')
+  const match = numbered.exec(phrase)
+  if (!match || numbered.test(phrase.slice(match.index + match[0].length)) || newest.test(phrase)
+    || otherConversation.test(phrase) || differentSource.test(phrase) || excludedSource.test(phrase)
+    || /(?:不要|不是|不用|不选|别|不改|排除|跳过).{0,6}第/u.test(phrase)) return
+  const digits = '零一二三四五六七八九'
+  const value = match[1]
+  let index = Number(value)
+  if (/^[一二三四五六七八九]$/u.test(value)) index = digits.indexOf(value)
+  else if (/^[二三四五六七八九]?十[一二三四五六七八九]?$/u.test(value)) {
+    const [tens,ones] = value.split('十')
+    index = (tens ? digits.indexOf(tens) : 1) * 10 + digits.indexOf(ones)
+  }
+  if (!Number.isSafeInteger(index) || index < 1 || index > 99999) return
+  return { index, unit: match[2] === '版' ? '版' : '张' }
+}
 
 function referencesOtherImage(text: string) {
   const phrase = text.normalize('NFKC').replace(/\s/gu,'')
-  return otherConversation.test(phrase) || differentSource.test(phrase) || excludedSource.test(phrase)
+  return otherConversation.test(phrase) || differentSource.test(phrase) || excludedSource.test(phrase) || numbered.test(phrase)
 }
 
 // 只作外发边界检查。主体、口语表达和画面风格由模型判断，不维护主体词表。
@@ -23,7 +44,10 @@ const multiple = /批量|多张|[两二三四五六七八九十几各2-9]\s*[张
 
 export function safeImageText(text: string) {
   const normalized = text.normalize('NFKC')
-  return !!text.trim() && text.length <= 1000 && ![unsafe, privateData, indirect, multiple].some(re => re.test(normalized))
+  if (!text.trim() || text.length > 1000 || [unsafe, privateData, indirect].some(re => re.test(normalized))) return false
+  // “把第三张改亮”指定来源，“把第三张改成两张”仍是多图请求。
+  if (numbered.test(normalized)) return !!imageOrdinal(normalized) && !multiple.test(normalized.replace(numbered,''))
+  return !multiple.test(normalized)
 }
 
 /** 只能从本轮纯文本取出完整的原话片段。模型不能返回工具参数、素材号或另外编写提示词。 */
@@ -38,11 +62,18 @@ export function imageDecision(value: unknown, text: string): ImageDecision | und
 }
 
 export const missingImage = '请先在当前会话生成图片，或用「【参考图 #素材编号】」指定要修改的图片。'
-export const chooseImage = '这段对话有多张图片，请说明要改上一张，或用「【参考图 #素材编号】」指定图片。'
+export const chooseImage = '请说明要改上一张、第几张或第几版，也可以用「【参考图 #素材编号】」指定图片。'
 
 export function selectImage(text: string, candidates: Candidate[]) {
+  const ordinal = imageOrdinal(text)
+  if (ordinal) {
+    const [target] = candidates
+    if (candidates.length === 1 && target.ordinal?.unit === ordinal.unit && target.ordinal.index === ordinal.index
+      && target.assetId && target.sha256) return target
+    return '当前会话找不到指定的成品，请核对顺序，或在生图面板的版本中复制参考图编号。'
+  }
   if (!candidates.length) return missingImage
-  // 只能自动选择最新成品。候选只有一条也不能覆盖用户明确排除或跨会话的指代。
+  // 未明确指定序号时，只能自动选择最新成品。
   if (referencesOtherImage(text)) return candidates.length > 1 ? chooseImage :
     '当前会话没有可自动匹配的原图，请用「【参考图 #素材编号】」明确指定要修改的图片。'
   if (candidates.length > 1 && (!newest.test(text) || /第一张|倒数|最早|不是|不要|别用/u.test(text))) return chooseImage

@@ -37,14 +37,20 @@ done
 docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot -f /opt/pilot/db/migrate.sql \
   -c "ALTER DATABASE pilot SET pilot.image_runtime_test='isolated'"
 execute_tests() {
+  suite=image-db.ts
+  if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
   docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
   -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" --tmpfs /run/memory:rw,mode=0700,uid=1000 \
   -v "$work/memory_token:/run/secrets/memory_token:ro" \
   -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
   -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \
-  "$image" node tests/gateway/image-db.ts --isolated "$@"
+  "$image" node "tests/gateway/$suite" --isolated "$@"
 }
+if [ "${1:-}" = "--image-versions" ]; then
+  execute_tests --image-versions
+  exit 0
+fi
 # 单独运行约五分钟，不改时钟、超时配置或登记时间。
 if [ "${1:-}" = "--chat-deadlines" ]; then
   execute_tests --chat-deadlines

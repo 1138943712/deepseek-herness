@@ -40,6 +40,44 @@ export interface ImageTask {
   memoryRefs: Reference[]
   modelId: string
 }
+
+export interface ImageVersion {
+  taskId: string
+  assetId: string
+  publicId: string
+  versionNo: number
+  parentVersionNo: number | null
+  createdAt: string
+  executionModeCode: 10 | 20
+}
+
+/** 同一份校验器会序列化到工作台中。按归档顺序倒序分页，游标指向本页最后一个任务。 */
+export function isImageVersions(value: unknown): value is {items: ImageVersion[]; nextCursor: string | null} {
+  function object(item: unknown): item is Record<string,unknown> {
+    return !!item && typeof item === 'object' && !Array.isArray(item)
+  }
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
+  if (!object(value) || Object.keys(value).length !== 2 || !Array.isArray(value.items) || value.items.length > 20) return false
+  let previous: number | undefined
+  const tasks = new Set<string>()
+  for (const item of value.items) {
+    if (!object(item) || Object.keys(item).length !== 7) return false
+    const {taskId, publicId, assetId, versionNo, parentVersionNo, createdAt, executionModeCode} = item
+    if (typeof taskId !== 'string' || !uuid.test(taskId) || tasks.has(taskId)
+      || typeof publicId !== 'string' || !uuid.test(publicId)
+      || typeof assetId !== 'string' || !/^[1-9]\d{0,11}$/u.test(assetId)
+      || typeof versionNo !== 'number' || !Number.isSafeInteger(versionNo) || versionNo < 1
+      || previous !== undefined && versionNo !== previous - 1
+      || parentVersionNo !== null && (typeof parentVersionNo !== 'number' || !Number.isSafeInteger(parentVersionNo)
+        || parentVersionNo < 1 || parentVersionNo >= versionNo)
+      || typeof createdAt !== 'string' || !/(?:Z|[+-]\d\d:\d\d)$/u.test(createdAt) || !Number.isFinite(Date.parse(createdAt))
+      || (executionModeCode !== 10 && executionModeCode !== 20)) return false
+    tasks.add(taskId)
+    previous = versionNo
+  }
+  return value.nextCursor === null || value.items.length === 20 && value.nextCursor === value.items.at(-1).taskId
+}
+
 function identifier(x:unknown) {
   return typeof x==='string' && x.length>0 && x.length<=256 && !/[\p{Cc}]/u.test(x)
 }

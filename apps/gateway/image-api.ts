@@ -12,7 +12,8 @@ import {inputDigest} from './image-builder.ts'
 import {consumed,permitted,readPolicy,type ImagePolicy} from './image-policy.ts'
 import {Rejected,type Binding,type Store} from './store.ts'
 import { recordCode } from './monitor.ts'
-import { routedInput, selectImage, type Candidate, type ImageDecision } from './image-intent.ts'
+import { imageOrdinal, routedInput, selectImage, type Candidate, type ImageDecision } from './image-intent.ts'
+import { imageVersions, ordinalCandidates } from './image-versions.ts'
 
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
   ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
@@ -149,7 +150,9 @@ const hints:Record<number,string>={
 
 /** POST 仅在与插件独享的 Unix 连接接受。浏览器只能查询，不接受员工、模型或任意提示词。 */
 export function imageApi(store:Store,wake:()=>void) {
-  async function candidates(db:PoolClient,who:Binding,sessionKey:string) {
+  async function candidates(db:PoolClient,who:Binding,sessionKey:string,text='') {
+    const ordinal = imageOrdinal(text)
+    if (ordinal) return ordinalCandidates(db,who,sessionKey,ordinal)
     const result=await db.query<Candidate>(`SELECT t.output_asset_id::text AS "assetId",f.sha256,t.execution_mode_code AS mode
       FROM app.image_task t LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)
       WHERE t.employee_id=$1 AND t.auth_version=$2 AND t.session_key=$3
@@ -168,13 +171,14 @@ export function imageApi(store:Store,wake:()=>void) {
         // 意图识别可能只摘出主体。保留本轮完整约束，避免丢失画风、布局和禁止项。
         const input:ImageInput={...source,instruction:text.trim(),inputTypeCode:10,referenceAssetIds:[]}
         if(selected) {
+          if (imageOrdinal(text)) return '请只指定一种来源，使用所选参考图或会话中的图片序号。'
           input.inputTypeCode=20
           input.referenceAssetIds=[selected]
         } else if(decision.action==='edit') {
           const target=selectImage(text,snapshot)
           if(typeof target==='string') return target
           await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[who.employeeId])
-          const current=await candidates(db,who,session)
+          const current=await candidates(db,who,session,text)
           if(target.mode!==policy.mode || JSON.stringify(current)!==JSON.stringify(snapshot))
             return '当前会话的图片状态已变化，请指定要修改的图片。'
           input.inputTypeCode=20
@@ -240,6 +244,15 @@ export function imageApi(store:Store,wake:()=>void) {
         if(pathname===imagePath+'/mode' && !q.size) return {executionModeCode:readPolicy().mode}
         if(pathname===imagePath && (q.size===0 || q.size===1 && taskIdPattern.test(q.get('cursor')??'')))
           return list(db,id,q.get('cursor'))
+        if (pathname.endsWith('/versions')) {
+          const taskId = pathname.slice(imagePath.length+1,-'/versions'.length)
+          const cursor = q.get('cursor')
+          if (!taskIdPattern.test(taskId) || q.size && (q.size !== 1 || !cursor || !taskIdPattern.test(cursor)))
+            throw new Rejected(Reason.InvalidField)
+          const page = await imageVersions(db,id,taskId,cursor)
+          await db.query('SELECT app.audit($1,$2,$3,$4,NULL)',[request,action,AuditOutcome.Success,taskId])
+          return page
+        }
         const key=pathname===imagePath+'/lookup'?lookupKey(q):pathname.slice(imagePath.length+1)
         if(!key || typeof key==='string' && (q.size||!taskIdPattern.test(key))) throw new Rejected(Reason.InvalidField)
         const task=await get(db,id,key)
