@@ -90,4 +90,5 @@ test('综合角色以用户指定篇幅为先，默认简洁核算资源和换�
   assert.equal(JSON.parse(sent.messages[1].content).question,original)
   assert.match(sent.messages[0].content,/未指定篇幅.{0,10}450 字/u)
   assert.match(sent.messages[0].content,/换场/u)
+  assert.match(sent.messages[0].content,/每场只写一次/u)
 })

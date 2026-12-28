@@ -2,6 +2,9 @@ import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
 import { briefViolations, type BriefConstraints } from './team-constraints.ts'
 import { scheduleIssues } from './team-schedule.ts'
 
+// 起草、综合和校验沿用同一固定约定，员工原话只进入用户消息。
+export const scheduleGuidance='排班每场只写一次，逐行列场次、起止钟点、人数、场地和值守。换场和总用时用分钟表示。服从用户指定格式。'
+
 const labels:Record<string,string>={
   missing_name:'缺少指定名称',invented_name:'出现原话未提供的全称',quantity_conflict:'资源数量超出原要求',
   condition_conflict:'主方案不符合硬条件',forbidden_format:'使用了禁止的格式或内容',
