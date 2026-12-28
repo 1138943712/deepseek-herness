@@ -40,6 +40,7 @@ test('独立复核只读原问题、约束和待交付稿，原样通过或在�
     assert.deepEqual(body.response_format,{type:'json_object'})
     assert.deepEqual(body.messages.map((m:{role:string})=>m.role),['system','user'])
     assert.deepEqual(JSON.parse(body.messages[1].content),{question,names:constraints.names,draft:candidate,
+      ...action==='repair'?{localCheck:['要求错时的场次发生重叠']}:{},
       numbered:constraints.clauses.map((clause,i)=>[i+1,clause])})
     assert.doesNotMatch(bodies[0],/旧会话|私有编号|初稿内容|风险稿内容|其他账号|私有注入|quality-mock-only/u)
   }

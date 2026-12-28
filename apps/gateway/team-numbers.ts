@@ -10,6 +10,7 @@ const labels:Record<string,string>={
   condition_conflict:'主方案不符合硬条件',forbidden_format:'使用了禁止的格式或内容',
   budget_limit:'开支超过预算上限',budget_items:'开支明细项数或合计缺失',budget_mismatch:'分项之和与合计不符',
   seat_capacity:'单场人数超过容量',attendance:'分场人数与总人数不符',schedule_overlap:'要求错时的场次发生重叠',
+  total_duration:'总用时与实际排班起止时间不符',attendance_conflict:'排班覆盖全员但结论称不能全员参加',
   session_duration:'单场时长不符',changeover:'换场时间不足',time_window:'超出可用时间',
   schedule_missing:'缺少可核对的场次起止时间或分场人数',schedule_impossible:'原场次、人数或时长无法同时满足',
 }

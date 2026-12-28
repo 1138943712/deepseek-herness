@@ -13,7 +13,7 @@ const breakName='(?:转场|换场|间隔|场间休息|场间间隔|换教室)'
 const stagger=/(?:错时|错峰|分时|错开)|不重叠|(?:不能|不可|不得|禁止)(?:同时|并行)/u
 const optional=/(?:不用|不要求|不需要|不必|无需|无须|不需|不)(?:严格)?(?:错时|错峰|分时|错开)/gu
 
-function normalize(text:string) {
+export function normalize(text:string) {
   return text.normalize('NFKC').replace(/(?<=\d)[ \t]+(?=\d)/gu,',').replace(/[\p{Cf} \t*_\x60]/gu,'')
 }
 
@@ -51,7 +51,7 @@ function duration(text:string,prefix:string) {
   return {minutes,min:/至少|少于/u.test(m[1]),max:/最多|至多|超过|限时/u.test(m[1])}
 }
 
-function requirements(text:string) {
+export function requirements(text:string) {
   const seatPattern=capacity+'('+digits+')个?(?:座位|座|席位|席|'+attendee+')'
   const seats=count(text,seatPattern) ??
     count(text,'(?:座位|容量|席位)(?:数|为|有|是|:)?('+digits+')个?')
@@ -82,7 +82,35 @@ function requirements(text:string) {
 function proposals(answer:string) {
   return answer.split(/[。；;！!\n]/u).map(part=>part.split(/,(?:如果|若|如不可行|假设|假如|一旦)/u)[0]).filter(part=>
     !/不可行|无法满足|违反|不能采用|不可采用|否决|(?<!不)会重叠/u.test(part) &&
-    (!/^(?:若|如果|假定|假设|如能|备选|替代|除非)/u.test(part) || /主方案/u.test(part)))
+    (!/^(?:若|如果|假定|假设|假如|一旦|倘若|如能|备选|替代|除非)/u.test(part) || /主方案/u.test(part)))
+}
+
+// 只核对主方案明确声称的事实，条件推演、被排除的方案和疑问句不构成结论。
+function statements(lines:string[]) {
+  return lines.flatMap(line=>line.split(',')).filter(part=>
+    !/若|如果|假设|假如|一旦|除非|备选|不采用|不建议|否定|并非|不是|避免|可能|是否|[?]/u.test(part))
+}
+
+function claimedMinutes(part:string) {
+  // 净活动时长、可用时长、含场外准备或机动的统计口径，不能与首末场之差直接比较。
+  if (/不含|不计|另计|除去|净用时|可用|机动|预留|签到|准备|收尾|缓冲|分钟[+×]/u.test(part)) return
+  const result=duration(part.replace(/\((?:含|包括)(?:换场|转场)\)/gu,''),
+    '(?:总用时|总耗时|全程用时|合计用时|总时长)(?:共计?|合计|=)?')
+  if(result && !result.max && !result.min) return result.minutes
+}
+
+function parallel(part:string) {
+  // 同时值守、准备不等于同时接待读者。须有同时开展场次或安排参会者的陈述。
+  const match=/(?:教室|会场|[甲乙AB]室|[两二2][场室批])(?:均|都)?(同场|同时|同步|并行)(.*)/u.exec(part)
+  if(!match || /禁止|不得|不能|不可|不允许|不应/u.test(part.slice(0,match.index))) return false
+  const [,mode,action]=match
+  return mode==='并行' && !action || /^(?:开场|开课|上课|举行|举办|进行|开展|使用|开放)/u.test(action) ||
+    /^(?:安排|接待|容纳)/u.test(action) && people(action)!==undefined
+}
+
+function deniesAttendance(part:string) {
+  return /(?:无法|不能|没法)(?:全部|全员|都)(?:参加|参与|出席)/u.test(part) &&
+    !/同一|同场|同时|一次|单场|[两二2]场/u.test(part)
 }
 
 function people(text:string) {
@@ -140,6 +168,7 @@ export function scheduleIssues(question:string,answer:string):string[] {
   const body=normalize(answer)
   if(impossible && /(?<!如|若|如果|一旦)(?:不可行|不可能|不能满足|无法(?:同时|全部)?(?:满足|完成|容纳|安排|实现)|不能兼顾)/u.test(body)) return []
   const lines=proposals(body)
+  const assertions=statements(lines)
   const claims=lines.join('。')
   const slots=sessions(lines,window)
   const issues=new Set<string>()
@@ -154,7 +183,8 @@ export function scheduleIssues(question:string,answer:string):string[] {
   const grouped=expected && counts.length===expected && counts.every(n=>n!==undefined)
   if(seats && counts.some(n=>n!==undefined && n>seats)) issues.add('seat_capacity')
   if(total && expected && each!==undefined && each*expected!==total) issues.add('attendance')
-  if(total && grouped && counts.reduce((s,n)=>s+(n??0),0)!==total) issues.add('attendance')
+  const groupSum=grouped?counts.reduce((s,n)=>s+(n??0),0):undefined
+  if(total && groupSum!==undefined && groupSum!==total) issues.add('attendance')
   if(seats && each && each>seats) issues.add('seat_capacity')
   if(total && declared!==undefined && total!==declared) issues.add('attendance')
   let sum=0, allocated=0
@@ -175,8 +205,18 @@ export function scheduleIssues(question:string,answer:string):string[] {
       else if(gap && !gap.max && delta<gap.minutes) issues.add('changeover')
     }
   }
+  if(serial && assertions.some(parallel)) issues.add('schedule_overlap')
+  if(serial && slots.length>=2 && slots.length>=(rounds??needed??2) && !issues.has('schedule_overlap')) {
+    const elapsed=slots[slots.length-1].end-slots[0].start
+    if(assertions.some(part=>{
+      const minutes=claimedMinutes(part)
+      return minutes!==undefined && minutes!==elapsed
+    })) issues.add('total_duration')
+  }
   if(limit!==undefined && slots.some(slot=>slot.end-slots[0].start>limit)) issues.add('time_window')
   if(total && allocated && allocated===slots.length && sum!==total) issues.add('attendance')
+  if(!impossible && total && (groupSum===total || allocated===slots.length && sum===total) &&
+    assertions.some(deniesAttendance)) issues.add('attendance_conflict')
   if(!impossible && concrete && window && session && (slots.length<(rounds??needed??1) ||
     total && seats && !grouped && allocated!==slots.length)) issues.add('schedule_missing')
   return [...issues]

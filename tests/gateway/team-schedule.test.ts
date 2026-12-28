@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { scheduleIssues } from '../../apps/gateway/team-schedule.ts'
+import { normalize, requirements, scheduleIssues } from '../../apps/gateway/team-schedule.ts'
 
 const plan='为书社制定一份读书会实施计划。已报名的读者是单间教室座位数的两倍，每间教室有40个座位，只有两名志愿者，两间教室必须错时使用且都需专人值守，读者须全部参加，主持人只能到场半天（上午9点到12点），每场75分钟，换场至少15分钟。请给出具体排班并核对各项约束能否同时满足，说明取舍。'
 const seats='请给出具体排班。80人参加，分两场，每场最多40人，必须错时，时间为09:00至12:00，每场75分钟，换场至少15分钟。'
 const good='第一场09:00–10:15，40人。第二场10:30–11:45，40人。'
+const workshop='请给出具体排班。70名读者全部参加，分两批，每间教室35个座位，两间教室必须错时，主持人09:00至12:00，每场70分钟，换场至少20分钟。'
+const arrangement='第一场09:00—10:10，A教室，35人，志愿者甲值守；第二场10:30—11:40，B教室，35人，志愿者乙值守。'
 const table='| 时间 | 场次 | 人数 |\n|---|---|---|\n|09:00–10:15|第一场|40|\n|10:15—10:30|换场|—|\n|10:30–11:45|第二场|40|'
 
 test('排班按原话验证错时、容量、窗口与换场，支持 4.5 真实答案的内联、中文和表格写法',()=>{
@@ -75,6 +77,41 @@ test('总时段不能掩盖真实错排，明确的超长第三场仍须拦截',
   assert.deepEqual(scheduleIssues(plan,summary+answer.replace('10:15','10:14')),['session_duration'])
   assert.deepEqual(scheduleIssues(plan,summary+answer.replace('10:30–11:45','10:14–11:29')),['schedule_overlap'])
   assert.ok(scheduleIssues(plan,summary+'第一场09:00–10:15，40人。').includes('schedule_missing'))
+})
+
+test('总用时按实际场次首尾复算，区分可用窗口、净活动时间和额外机动时间',()=>{
+  const rule=requirements(normalize(workshop))
+  assert.deepEqual([rule.total,rule.seats,rule.rounds,rule.limit,rule.session?.minutes,rule.gap?.minutes],[70,35,2,180,70,20])
+  for(const statement of ['总用时180分钟（含换场）。','总用时（含换场）为2小时41分钟。','总耗时：一百五十九分钟。'])
+    assert.deepEqual(scheduleIssues(workshop,arrangement+statement),['total_duration'],statement)
+  for(const statement of ['总用时160分钟（含换场），预留20分钟机动。','总用时为2小时40分钟。','总用时不超过180分钟。',
+    '主持人可用总时长180分钟。','总用时140分钟（不含换场）。','总用时180分钟（含换场与20分钟机动）。',
+    '若换场延长到40分钟，总用时180分钟。','备选方案总用时180分钟，不可采用。'])
+    assert.deepEqual(scheduleIssues(workshop,arrangement+statement),[],statement)
+  const later=arrangement.replace('10:30—11:40','10:40—11:50')
+  assert.deepEqual(scheduleIssues(workshop,later+'总用时170分钟。'),[])
+  assert.deepEqual(scheduleIssues(workshop,later+'总用时160分钟。'),['total_duration'])
+})
+
+test('已分配全员却断言无法全部参加，不能用正确的分场人数掩盖矛盾',()=>{
+  for(const statement of ['70人无法全部参加。','70名读者不能全部参加。','无法全员参加。'])
+    assert.deepEqual(scheduleIssues(workshop,arrangement+statement),['attendance_conflict'],statement)
+  assert.deepEqual(scheduleIssues(workshop,arrangement+'总用时180分钟（含换场）。70人无法全部参加。'),
+    ['total_duration','attendance_conflict'])
+  for(const statement of ['70人全部参加。','70人无法全部同时参加。','70人无法全部参加同一场。','若只办一场，70人无法全部参加。',
+    '假如只办一场，70人无法全部参加。',
+    '只办一场不可行，70人无法全部参加。','并非70人无法全部参加。','70人无法全部参加两场，但每人都参加一场。'])
+    assert.deepEqual(scheduleIssues(workshop,arrangement+statement),[],statement)
+})
+
+test('明确同场安排读者会违反错时，保留并行值守、否定句和条件式风险提示',()=>{
+  const simultaneous='9:00—10:10，A教室，35人，志愿者甲值守；B教室同场安排35人，志愿者乙值守。'
+  assert.ok(scheduleIssues(workshop,simultaneous).includes('schedule_overlap'))
+  for(const statement of ['B教室同场安排35人，志愿者乙值守。','两间教室同时开场。','两场并行进行。','两场并行。'])
+    assert.ok(scheduleIssues(workshop,arrangement+statement).includes('schedule_overlap'),statement)
+  for(const statement of ['B教室不得同场安排35人。','两间教室同时值守。','两间教室不同时开场。',
+    '禁止两间教室同时进行。','不得两室同时使用。','若两间教室同时开场，主持人无法兼顾。','两场并行进行不可行。','不采用两间教室同时开场的方案。'])
+    assert.deepEqual(scheduleIssues(workshop,arrangement+statement),[],statement)
 })
 
 test('不会重叠是对主方案的判断，既不能误删场次也不能代替实际时间校验',()=>{
