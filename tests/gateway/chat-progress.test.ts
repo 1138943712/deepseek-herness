@@ -79,7 +79,7 @@ test('任务进度仅允许固定标签，和个人偏好查询可交错，禁�
 test('协作只展示固定分工和阶段，私有流及原消息恢复都拒绝越界码、外部角色和任务原文',async()=>{
   const roles=[
     [140,'协作调度'],[150,'数据分析'],[160,'清单核查'],[170,'报表整理'],
-    [180,'独立复核'],[190,'方案起草'],[200,'风险评估'],[210,'综合答复'],
+    [180,'独立复核'],[190,'方案起草'],[200,'风险评估'],[210,'综合答复'],[220,'任务研判'],
   ] as const
   for(const [operationCode,role] of roles) {
     for(const [phaseCode,status] of [[10,'进行中'],[20,'已完成'],[30,'已停止']] as const) {
@@ -92,12 +92,22 @@ test('协作只展示固定分工和阶段，私有流及原消息恢复都拒�
     }
   }
   const start={kindCode:50,operationCode:150,phaseCode:10}
-  for(const row of [{...start,operationCode:'150'},{...start,operationCode:220},{...start,phaseCode:'10'},
+  for(const row of [{...start,operationCode:'150'},{...start,operationCode:250},{...start,phaseCode:'10'},
     {...start,role:'private'},{...start,instruction:'private'},{...start,answer:'private'}]) {
     const seen:ChatProgress[]=[]
     await assert.rejects(readChatStream(chunks(frame(row)+frame(reply)),event=>seen.push(event)))
     assert.deepEqual(seen,[])
     assert.equal(isRecoveryData({statusCode:RecoveryStatus.Working,reply:'',progress:[row]}),false)
+  }
+})
+
+test('本地核算与协作中的只读计算使用不同标签，支持恢复但不虚构模型角色',()=>{
+  for(const operationCode of [230,240] as const) {
+    const event={kindCode:ChatStep.Task,operationCode,phaseCode:20} as const
+    assert.deepEqual(chatData(envelope(event)),event)
+    assert.ok(isRecoveryData({statusCode:RecoveryStatus.Working,reply:'',progress:[event]}))
+    assert.ok(progressText(event).includes('未请求模型')===(operationCode===230))
+    assert.doesNotMatch(progressText(event),/【/u)
   }
 })
 
