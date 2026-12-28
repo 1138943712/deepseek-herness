@@ -65,14 +65,14 @@ const service=()=>chatService(store,'synthetic-only',images,provider)
 
 async function socketCases() {
   const request=globalThis.fetch
-  let calls=0
+  let calls=0, adopted=false
   const first=Promise.withResolvers<void>()
   const finish=Promise.withResolvers<void>()
   globalThis.fetch=async()=>{
     ++calls
     first.resolve()
     await finish.promise
-    const message={role:'assistant',content:JSON.stringify({action:'chat',answer:'模拟已交付',applied:[]})}
+    const message={role:'assistant',content:JSON.stringify({action:'chat',answer:'模拟已交付',applied:[],matched:adopted?[1]:[]})}
     return Response.json({choices:[{message,finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:1}})
   }
   const server=serveMemory(store,images,{chat:'fixture-only'})
@@ -104,6 +104,19 @@ async function socketCases() {
     assert.match(JSON.parse((await action('recover',marker)).body).data.reply,/已送达/u)
     assert.equal((await gateway('/api/v1/agent/recover',{marker,employeeId:'102'})).status,400)
     assert.equal(calls,2)
+    for(const mode of ['skipped','cancel','delivered']) {
+      adopted=mode!=='skipped'
+      const marker=await record('请整理清单，甲17盒，乙29盒。')
+      const uses=()=>store.transaction(binding,async db=>(await db.query(
+        'SELECT template_version FROM app.agent_run JOIN app.memory_use USING(employee_id,event_key) WHERE marker=$1',[marker])).rows)
+      assert.deepEqual(await uses(),[])
+      const chat=await gateway('/api/v1/chat',{marker})
+      assert.equal(chat.status,200,mode)
+      assert.deepEqual(await uses(),[])
+      assert.equal((await action(mode==='cancel'?'cancel':'delivered',marker)).status,200)
+      assert.deepEqual(await uses(),mode==='delivered'?[{template_version:chatTemplateVersion}]:[])
+    }
+    console.info('PASS 自动匹配未采用、取消和待交付均不计次，送达后仅登记实际采用的版本')
     console.info('PASS 套接字取消隔离迟到回执，改图不进恢复队列，已送达不重复回复，拒绝客户端指定员工')
   } finally {
     globalThis.fetch=request
@@ -150,11 +163,13 @@ async function beforeChange() {
   assert.equal((await receipt(marker))?.progress.length,2)
   await worker.tick()
   await store.transaction(binding,async db=>{
-    assert.equal((await db.query('SELECT 1 FROM app.memory_use WHERE event_key=$1',[turn.eventKey])).rowCount,1)
+    assert.equal((await db.query('SELECT 1 FROM app.memory_use WHERE event_key=$1',[turn.eventKey])).rowCount,0)
     const usage=await db.query('SELECT step_no,status_code FROM app.chat_usage WHERE event_key=$1 ORDER BY step_no',[turn.eventKey])
     assert.deepEqual(usage.rows,[1,2,3].map(step_no=>({step_no,status_code:20})))
     assert.ok(await closeRun(db,binding,marker,RunStage.Delivered))
     assert.equal(await closeRun(db,binding,marker,RunStage.Delivered),false)
+    assert.deepEqual((await db.query('SELECT template_version FROM app.memory_use WHERE event_key=$1',[turn.eventKey])).rows,
+      [{template_version:chatTemplateVersion}])
   })
   assert.equal((await read()).checkpoint,null)
   assert.equal((await receipt(marker))?.statusCode,RecoveryStatus.Stopped)

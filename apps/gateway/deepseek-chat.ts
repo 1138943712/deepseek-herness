@@ -6,12 +6,12 @@ import { chatTools, maxChatSteps, proposedCalls, toolRequest, type ToolContext, 
 import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
-export const chatTemplateVersion = 16
+export const chatTemplateVersion = 17
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
 type Context = ToolContext & { imageTools?:readonly ImageTool[]; references?:number }
 export interface Completion extends Usage {
-  answer?: string; image?: ImageCall; tools?: ToolRequest; report?: { target?: ReportTarget }; applied?:number[]
+  answer?: string; image?: ImageCall; tools?: ToolRequest; report?: { target?: ReportTarget }; applied?:number[]; matched?:number[]
 }
 const lookup = [
   '用户询问本会话生图记录、是否完成、进度或原因时，先用原生工具调用 list_recent_images。即使图片数为零也要实际核实，不沿用旧回答。',
@@ -59,11 +59,14 @@ export async function completeChat(key: string, question: string, rules: string[
   if (context?.memory) {
     const {supplied,inquiry}=context.memory
     messages[0].content += '\n' + preferences
-    if (!inquiry && supplied.length) {
-      const indexes=JSON.stringify(supplied)
-      messages[0].content += '\n已核实的偏好 index 为 '+indexes+
-        '。若采用了全部这些偏好，输出示例 '+JSON.stringify({action:'chat',answer:'给用户的完整文字回答',applied:supplied})+
-        '。只允许 action、answer、applied 三个字段。answer 是一个字符串，applied 是数字数组，仅填实际采用的 index，不得使用主题名、版本号、对象或字符串序号。'
+    if (!inquiry && (supplied.length || rules.length)) {
+      const matched=rules.map((_,i)=>i+1)
+      const example={action:'chat',answer:'给用户的完整文字回答',applied:supplied,...rules.length ? {matched} : {}}
+      if(supplied.length) messages[0].content+='\n工具已核实的偏好 index 为 '+JSON.stringify(supplied)+'，填入 applied。'
+      if(rules.length) messages[0].content+='\n系统自动提供的“本轮适用偏好”按数组从 1 编号，填入 matched。'+
+        '这组序号与工具 index 分开。没有调用工具时 applied 必须是空数组。'
+      messages[0].content+='\n若采用了全部这些偏好，输出示例 '+JSON.stringify(example)+
+        '。只允许示例中的字段。answer 是字符串，序号用数字数组，仅填实际采用的项，未采用填 []。不得使用主题名、版本号或字符串序号。'
     }
   } else if (trace?.length) {
     messages[0].content = followUp
@@ -98,11 +101,16 @@ export async function completeChat(key: string, question: string, rules: string[
     }
     let value:unknown
     try { value=JSON.parse(content) } catch {return result}
-    if (!(fields(value,['action','answer','applied']) || fields(value,['action','answer'])) ||
-      value.action!=='chat' || typeof value.answer!=='string' || blockedChat(value.answer,key)) return result
+    if (!record(value) || !Object.hasOwn(value,'answer') || value.action!=='chat' ||
+      Object.keys(value).some(k=>!['action','answer','applied','matched'].includes(k)) ||
+      typeof value.answer!=='string' || blockedChat(value.answer,key)) return result
     const indexes=value.applied===undefined?[]:value.applied
+    const matched=value.matched===undefined?[]:value.matched
     if (!Array.isArray(indexes) || indexes.length>6 || new Set(indexes).size!==indexes.length
-      || indexes.some(n=>!supplied.includes(n))) return result
+      || indexes.some(n=>!supplied.includes(n)) || !Array.isArray(matched)
+      || matched.length>rules.length || new Set(matched).size!==matched.length
+      || matched.some(n=>!Number.isInteger(n) || n<1 || n>rules.length)) return result
+    if(matched.length) result.matched=matched
     result.answer=value.answer
     if (indexes.length) result.applied=indexes
     return result

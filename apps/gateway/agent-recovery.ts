@@ -96,7 +96,7 @@ export async function dispatch(db:PoolClient,turn:Turn,step:number) {
   if(result.rowCount!==1) throw Error('任务已停止或执行权已失效')
 }
 
-interface Outcome {answer?:string; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
+interface Outcome {answer?:string; used?:Reference[]; template?:number; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
 /** 计量、只读工具回执和下一步一起提交，绝不在模型调用期间持锁。 */
 export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:number,out:Outcome) {
   const lease=turn.lease
@@ -106,7 +106,9 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
   const data:Data={refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
-  const saved=context(binding,eventKey,lease.revision,next).seal(out.answer??data)
+  // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
+  const payload=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
+  const saved=context(binding,eventKey,lease.revision,next).seal(payload??data)
   const result=await db.query(`UPDATE app.agent_run r SET stage_code=$5,step_no=$6,budget_ms=$7,checkpoint=$8,
       progress=progress || $9::jsonb,changed_at=clock_timestamp(),
       recover_until=CASE WHEN resumed_at IS NULL THEN clock_timestamp()+s.recovery_hours*interval '1 hour' ELSE recover_until END,
@@ -120,8 +122,27 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
 }
 
 const clear=`checkpoint=NULL,execution_id=NULL,lease_until=NULL,changed_at=clock_timestamp()`
+function delivery(binding:Binding,row:Row) {
+  const item=context(binding,row.event_key,row.memory_revision,row.step_no).open(row.checkpoint)
+  if(typeof item==='string') return {answer:item,used:[],template:1}
+  if(!fields(item,['answer','used','template']) || typeof item.answer!=='string' || !positive(item.template)
+      || !isData({refs:item.used})) throw Error('恢复结果格式有误')
+  return {answer:item.answer,used:item.used as Reference[],template:item.template}
+}
+
 export async function closeRun(db:PoolClient,binding:Binding,marker:string,
   stage:typeof Stage.Cancelled|typeof Stage.Delivered|typeof Stage.Unconfirmed|typeof Stage.Invalidated,owner?:string) {
+  if(stage===Stage.Delivered) {
+    const memory=memoryStore(db,binding.employeeId,randomUUID())
+    await memory.lock()
+    const {rows:[row]}=await db.query<Row & {session_key:string}>('SELECT '+columns+`,session_key FROM app.agent_run r
+      JOIN app.memory_event e USING(employee_id,event_key)
+      WHERE employee_id=$1 AND marker=$2 AND auth_version=$3 AND stage_code=30 FOR UPDATE OF r`,
+      [binding.employeeId,marker,binding.version])
+    if(!row || row.expired || owner || row.memory_revision!==await activeRevision(db,binding.employeeId)) return false
+    const {used,template}=delivery(binding,row)
+    for(const ref of used) await memory.adopt({eventKey:row.event_key,sessionKey:row.session_key},ref,template)
+  }
   const result=await db.query(`UPDATE app.agent_run SET stage_code=$3,`+clear+`
     WHERE employee_id=$1 AND marker=$2 AND auth_version=$4 AND ($5::uuid IS NULL OR execution_id=$5)
       AND (stage_code=30 AND $3::smallint IN (40,50) OR stage_code IN (10,20) AND $3::smallint<>40)`,
@@ -152,9 +173,7 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string):P
     else if(row.memory_revision!==await activeRevision(db,binding.employeeId)) reply='记忆已变化，本轮已停止。'
     else if(row.stage_code===Stage.WaitingDelivery) {
       try {
-        const answer=context(binding,row.event_key,row.memory_revision,row.step_no).open(row.checkpoint)
-        if(typeof answer!=='string') throw Error('恢复结果格式有误')
-        reply=answer
+        reply=delivery(binding,row).answer
         statusCode=RecoveryStatus.Completed
       } catch {
         await db.query('UPDATE app.agent_run SET stage_code=80,'+clear+' WHERE employee_id=$1 AND marker=$2 AND stage_code=30',

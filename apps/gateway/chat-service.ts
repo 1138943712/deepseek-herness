@@ -144,6 +144,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const query = agentTools(images,binding,turn,focusKey,known)
     const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
+    const directMemory=known.length && !focusKey && !agent.names.length && !requiresImageEvidence(text,true)
+      ? {topics:[],indexes:[],supplied:[],inquiry:false} : undefined
     // 视觉结果直接交给用户，不回流为工具指令、对话历史或长期记忆。
     async function observe(read:(db:PoolClient,signal:AbortSignal)=>Promise<string|Buffer[]>) {
       const bytes = await store.transaction(binding,async db=>{
@@ -198,7 +200,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
           () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),
-            memory:query.memoryAccess(),follow:!!focusKey,imageTools:turn.lease ? [] : agent.names,
+            memory:query.memoryAccess()??directMemory,follow:!!focusKey,imageTools:turn.lease ? [] : agent.names,
             references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
         result = {inputTokens:null, outputTokens:null}
@@ -223,8 +225,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         // 跳过必要查询的直答不能进入历史，更不能执行写工具。
         const answer=guard ? query.report() : result.report ? query.report(result.report.target) : result.answer
         if(answer) {
-          if(!guard && result.applied?.length) await query.adopt(db,result.applied)
-          await persistStep(db,turn,step,remaining(),{answer})
+          const used=guard ? [] : query.used(result.applied,result.matched)
+          signal.throwIfAborted()
+          if(!lease && used.length) await query.adopt(db,result.applied,result.matched)
+          await persistStep(db,turn,step,remaining(),{answer,used,template:chatTemplateVersion})
+          signal.throwIfAborted()
           return {answer}
         }
         // 图片动作沿用原有单据的防重和计量机制，绝不从聊天断点再次提交。

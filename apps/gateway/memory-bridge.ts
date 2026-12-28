@@ -118,7 +118,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         }
       } else {
         const inquiry=!!chat && isMemoryInquiry(text)
-        ticket.refs=direct || selected || inquiry ? [] : (await memory.recall(event,text,analysis)).map(ref)
+        ticket.refs=direct || selected || inquiry ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
           const omitHistory=inquiry || ignoresMemory(text) || (analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)

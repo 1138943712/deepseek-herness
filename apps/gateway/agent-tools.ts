@@ -60,8 +60,19 @@ export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:T
       throw error
     }
   }
-  async function adopt(db:PoolClient,indexes:readonly number[]=[]) {
-    if (!ended && memoryAccess()) await preferences.adopt(preferenceReader(db,binding.employeeId),indexes,chatTemplateVersion)
+  function used(indexes:readonly number[]=[],matched:readonly number[]=[]):Reference[] {
+    if(ended || memoryAccess()?.inquiry) return []
+    const refs=preferences.refs()
+    const supplied=memoryAccess()?.supplied??[]
+    if(new Set(indexes).size!==indexes.length || indexes.some(n=>!supplied.includes(n) || !refs[n-1])
+       || new Set(matched).size!==matched.length || matched.some(n=>!Number.isInteger(n) || !known[n-1]))
+      throw Error('使用了本轮未核实的偏好')
+    return [...indexes.map(n=>refs[n-1]),...matched.map(n=>known[n-1])]
+      .map(({memoryId,versionNo})=>({memoryId,versionNo}))
   }
-  return {access,memoryAccess,run,checkpoint,restore,adopt,report:image.report,focus:image.focus}
+  async function adopt(db:PoolClient,indexes:readonly number[]=[],matched:readonly number[]=[]) {
+    const store=preferenceReader(db,binding.employeeId)
+    for(const ref of used(indexes,matched)) await store.adopt(turn,ref,chatTemplateVersion)
+  }
+  return {access,memoryAccess,run,checkpoint,restore,adopt,used,report:image.report,focus:image.focus}
 }
