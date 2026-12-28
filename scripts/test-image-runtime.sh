@@ -78,6 +78,10 @@ DO $$ BEGIN
       HAVING array_agg(e.kind_code ORDER BY e.step_no,e.kind_code)=ARRAY[50,80,190,50,80,180]::smallint[]
         AND min(e.step_no)=2 AND max(e.step_no)=3
   ) THEN RAISE EXCEPTION '同批两个异常未按原请求序号分别记录'; END IF;
+  IF (SELECT count(*) FROM app.agent_step_event WHERE kind_code=250)<5 OR EXISTS (
+    SELECT FROM app.agent_step_event e JOIN app.chat_usage u USING(employee_id,event_key)
+      WHERE e.kind_code=250
+  ) THEN RAISE EXCEPTION '本地核算事件缺失或产生了模型计量'; END IF;
 END $$;
 SQL
   exit 0

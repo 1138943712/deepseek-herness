@@ -160,11 +160,12 @@ async function journey(owner:Account,other:Account) {
   assert.match((await run(foreign)).answer,/提供完整清单/u)
   const detached=await prepare(owner,'按习惯整理')
   assert.match((await run(detached)).answer,/提供完整清单/u)
-  const b=await run(await prepare(owner,'再加丙8盒',session),'get_task_context','aggregate_data','finish')
+  const b=await run(await prepare(owner,'再加丙8盒',session))
   assert.match(b.answer,/合计54盒/u)
-  assert.doesNotMatch(JSON.stringify(b.requests),/这次先给汇总/u)
-  const c=await run(await prepare(owner,'乙改成27盒',session),'aggregate_data','finish')
+  assert.equal(b.requests.length,0)
+  const c=await run(await prepare(owner,'乙改成27盒',session))
   assert.match(c.answer,/合计52盒/u)
+  for(const result of [b,c]) assert.ok(result.progress.some(event=>event.kindCode===ChatStep.Task && event.operationCode===230))
   const habit=await prepare(owner,'按习惯整理',session)
   const d=await run(habit,'list_personal_preferences','aggregate_data','finish')
   assert.equal(d.answer,'甲17盒，乙27盒，丙8盒。\n合计52盒。')
@@ -205,9 +206,9 @@ async function boundaries(owner:Account) {
   await run(reset,'aggregate_data','finish')
   const added=await next('再加甲1件')
   assert.deepEqual(added.turn.sources?.map(s=>s.eventId),[reset.input.eventId])
-  const result=await run(added,'get_task_context','aggregate_data','finish')
+  const result=await run(added)
   assert.equal(result.answer,'合计5件。\n丁4件，甲1件。')
-  assert.doesNotMatch(JSON.stringify(result.requests),/乙29盒|甲17盒/u)
+  assert.equal(result.requests.length,0)
   const exclusive=await next('只看本条消息，整理订单。')
   assert.deepEqual(exclusive.turn.sources,[])
   assert.match((await run(exclusive)).answer,/提供完整清单/u)
@@ -237,8 +238,9 @@ async function resume(owner:Account) {
   for(const variant of ['normal','edited','removed','session','temporary','cancelled','badReceipt']) {
     const original=await prepare(owner,first)
     await run(original,'aggregate_data','finish')
-    const job=await prepare(owner,'再加丙8盒',original.input.sessionId)
-    const mock=model('get_task_context','aggregate_data','finish')
+    // 普通追加已走本地。附带制表仍使用模型，首步读取原始清单后中断。
+    const job=await prepare(owner,'再加丙8盒，生成表格',original.input.sessionId)
+    const mock=model('get_task_context','aggregate_data','generate_table','finish')
     await interrupt(job,mock)
     const {eventId}=original.input
     if(variant==='removed') inputs.set(eventId,null)
@@ -270,7 +272,7 @@ async function resume(owner:Account) {
       mock.verify()
       assert.equal(mock.requests[1].messages.at(-1)?.tool_call_id,'call_1')
       assert.match(mock.requests[1].messages.at(-1)?.content??'',/丙/u)
-      assert.match((await delivered(job,3)).reply,/合计54盒/u)
+      assert.match((await delivered(job,4)).reply,/合计54盒/u)
     } else {
       assert.equal(mock.requests.length,1)
       assert.equal((await receipt(job))?.statusCode,RecoveryStatus.Stopped,variant)
@@ -350,7 +352,7 @@ async function sockets(owner:Account) {
     res.end(JSON.stringify({code:200,message:'已核对',data}))
   })()).listen('/run/relay/agent.sock')
   await once(source,'listening')
-  const mock=model('aggregate_data','finish','aggregate_data','finish','aggregate_data','finish','calculate','finish')
+  const mock=model('aggregate_data','finish','calculate','finish')
   let active=mock
   globalThis.fetch=(url,init)=>active.request(url,init)
   const images=imageApi(owner.store,()=>assert.fail('禁止生图'))
@@ -371,9 +373,11 @@ async function sockets(owner:Account) {
       input={text,sessionId,eventId:randomUUID()}
       assert.equal((await gateway('/turn',{...input,pureText:true,recoveryVersion:3,marker})).status,204)
       const stream:unknown[]=[]
+      const previousRequests=mock.requests.length
       const reply=await gateway('/api/v1/chat',{marker},undefined,event=>stream.push(event))
       assert.equal(reply.status,200)
       assert.ok(JSON.parse(reply.body).data.reply.includes(expected))
+      assert.equal(mock.requests.length-previousRequests,text===first || text.startsWith('计算')?2:0)
       const receipt=await gateway('/api/v1/agent/recover',{marker})
       assert.deepEqual(JSON.parse(receipt.body).data.progress,stream)
       assert.equal((await gateway('/api/v1/agent/delivered',{marker})).status,200)

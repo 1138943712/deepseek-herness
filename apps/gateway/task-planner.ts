@@ -70,6 +70,15 @@ export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,
     return !!access && (access.topics.includes('order') && policy.tools.list_personal_preferences ||
       access.indexes.length>0 && policy.tools.get_preference)
   }
+  /** 复用已解析的行和必要工具。没有明确计算意图、要查询偏好或已开始模型步骤时保留原流程。 */
+  function local() {
+    if(batches.length || teamInstruction(question)!==undefined || task.clarify || task.awaitingDuplicate ||
+      task.resolvedDuplicate || /习惯|偏好|惯例|记忆/u.test(question) || needsPreference()) return false
+    if(!required.includes('aggregate_data') ||
+      required.some(name=>!policy.tools[name] || name!=='aggregate_data' && name!=='sort_filter')) return false
+    return task.intent==='update' || opts.sort || opts.filter.length>0 || opts.summaryOnly ||
+      !opts.summaryFirst && !opts.detailsFirst && /合计|总计|总数|总量|汇总|求和|相加|共多少|共几/u.test(question)
+  }
   async function decide(signal:AbortSignal,request:typeof fetch):Promise<Decision> {
     const {local,prefs}=registry()
     const tools=[...definitions(local),...definitions(prefs)]
@@ -164,5 +173,5 @@ export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,
     const result=check(answer)
     return {...result,used:result.verified && order()?query.taskOrder():[]}
   }
-  return {prepare,decide,pending,needsPreference,execute,restore,adjust,deliver,checkpoint:()=>batches}
+  return {prepare,decide,pending,needsPreference,local,execute,restore,adjust,deliver,checkpoint:()=>batches}
 }

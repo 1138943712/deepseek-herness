@@ -40,6 +40,44 @@ export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agen
   }
   const context={store,turn,key,request,signal,remaining,progress}
   if(useTeam(context,planner)) return runTeamTask(context,planner)
+  if(turn.recoveryVersion===3 && turn.source && turn.verifySource && !turn.selected &&
+      start===1 && lease.checkpoint===undefined && planner.local()) {
+    signal.throwIfAborted()
+    await turn.verifySource()
+    const result=await store.transaction(binding,async db=>{
+      await lock(db)
+      if(!await current(db)) throw new UnverifiedTask()
+      // 断电接管、重复执行或有旧模型登记时不能另算一份答复。整轮本地完成不写模型用量。
+      const owned=await db.query(`SELECT 1 FROM app.agent_run
+        WHERE employee_id=$1 AND event_key=$2 AND execution_id=$3 AND auth_version=$4 AND marker=$5
+          AND stage_code=10 AND step_no=1 AND lease_until>clock_timestamp() AND recover_until>clock_timestamp()
+        FOR UPDATE`,[employeeId,eventKey,lease.owner,binding.version,lease.marker])
+      if(owned.rowCount!==1) throw Error('任务已停止或执行权已失效')
+      const prior=await db.query('SELECT 1 FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2 LIMIT 1',
+        [employeeId,eventKey])
+      if(prior.rowCount!==0) throw new UnverifiedTask()
+      signal.throwIfAborted()
+      if(!remaining()) throw new UnverifiedTask()
+      const now=performance.now()
+      // 仍使用原有工具注册、权限校验与超时机制，内部调用号只在本轮内使用。
+      const calls=planner.pending().map(name=>({id:'local_'+name,name}))
+      const notes:{kind:AgentStepKind;tool?:string;elapsed?:number}[]=[]
+      const {events}=await planner.execute(db,calls,signal,(kind,tool,elapsed)=>notes.push({kind,tool,elapsed}))
+      const final=planner.deliver('')
+      if(!final.verified || planner.pending().length || planner.needsPreference()) throw new UnverifiedTask()
+      for(const row of notes) await recordAgentStep(db,eventKey,start,row.kind,row.elapsed,row.tool)
+      await recordAgentStep(db,eventKey,start,'local_result',performance.now()-now)
+      events.push(taskEvent(80),taskEvent(230))
+      signal.throwIfAborted()
+      const budget=remaining()
+      if(!budget) throw new UnverifiedTask()
+      await persistStep(db,turn,start,budget,{answer:final.answer,used:final.used,template:taskTemplateVersion,events})
+      return {answer:final.answer,events}
+    })
+    signal.throwIfAborted()
+    for(const event of result.events) progress?.(event)
+    return result.answer
+  }
   for(let step=start;step<=policy.maxSteps;step++) {
     signal.throwIfAborted()
     lease.step=step
