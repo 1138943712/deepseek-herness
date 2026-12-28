@@ -7,6 +7,8 @@ import { chatService,registerUsage,type Turn } from '../../apps/gateway/chat-ser
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { memoryStore,digest } from '../../apps/gateway/memory-store.ts'
 import { createStore,type Store,type Binding } from '../../apps/gateway/store.ts'
+import { readAgentPolicy } from '../../apps/gateway/agent-settings-runtime.ts'
+import { briefConstraints } from '../../apps/gateway/team-constraints.ts'
 import { localTasks } from './task-local-db.ts'
 import { teamTasks } from './team-task-db.ts'
 import { RecoveryStatus,RunStage } from '../../packages/contracts/agent-recovery.ts'
@@ -24,8 +26,9 @@ async function account(store:Store) {
   return {store,binding}
 }
 
-async function setup({store,binding}:Account,topic:string,explicit=true) {
-  const sessionId=randomUUID(),eventId=randomUUID(),marker=randomUUID()
+async function setup({store,binding}:Account,topic:string,explicit=true,
+  limits?:{sessionId:string;eventId:string;maxSteps:number}) {
+  const sessionId=limits?.sessionId??randomUUID(),eventId=limits?.eventId??randomUUID(),marker=randomUUID()
   const text=explicit?'多智能体协作：'+topic:topic
   const input={sessionId,eventId,text}
   const eventKey=digest('chat',sessionId,eventId)
@@ -35,6 +38,7 @@ async function setup({store,binding}:Account,topic:string,explicit=true) {
     const memory=memoryStore(db,binding.employeeId,randomUUID())
     await memory.lock()
     assert.ok(await memory.claim(turn))
+    if(limits) turn.policy={...await readAgentPolicy(db),maxSteps:limits.maxSteps}
     return createRun(db,turn,marker,input)
   })
   const read=()=>store.transaction(binding,db=>readReceipt(db,binding,marker))
@@ -52,7 +56,7 @@ async function setup({store,binding}:Account,topic:string,explicit=true) {
   return {turn,eventKey,input,marker,worker,read,expire,usage}
 }
 
-function reply(answer:string) {
+function reply(answer:unknown) {
   return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({answer})},finish_reason:'stop'}],
     usage:{prompt_tokens:10,completion_tokens:4}})
 }
@@ -62,6 +66,7 @@ async function briefs(owner:Account,other:Account) {
   for(const mode of ['normal','restart','changed','cancel']) {
     const question='给松林书社制定读书会方案和风险应对'
     const job=await setup(owner,question)
+    const constraints=briefConstraints(question)
     let active=0,peak=0
     const requests:string[]=[]
     const request:typeof fetch=async(_,init)=>{
@@ -70,11 +75,15 @@ async function briefs(owner:Account,other:Account) {
       assert.equal(body.tools,undefined)
       assert.equal(body.messages.length,2)
       const prompt=JSON.parse(body.messages[1].content)
+      if(index===4) {
+        assert.deepEqual(prompt,{question,constraints,draft:'合成终稿'})
+        return reply(['pass',constraints.clauses.map((_,i)=>[i+1,'ok']),''])
+      }
       if(index===3) {
-        assert.deepEqual(prompt,{question,plan:'合成策划',risks:'合成风险'})
+        assert.deepEqual(prompt,{question,constraints,plan:'合成策划',risks:'合成风险'})
         return reply('合成终稿')
       }
-      assert.deepEqual(prompt,{question})
+      assert.deepEqual(prompt,{question,constraints})
       peak=Math.max(peak,++active)
       await setImmediate()
       active--
@@ -108,9 +117,9 @@ async function briefs(owner:Account,other:Account) {
       }
     }
     assert.equal(peak,2)
-    assert.equal(requests.length,3)
+    assert.equal(requests.length,4)
     assert.equal((await job.read())?.reply,'合成终稿')
-    assert.deepEqual(await job.usage(),[[26,20],[27,20],[28,20]])
+    assert.deepEqual(await job.usage(),[[26,20],[27,20],[28,20],[30,20]])
     assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
     assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
   }
@@ -151,9 +160,11 @@ async function autonomous(owner:Account,other:Account) {
     assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,roster.marker,RunStage.Delivered)))
   }
   const question='星河书屋想举办读书分享会，场地紧张且志愿者有限，请制定一份实施计划，说明怎样安排更稳妥，写出星河书屋全名。'
-  for(const mode of ['single','review','parallel','bad','restart','changed']) {
+  for(const mode of ['single','review','parallel','bad','restart','changed','handoff','invalid','clarify','unsafe','conflict','singleRestart','changedFinal']) {
     const text=mode==='parallel'?'为青松书社策划一场读书分享会，分为方案和风险应对两节，写出青松书社全名。':question
     const job=await setup(owner,text,false)
+    const constraints=briefConstraints(text)
+    const direct=mode==='single' || mode==='singleRestart'
     const messages:string[]=[]
     const request:typeof fetch=async(_,init)=>{
       const body=JSON.parse(String(init?.body))
@@ -161,9 +172,19 @@ async function autonomous(owner:Account,other:Account) {
       assert.equal(body.messages.length,2)
       assert.equal(body.tool_choice,'none')
       assert.equal(body.tools,undefined)
-      assert.deepEqual(JSON.parse(messages[index-1]),index===3?{question:text,plan:'提案',risks:'风险'}:{question:text})
+      const payload=JSON.parse(messages[index-1])
+      if(index===(direct?2:4)) {
+        assert.deepEqual(payload,{question:text,constraints,draft:direct?'提案':'最终方案'})
+        const checks=constraints.clauses.map((_,i)=>[i+1,i===0?'fixed':'ok'])
+        if(mode==='invalid') return reply(['pass',[],''])
+        if(mode==='clarify') return reply(['clarify',[[1,'conflict'],...checks.slice(1)],''])
+        if(mode==='unsafe') return reply(['pass',[[1,'ok'],...checks.slice(1)],''])
+        if(mode==='conflict') return reply(['repair',checks,'星河书屋阅读与文化发展中心'])
+        return reply(['repair',checks,constraints.names[0]+'活动方案'])
+      }
+      assert.deepEqual(payload,index===3?{question:text,constraints,plan:'提案',risks:'风险'}:{question:text,constraints})
       if(index===1 && mode!=='parallel') {
-        const answer=mode==='bad'?['grant','额外权限']:[mode==='single'?'single':'review','提案']
+        const answer=mode==='bad'?['grant','额外权限']:[direct?'single':'review','提案']
         return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({answer})},finish_reason:'stop'}],
           usage:{prompt_tokens:12,completion_tokens:9}})
       }
@@ -178,35 +199,82 @@ async function autonomous(owner:Account,other:Account) {
       assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
       continue
     }
-    if(mode==='restart' || mode==='changed') {
-      const code=mode==='restart'?200:220
+    if(mode==='invalid') {
+      await assert.rejects(first.run(job.turn))
+      await job.worker(request).tick()
+      assert.equal(messages.length,4)
+      assert.deepEqual(await job.usage(),[[29,20],[27,20],[28,20],[30,30]])
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+      assert.doesNotMatch((await job.read())?.reply??'',/最终方案|提案/u)
+      continue
+    }
+    if(['restart','changed','handoff','changedFinal','singleRestart'].includes(mode)) {
+      const code=mode==='handoff'||mode==='changedFinal'?210:mode==='restart'?200:220
       await assert.rejects(first.run(job.turn,e=>{
         if(e.kindCode===50 && e.operationCode===code && e.phaseCode===20) throw Error('模拟决策后中断')
       }),/模拟决策后中断/u)
-      if(mode==='changed') job.input.text='已经替换'
+      if(mode==='changed' || mode==='changedFinal') job.input.text='已经替换'
       await job.expire()
       await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
-      if(mode==='changed') {
+      if(mode==='changed' || mode==='changedFinal') {
         assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
-        assert.equal(messages.length,1)
+        assert.equal(messages.length,mode==='changedFinal'?3:1)
         continue
       }
     } else await first.run(job.turn)
-    const chain=mode==='parallel'?[26,27,28]:mode==='single'?[29]:[29,27,28]
+    const chain=mode==='parallel'?[26,27,28,30]:direct?[29,30]:[29,27,28,30]
     assert.equal(messages.length,chain.length)
     assert.deepEqual(await job.usage(),chain.map(n=>[n,20]))
     const own=await job.read()
-    assert.equal(own?.reply,mode==='single'?'提案':'最终方案')
+    assert.ok(own)
+    const withheld=['unsafe','conflict','clarify'].includes(mode)
+    if(withheld) {
+      assert.doesNotMatch(own.reply,/提案|最终方案|文化发展中心/u)
+      assert.match(own.reply,/确认|核实/u)
+    } else assert.equal(own.reply,constraints.names[0]+'活动方案')
+    assert.equal(own.progress.filter(e=>e.kindCode===50 && e.operationCode===250).length,1)
+    assert.deepEqual(own.progress.slice(-2),[260,withheld?290:280].map(operationCode=>({kindCode:50,operationCode,phaseCode:20})))
     assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
     assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
   }
-  console.info('PASS 自主协作、首稿直答、按需独立评估、中断接管与消息改写停发，异常协议不回落重发')
+  console.info('PASS 两步与四步校验、逐条修正和本地拒绝，校验前双进程接管、改写停发、异常不交付草稿')
+}
+
+// 同号双账号并发，首稿和复核都只能看到各自的约束。一步预算不能回落未经复核的聊天。
+async function limitsAndIsolation(a:Account,b:Account) {
+  for(const maxSteps of [1,2,3]) {
+    const limits={sessionId:randomUUID(),eventId:randomUUID(),maxSteps}
+    await Promise.all([a,b].map(async(owner,i)=>{
+      const name=i?'远帆书屋':'青竹书社'
+      const question='为'+name+'策划读书会方案和风险应对，写出'+name+'全名。'
+      const constraints=briefConstraints(question)
+      const job=await setup(owner,question,false,limits)
+      const draft=name+'活动安排与风险应对'
+      let calls=0
+      const output=await job.worker(async(_,init)=>{
+        const body=JSON.parse(String(init?.body))
+        const data=JSON.parse(body.messages[1].content)
+        calls++
+        assert.deepEqual(data,calls===1?{question,constraints}:{question,constraints,draft})
+        return calls===1 ? reply(['review',draft]):reply(['pass',constraints.clauses.map((_,n)=>[n+1,'ok']),''])
+      }).run(job.turn)
+      if(maxSteps===1) assert.match(output,/上限/u)
+      else assert.equal(output,draft)
+      assert.equal(calls,maxSteps===1?0:2)
+      assert.deepEqual(await job.usage(),calls?[[29,20],[30,20]]:[])
+      const other=i?a:b
+      assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
+      assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+    }))
+  }
+  console.info('PASS 同号并发文字角色、原话约束和校验回执双向隔离，预算一至三次不绕过校验')
 }
 
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
   await autonomous(b,a)
+  await limitsAndIsolation(a,b)
   await teamTasks(a,b)
   await localTasks(a,b)
   for(const {store,binding} of [a,b])

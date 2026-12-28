@@ -127,7 +127,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         const policy=memoryDirectives(text)
         const inquiry=!!chat && policy.inquiry
         const limits=chat && recoveryVersion===3 ? await readAgentPolicy(db) : undefined
-        const natural=!!(chat && limits && limits.maxSteps>=3 && pureText && isAgentMarker({marker}) &&
+        const natural=!!(chat && limits && pureText && isAgentMarker({marker}) &&
           !selected && !direct && !items.length && autoBriefRoute(choice.instruction))
         ticket.refs=natural || team || direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {

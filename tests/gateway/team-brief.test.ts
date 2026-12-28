@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { briefConstraints } from '../../apps/gateway/team-constraints.ts'
 import { teamInstruction } from '../../apps/gateway/team-instruction.ts'
 import { localNotice } from '../../apps/gateway/chat-service.ts'
 import { writeBrief } from '../../apps/gateway/team-brief.ts'
@@ -16,7 +17,7 @@ const options=(content:string):TeamModelOptions=>({
     assert.equal(body.tool_choice,'none')
     assert.equal(body.tools,undefined)
     assert.deepEqual(body.messages.map((m:{role:string})=>m.role),['system','user'])
-    assert.deepEqual(JSON.parse(body.messages[1].content),{question})
+    assert.deepEqual(JSON.parse(body.messages[1].content),{question,constraints:briefConstraints(question)})
     return Response.json({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]})
   },
 })

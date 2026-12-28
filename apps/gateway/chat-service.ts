@@ -1,9 +1,8 @@
 import { teamRuntime } from './team-runtime.ts'
 import { rosterInput } from './task-context.ts'
 import { autoBriefRoute } from './team-route.ts'
-import { runAssessment } from './team-auto.ts'
+import { runWriting } from './team-writing.ts'
 import { teamInstruction } from './team-instruction.ts'
-import { runBrief } from './team-brief.ts'
 import { runTask } from './task-agent.ts'
 import { recordAgentStep } from './agent-settings-runtime.ts'
 import { UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, settleRunStop, type AgentLease } from './agent-recovery.ts'
@@ -156,16 +155,15 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const brief=teamInstruction(text)
     if(brief!==undefined && !turn.task) {
       if(!turn.lease || turn.recoveryVersion!==3) return '当前会话不支持协作，请刷新页面后再试。'
-      return runBrief({store,turn,key,request,signal,remaining,progress},brief)
+      return runWriting({store,turn,key,request,signal,remaining,progress},brief,'manual')
     }
     // 只在工作区已核验原话且不需要记忆、图片或历史来源时进入自动文字分工。
     if(!turn.task && turn.lease && turn.recoveryVersion===3 && turn.verifySource && turn.source && turn.omitHistory &&
       !turn.refs.length && !turn.sources?.length && !turn.prior && !turn.taskData && !turn.selected &&
-      !turn.additional?.length && !turn.aspectRatio && turn.policy && turn.policy.maxSteps>=3) {
+      !turn.additional?.length && !turn.aspectRatio && turn.policy) {
       const route=autoBriefRoute(text)
       const context={store,turn,key,request,signal,remaining,progress}
-      if(route==='parallel') return runBrief(context,text,true)
-      if(route==='assess') return runAssessment(context)
+      if(route) return runWriting(context,text,route)
     }
     const textOnly = lookupPolicy(text)==='disabled'
     const noPrior=memoryDirectives(text).discardHistory

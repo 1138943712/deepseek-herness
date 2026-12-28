@@ -1,3 +1,4 @@
+import type { ConstraintIndex } from './team-constraints.ts'
 import { retryRead } from './task-read.ts'
 import { isAgentPolicy, type AgentPolicy } from '../../packages/contracts/agent-settings.ts'
 import { readAgentPolicy,recordAgentStep } from './agent-settings-runtime.ts'
@@ -151,14 +152,18 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
 }
 
 /** 只允许同一执行者领取未登记的下一步。必须与 chat_usage 的唯一登记在同一短事务中。 */
-export async function dispatch(db:PoolClient,turn:Turn,step:number,started:ChatProgress[]=[]) {
+export async function dispatch(db:PoolClient,turn:Turn,step:number,started:ChatProgress[]=[],index?:ConstraintIndex) {
   const lease=turn.lease
   if(!lease) return
+  // 文字任务首批请求与约束索引同时登记。仅保存原文区间，已登记的批次不能重发。
+  if(index && step!==1) throw new UnverifiedTask()
+  const sealed=index?context(turn.binding,turn.eventKey,lease.revision,step).seal({index}):null
   const result=await db.query(`UPDATE app.agent_run SET stage_code=20,progress=progress || $6::jsonb,
+      checkpoint=coalesce($7::bytea,checkpoint),
       lease_until=clock_timestamp()+$5*interval '1 millisecond',changed_at=clock_timestamp()
     WHERE employee_id=$1 AND event_key=$2 AND execution_id=$3 AND stage_code=10 AND step_no=$4
       AND lease_until>clock_timestamp() AND recover_until>clock_timestamp() AND budget_ms>0`,
-    [turn.binding.employeeId,turn.eventKey,lease.owner,step,(turn.policy?.requestTimeoutMs??45000)+10000,JSON.stringify(started)])
+    [turn.binding.employeeId,turn.eventKey,lease.owner,step,(turn.policy?.requestTimeoutMs??45000)+10000,JSON.stringify(started),sealed])
   if(result.rowCount!==1) throw Error('任务已停止或执行权已失效')
 }
 

@@ -82,6 +82,15 @@ DO $$ BEGIN
     SELECT FROM app.agent_step_event e JOIN app.chat_usage u USING(employee_id,event_key)
       WHERE e.kind_code=250
   ) THEN RAISE EXCEPTION '本地核算事件缺失或产生了模型计量'; END IF;
+  IF (SELECT count(DISTINCT kind_code) FROM app.agent_step_event WHERE kind_code IN (260,270,280,290))<>4
+    OR EXISTS (SELECT FROM app.agent_step_event e
+      LEFT JOIN app.chat_usage u USING(employee_id,event_key,step_no)
+      WHERE (e.kind_code=260 AND (e.step_no<>1 OR u.template_version IS NULL OR u.template_version NOT IN (26,29)))
+         OR (e.kind_code IN (270,280,290) AND (u.template_version IS DISTINCT FROM 30 OR u.status_code<>20)))
+    OR EXISTS (SELECT FROM app.chat_usage u WHERE u.template_version=30 AND u.status_code=20 AND
+      (SELECT count(*) FROM app.agent_step_event e WHERE e.employee_id=u.employee_id AND e.event_key=u.event_key
+       AND e.kind_code IN (270,280,290))<>1)
+  THEN RAISE EXCEPTION '校验审计与模型步骤不一致'; END IF;
 END $$;
 SQL
   exit 0

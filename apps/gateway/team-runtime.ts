@@ -11,6 +11,7 @@ import { memoryStore } from './memory-store.ts'
 import { measureModel } from './monitor-model.ts'
 import type { Store } from './store.ts'
 import { taskEvent } from './task-planner.ts'
+import type { ConstraintIndex } from './team-constraints.ts'
 import { batchFailures } from './team-diagnostics.ts'
 import type { TeamModelOptions, TeamResult } from './team-model.ts'
 
@@ -36,7 +37,7 @@ interface Decision {
 }
 
 /** 一条本人消息只有一个执行者。先在同一事务登记整批，释放锁后并行，所有分支结算后才能交接。 */
-export function teamRuntime({store,turn,key,request,signal,remaining,progress}:TeamContext) {
+export function teamRuntime({store,turn,key,request,signal,remaining,progress}:TeamContext,index?:ConstraintIndex) {
   const {binding,eventKey,lease,policy}=turn
   const employee=binding.employeeId
   if(!lease || !policy || turn.recoveryVersion!==3 || !turn.verifySource || !turn.source || turn.selected) throw new UnverifiedTask()
@@ -49,6 +50,8 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
     if(!lease || !policy) throw new UnverifiedTask()
     const started=jobs.map(job=>taskEvent(job.operation,10))
     const step=previous.length+1
+    const constraints=step===1?index:undefined
+    const fixed=constraints?taskEvent(250):undefined
     if(lease.step!==step || !jobs.length || jobs.length>5 || previous.length+jobs.length>policy.maxSteps)
       throw new UnverifiedTask()
     signal.throwIfAborted()
@@ -63,13 +66,15 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
         row.model_id!==chatModel)) throw new UnverifiedTask()
       for(const [offset,job] of jobs.entries())
         if(!await registerUsage(db,employee,eventKey,job.template,step+offset)) throw new UnverifiedTask()
-      await dispatch(db,turn,step,started)
+      if(fixed) await recordAgentStep(db,eventKey,step,'constraints_saved')
+      await dispatch(db,turn,step,fixed?[fixed,...started]:started,constraints)
       signal.throwIfAborted()
     })
     const replies=await Promise.all(jobs.map(async(job,i)=>{
       const now=performance.now()
       let result:TeamResult<T>
       try {
+        if(i===0 && fixed) progress?.(fixed)
         progress?.(started[i])
         signal.throwIfAborted()
         result=await measureModel(chatModel,'chat',false,()=>job.run(options),r=>!r.failure)

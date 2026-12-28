@@ -1,0 +1,96 @@
+import { isDeepStrictEqual } from 'node:util'
+import { fields, record } from '../../packages/contracts/memory.ts'
+import { UnverifiedTask } from './agent-recovery.ts'
+import { recordAgentStep } from './agent-settings-runtime.ts'
+import { taskEvent } from './task-planner.ts'
+import { unparsedTeamList } from './task-context.ts'
+import { assessBrief, type Decision } from './team-auto.ts'
+import { writeBrief } from './team-brief.ts'
+import { briefConstraints, briefViolations, constraintIndex } from './team-constraints.ts'
+import { checkBrief, validBrief, type QualityDecision } from './team-quality.ts'
+import { teamRuntime, type TeamContext } from './team-runtime.ts'
+
+const plan=26,risk=27,editor=28,assess=29,quality=30
+const outcomes={
+  pass:{event:'quality_pass',operation:270},
+  repair:{event:'quality_repair',operation:280},
+  clarify:{event:'quality_clarify',operation:290},
+} as const
+
+/** 文字协作的两个入口共用交付边界。每次恢复都核对原文区间、已完成的模板链和本人执行权。 */
+export async function runWriting(context:TeamContext,question:string,route:'manual'|'parallel'|'assess') {
+  const {turn,key}=context
+  const {lease,policy,eventKey}=turn
+  if(!lease || !policy || turn.sources?.length || turn.task || turn.refs.length || turn.prior ||
+    turn.taskData || turn.additional?.length || turn.aspectRatio) throw new UnverifiedTask()
+  const decline=teamRuntime(context).decline
+  if(!question) return decline('请在协作指令后说明要完成的任务。','missing_context')
+  if(unparsedTeamList(question)) return decline('无法核实清单，请去掉客户信息或引用，按名称、数量、单位重新提供。','missing_context')
+  if(!validBrief(question,key,4000)) return decline('请去掉图片链接、保留标记或敏感内容后再发起文字协作。','forbidden')
+  if(policy.maxSteps<2 || route==='manual' && policy.maxSteps<4)
+    return decline('当前执行上限不足以完成分工和最终校验，请缩小任务范围或联系管理员。')
+  const constraints=briefConstraints(question)
+  if(!constraints.clauses.length) return decline('请补充需要协作的任务要求。','missing_context')
+  const index=constraintIndex(question,constraints)
+  const {batch}=teamRuntime(context,index)
+  // 自动分工预算不足四次时仅执行起草和校验。不交付未核对的草稿。
+  const first=route==='assess' || policy.maxSteps<4?assess:plan
+  let saved=lease.checkpoint
+  if(lease.step>1 && (!record(saved) || saved.first!==first || !isDeepStrictEqual(saved.index,index)))
+    throw new UnverifiedTask()
+  function checkpoint(data:{plan:string;risks?:string}|{draft:string}) {
+    saved={index,first,...data}
+    return {checkpoint:saved}
+  }
+
+  if(lease.step===1 && first===plan) {
+    await batch<string>([],[
+      {template:plan,operation:190,run:o=>writeBrief(o,plan,question)},
+      {template:risk,operation:200,run:o=>writeBrief(o,risk,question)},
+    ],async([plan,risks],db)=>{
+      if(route==='parallel') await recordAgentStep(db,eventKey,1,'auto_team')
+      return checkpoint({plan,risks})
+    })
+  } else if(lease.step===1) {
+    await batch<Decision>([],[{template:assess,operation:220,run:o=>assessBrief(o,question)}],
+      async([decision],db)=>{
+        if(!decision.review || policy.maxSteps<4) return checkpoint({draft:decision.draft})
+        await recordAgentStep(db,eventKey,1,'auto_team')
+        return checkpoint({plan:decision.draft})
+      })
+  }
+
+  if(lease.step===2 && first===assess && fields(saved,['index','first','plan'])) {
+    const draft=saved.plan
+    if(!validBrief(draft,key,1800) || policy.maxSteps<4) throw new UnverifiedTask()
+    await batch<string>([assess],[{template:risk,operation:200,run:o=>writeBrief(o,risk,question)}],
+      async([risks])=>checkpoint({plan:draft,risks}))
+  }
+  if(lease.step===3) {
+    if(!fields(saved,['index','first','plan','risks']) ||
+      !validBrief(saved.plan,key,1800) || !validBrief(saved.risks,key,1800) || policy.maxSteps<4)
+      throw new UnverifiedTask()
+    const drafts={plan:saved.plan,risks:saved.risks}
+    await batch<string>([first,risk],[
+      {template:editor,operation:210,run:o=>writeBrief(o,editor,question,drafts)},
+    ],async([draft])=>checkpoint({draft}))
+  }
+
+  const step=lease.step
+  const short=step===2 && first===assess
+  if((!short && step!==4) || !fields(saved,['index','first','draft']) ||
+    !validBrief(saved.draft,key,short?1800:12000)) throw new UnverifiedTask()
+  const draft=saved.draft
+  const final=await batch<QualityDecision>(short?[assess]:[first,risk,editor],[
+    {template:quality,operation:260,run:o=>checkBrief(o,question,constraints,draft)},
+  ],async([result],db)=>{
+    // 模型的通过或修订不能覆盖确定性矛盾。挂起的问题只交付本地提示，不展示被拒绝的草稿。
+    const rejected=result.action!=='clarify' && briefViolations(constraints,result.answer).length>0
+    const {event,operation}=outcomes[rejected?'clarify':result.action]
+    await recordAgentStep(db,eventKey,step,event)
+    const answer=rejected?'答复仍与原始要求不符，已隐藏草稿。请确认指定名称、数量和必须遵守的条件。':result.answer
+    return {answer,events:[taskEvent(operation)]}
+  })
+  if(!final) throw new UnverifiedTask()
+  return final
+}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { briefConstraints } from '../../apps/gateway/team-constraints.ts'
 import { autoBriefRoute } from '../../apps/gateway/team-route.ts'
 import { assessBrief } from '../../apps/gateway/team-auto.ts'
 import { allowedImages } from '../../apps/gateway/image-agent.ts'
@@ -64,7 +65,7 @@ test('研判合并首稿，不提供历史、记忆、工具或身份，拒绝�
     assert.equal(body.tool_choice,'none')
     assert.equal(body.tools,undefined)
     assert.equal(body.messages.length,2)
-    assert.deepEqual(JSON.parse(body.messages[1].content),{question})
+    assert.deepEqual(JSON.parse(body.messages[1].content),{question,constraints:briefConstraints(question)})
     assert.equal(res.inputTokens,11)
     assert.equal(res.outputTokens,9)
     if(expected===null) assert.equal(res.diagnostic,'bad_reply')
