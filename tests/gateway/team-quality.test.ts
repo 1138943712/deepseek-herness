@@ -39,7 +39,7 @@ test('独立复核只读原问题、约束和待交付稿，原样通过或在�
     assert.equal(body.tools,undefined)
     assert.deepEqual(body.response_format,{type:'json_object'})
     assert.deepEqual(body.messages.map((m:{role:string})=>m.role),['system','user'])
-    assert.deepEqual(JSON.parse(body.messages[1].content),{question,constraints,draft:candidate,
+    assert.deepEqual(JSON.parse(body.messages[1].content),{question,names:constraints.names,draft:candidate,
       numbered:constraints.clauses.map((clause,i)=>[i+1,clause])})
     assert.doesNotMatch(bodies[0],/旧会话|私有编号|初稿内容|风险稿内容|其他账号|私有注入|quality-mock-only/u)
   }
@@ -54,7 +54,9 @@ test('九条排班要求逐字编号，三种协议示例均可解析，遗漏�
   const first=mock(reply(content({decision:'pass',...checks,answer:''})))
   assert.equal((await checkBrief(first.options,text,terms,corrected)).value?.action,'pass')
   const [system,user]=JSON.parse(first.bodies[0]).messages
-  assert.deepEqual(JSON.parse(user.content),{question:text,constraints:terms,numbered,draft:corrected})
+  assert.deepEqual(JSON.parse(user.content),{question:text,names:terms.names,numbered,draft:corrected})
+  const prior=content({question:text,constraints:terms,numbered,draft:corrected})
+  assert.ok(Buffer.byteLength(user.content)<Buffer.byteLength(prior)-Buffer.byteLength(content(terms.clauses)))
   assert.doesNotMatch(system.content,/林间书社|主持人只能到场半天/u)
   const examples:string[]=system.content.split('\n').filter((line:string)=>line.startsWith('{"decision":'))
   assert.deepEqual(examples.map(line=>JSON.parse(line).decision),['pass','repair','clarify'])
