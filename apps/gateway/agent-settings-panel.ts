@@ -1,50 +1,91 @@
-import { agentSettingsPath, isAgentSettings, type AgentSettings } from '../../packages/contracts/agent-settings.ts'
+import {
+  agentOverviewPath, agentPolicyPath, agentStepCodes, agentStepLabels, agentToolCodes, agentToolLabels,
+  isAgentOverview, isAgentPolicy, type AgentPolicy,
+} from '../../packages/contracts/agent-settings.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
+import { renderDashboard } from './agent-settings-dashboard.ts'
+
+type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
+const params={
+  path:agentPolicyPath,overview:agentOverviewPath,stale:Reason.StaleVersion,
+  steps:agentStepCodes,labels:agentStepLabels,codes:agentToolCodes,tools:agentToolLabels,
+}
+function field(id:NumericField,label:string,min:number,max:number,unit='次') {
+  return `<div><label for="${id}">${label}</label>
+    <div class="input"><input id="${id}" type="number" inputmode="numeric" min="${min}" max="${max}"
+      aria-describedby="${id}-range" step="1" required disabled><span>${unit}</span></div>
+    <small id="${id}-range">${min} 至 ${max}，仅限整数</small></div>`
+}
 
 /** 只在回环入口核实独立管理员会话后返回。管理页不挂载员工 iframe 或私有缓存。 */
 export function adminPanel() {
+  const toggles=Object.entries(agentToolCodes).map(([name,code])=>
+    `<label class="toggle"><input type="checkbox" id="${name}" disabled>${agentToolLabels[code]}</label>`).join('')
   return `<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent 管理 · DeepSeek Harness</title>
 <style>
 *{box-sizing:border-box}
-:root{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17223c;background:#f5f7fb;--line:#dce3ee;--blue:#244ed9;--muted:#596982}
-body,p,h1,h2{margin:0}
-[hidden]{display:none!important}
-header,.brand,.row,.input{display:flex;align-items:center}
+:root{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17223c;background:#f5f7fb;
+  --line:#dce3ee;--blue:#244ed9;--muted:#596982;font-variant-numeric:tabular-nums;scroll-padding:24px}
+body,p,h1,h2,h3{margin:0}
+header,.brand,.row,.input,nav,.toggle{display:flex;align-items:center}
 header{padding:0 16px;background:white;border-bottom:1px solid var(--line);height:52px;gap:16px}
 .brand{font-weight:650;gap:8px}
 svg{color:var(--blue);width:22px;height:22px;flex:none}
 #identity{margin-left:auto;color:var(--muted)}
-button,input{font:inherit;color:inherit;border:1px solid var(--line);background:white;border-radius:8px;padding:8px 16px}
-button{cursor:pointer}
-button:hover:enabled{background:#f1f4fb}
-button:disabled{opacity:.5;cursor:default}
+button,input,select{font:inherit;color:inherit;border:1px solid #c6d1e1;background:white;border-radius:8px;padding:8px 14px}
+button,select,.toggle{cursor:pointer}
+button:hover:enabled,select:hover,.toggle:hover{background:#f1f4fb}
+button:disabled,input:disabled{opacity:.55;cursor:default}
 :focus-visible{outline:3px solid #718ff9;outline-offset:3px}
 #logout{padding:6px 8px;border:0}
-main{max-width:720px;margin:52px auto;padding:0 20px}
+main{max-width:1080px;margin:32px auto;padding:0 20px}
 h1{font-size:26px;line-height:1.3;letter-spacing:-.02em}
-h2{font-size:17px;font-weight:600}
-p{color:var(--muted)}
-h1+p{margin-top:6px}
-form{margin-top:24px;background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 3px 12px #17295005}
-section,footer{padding:22px 26px}
+h2{font-size:18px}
+h3{font-size:16px}
+p,small,#version{color:var(--muted);overflow-wrap:anywhere}
+p,small{font-size:13px}
+small{display:block;margin-top:4px}
+nav,.row,.input{gap:12px}
+nav{flex-wrap:wrap}
+a,#current{color:var(--blue);font-weight:550}
+a{text-underline-offset:5px}
+a:not(:hover){text-decoration:none}
+article,form{margin-top:18px;background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 3px 12px #17295005}
+section,article,footer{padding:20px 24px}
 section+section,footer{border-top:1px solid var(--line)}
-.row{justify-content:space-between;gap:12px;flex-wrap:wrap}
-#current{color:var(--blue);font-weight:600}
-label{display:block;font-weight:550;margin-bottom:8px}
-.input{gap:10px}
-input{width:130px;font-size:16px;font-variant-numeric:tabular-nums}
-#hint{margin-top:14px;font-size:13px}
-#feedback{max-width:100%;overflow-wrap:anywhere}
-#feedback[data-mode=error]{color:#ac2631}
+.row{justify-content:space-between;flex-wrap:wrap}
+.detail{margin-top:18px}
+.metrics,.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:16px;margin:16px 0}
+.metrics{padding:16px;background:#f4f7fc;border-radius:10px}
+.metrics strong{font-size:21px;display:block;overflow-wrap:anywhere}
+label{display:block;font-weight:550;margin-bottom:6px}
+.toggle{gap:10px;margin:0;padding:8px;border-radius:8px;background:#f7f9fc}
+input[type=number]{width:125px;font-size:16px}
+input[type=checkbox]{margin:0;accent-color:var(--blue);width:18px;height:18px}
+.scroll{overflow:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
+caption{text-align:left;font-weight:600;font-size:14px;padding-bottom:6px}
+th,td{text-align:right;padding:7px;border-bottom:1px solid var(--line)}
+th{font-weight:500;color:var(--muted);background:#f5f7fb}
+td:first-child,th:first-child{text-align:left}
+footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #17295008;border-radius:0 0 14px 14px}
+#feedback{flex:1}
+#feedback[data-mode=error],#validation{color:#ac2631}
 #feedback[data-mode=ok]{color:#14654c}
 #save{background:var(--blue);color:white;border-color:transparent;font-weight:600}
 #save:enabled:hover{background:#183fbe}
 .buttons{gap:8px;margin-left:auto}
-@media(max-width:540px){header{gap:10px;padding:0 10px}main{margin:26px auto;padding:0 14px}
-section,footer{padding:18px}h1{font-size:23px}.buttons{width:100%;justify-content:flex-end}}
+@media(max-width:540px){
+  header{gap:10px;padding:0 10px}main{margin:24px auto;padding:0 12px}
+  section,article,footer{padding:16px}h1{font-size:23px}.buttons{width:100%;justify-content:flex-end}
+  .metrics{grid-template-columns:1fr 1fr;padding:12px}.metrics strong{font-size:17px}
+  .grid{grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:12px}
+  .input{gap:5px}input[type=number]{width:96px;padding:7px 8px}nav{gap:10px}
+  .toggle{font-size:13px;padding:7px;gap:6px}
+}
 </style></head>
 <body>
 <header>
@@ -52,17 +93,41 @@ section,footer{padding:18px}h1{font-size:23px}.buttons{width:100%;justify-conten
   <span id="identity">admin</span><button type="button" id="logout">退出</button>
 </header>
 <main>
-  <h1>Agent 管理</h1>
-  <p>管理所有员工工作区的任务恢复策略。</p>
+  <div class="row"><h1>Agent 管理</h1>
+    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#recovery">断点恢复</a></nav>
+  </div>
+  <article id="overview">
+    <div class="row"><div><h2>运行概览</h2><p>最近七天 · 上海时间 · 全部工作区汇总</p></div>
+      <button id="refresh" type="button" disabled>刷新统计</button></div>
+    <p id="loading" role="status">正在加载统计…</p>
+    <div id="dashboard"></div>
+  </article>
   <form id="settings" method="post">
-    <section class="row"><h2>断点自动恢复</h2><span id="current"></span></section>
-    <section>
-      <label for="recoveryHours">恢复有效期</label>
-      <div class="input">
-        <input id="recoveryHours" type="number" inputmode="numeric" aria-describedby="hint" min="1" max="168" step="1" required disabled>
-        <span>小时</span>
+    <section id="execution">
+      <div class="row"><h2>执行策略</h2><span id="version"></span></div>
+      <p>对话模型固定为 deepseek-flash。单次超时不能超过整轮预算。本地复算与修正不消耗模型请求。</p>
+      <div class="grid">
+        ${field('maxSteps','最大模型步数',1,12,'步')}
+        ${field('budgetMs','整轮时间预算',5000,180000,'毫秒')}
+        ${field('requestTimeoutMs','单次请求超时',1000,90000,'毫秒')}
+        ${field('maxTokens','单次最大输出',256,8192,'Token')}
+        ${field('maxCorrections','模型纠错请求上限',0,1)}
+        ${field('maxReplans','重新规划上限',0,2)}
+        ${field('readRetries','只读工具重试上限',0,2)}
       </div>
-      <p id="hint">可填写 1 至 168 的整数，默认 24 小时。修改后仅影响此后首次中断的任务，已中断任务的截止时间保持不变。</p>
+      <p id="validation" role="alert"></p>
+    </section>
+    <section id="tools">
+      <h2>工具与个人记忆</h2>
+      <p>勾选允许使用的工具。员工仍仅可读取本人数据，图片工具只查询已有任务。</p>
+      <div class="grid">${toggles}</div>
+      <label class="toggle"><input id="memoryEnabled" type="checkbox" disabled>允许 Agent 按需检索个人记忆</label>
+      <p>关闭后，个人偏好工具的勾选会保留，重新开启检索后按勾选生效。不会删除已有记忆。</p>
+    </section>
+    <section id="recovery">
+      <div class="row"><h2>断点自动恢复</h2><span id="current"></span></div>
+      <div class="grid">${field('recoveryHours','恢复有效期',1,168,'小时')}</div>
+      <p>默认 24 小时。已中断任务的截止时间保持不变。恢复前将重新核对权限和执行策略。</p>
     </section>
     <footer class="row">
       <p id="feedback" role="status" aria-live="polite">正在加载设置…</p>
@@ -73,11 +138,13 @@ section,footer{padding:18px}h1{font-size:23px}.buttons{width:100%;justify-conten
     </footer>
   </form>
 </main>
-<script>(${mountAdmin.toString()})(${JSON.stringify(agentSettingsPath)},${isAgentSettings.toString()},${Reason.StaleVersion})</script>
+<script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},${renderDashboard.toString()})</script>
 </body></html>`
 }
 
-function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
+function mountAdmin(
+  config:typeof params,valid:typeof isAgentPolicy,validOverview:typeof isAgentOverview,render:typeof renderDashboard,
+) {
   function get<T extends HTMLElement>(id:string, type:new()=>T) {
     const el = document.getElementById(id)
     if (!(el instanceof type)) throw Error('管理页面加载异常')
@@ -86,14 +153,22 @@ function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
   const logout=get('logout',HTMLButtonElement)
   const reload=get('reload',HTMLButtonElement)
   const form=get('settings',HTMLFormElement)
-  const hours=get('recoveryHours',HTMLInputElement)
   const save=get('save',HTMLButtonElement)
   const current=get('current',HTMLElement)
   const feedback=get('feedback',HTMLElement)
+  const version=get('version',HTMLElement)
+  const validation=get('validation',HTMLElement)
+  const refresh=get('refresh',HTMLButtonElement)
+  const dashboard=get('dashboard',HTMLElement)
+  const loading=get('loading',HTMLElement)
+  const memory=get('memoryEnabled',HTMLInputElement)
+  const numbers:NumericField[]=['maxSteps','budgetMs','requestTimeoutMs','maxTokens','maxCorrections','maxReplans','readRetries','recoveryHours']
+  const tools=Object.keys(config.codes)
+  const input=(name:string)=>get(name,HTMLInputElement)
   const session = new AbortController()
   const channel = new BroadcastChannel('dsh-portal')
   let csrf=''
-  let saved:AgentSettings|undefined
+  let saved:AgentPolicy|undefined
   let busy=false
   let checking=false
   function record(value:unknown):value is Record<string,unknown> {
@@ -103,18 +178,37 @@ function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
     feedback.dataset.mode=mode
     feedback.textContent=text
   }
+  function edits() {
+    if (!saved) return
+    const next={...saved,memoryEnabled:memory.checked,tools:{...saved.tools}}
+    for (const id of numbers) next[id]=input(id).valueAsNumber
+    for (const name of tools) next.tools[name]=input(name).checked
+    if (memory.checked!==saved.memoryEnabled || tools.some(name=>next.tools[name]!==saved?.tools[name]) ||
+      numbers.some(id=>next[id]!==saved?.[id])) return next
+  }
   function update() {
     const blocked=busy || session.signal.aborted
-    hours.disabled=blocked || !saved
+    for (const el of form.querySelectorAll('input')) el.disabled=blocked || !saved
+    if (!memory.checked) {
+      input('list_personal_preferences').disabled=true
+      input('get_preference').disabled=true
+    }
     reload.disabled=blocked || !csrf
-    save.disabled=hours.disabled || !hours.validity.valid || hours.valueAsNumber===saved?.recoveryHours
+    const draft=edits()
+    validation.textContent=draft && draft.requestTimeoutMs>draft.budgetMs?'请将单次请求超时设为不超过整轮预算的值。':''
+    save.disabled=blocked || !valid(draft,config.codes)
   }
   function clear() {
     session.abort()
     csrf=''
     saved=undefined
-    hours.value=''
+    form.reset()
     current.textContent=''
+    version.textContent=''
+    feedback.textContent=''
+    dashboard.replaceChildren()
+    refresh.disabled=true
+    loading.textContent=''
     update()
   }
   function leave() {
@@ -122,7 +216,7 @@ function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
     clear()
     location.replace('/portal')
   }
-  async function request(url:string,change?:AgentSettings,closing=false) {
+  async function request(url:string,change?:AgentPolicy,closing=false) {
     const headers=new Headers()
     if (csrf) headers.set('X-CSRF-Token',csrf)
     if (change) headers.set('Content-Type','application/json')
@@ -139,35 +233,63 @@ function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
     }
     return result.data
   }
+  async function overview() {
+    if (!csrf || session.signal.aborted) return
+    refresh.disabled=true
+    loading.textContent='正在加载统计…'
+    try {
+      const data=await request(config.overview)
+      if (!validOverview(data)) throw Error()
+      render(dashboard,data,config.steps,config.labels,config.tools)
+      loading.textContent=''
+    } catch {
+      if (!session.signal.aborted) {
+        dashboard.replaceChildren()
+        loading.textContent='统计暂不可用，请稍后刷新。'
+      }
+    } finally {refresh.disabled=session.signal.aborted}
+  }
   function display(value:unknown,keepDraft=false) {
-    if (!valid(value)) throw Error()
+    if (!valid(value,config.codes)) throw Error()
+    // 版本冲突时只保留本页确实改动的字段，避免覆盖其他会话刚调整的工具或预算。
+    const prior=keepDraft?saved:undefined
+    for (const id of numbers) {
+      const el=input(id)
+      if (!prior || prior[id]===el.valueAsNumber) el.value=String(value[id])
+    }
+    for (const name of tools) {
+      const el=input(name)
+      if (!prior || prior.tools[name]===el.checked) el.checked=value.tools[name]
+    }
+    if (!prior || prior.memoryEnabled===memory.checked) memory.checked=value.memoryEnabled
     saved=value
     current.textContent='当前生效 '+value.recoveryHours+' 小时'
-    if (!keepDraft) hours.value=String(value.recoveryHours)
+    version.textContent='当前配置版本 '+value.configVersion
   }
   async function change(write:boolean) {
     if (busy || !csrf || session.signal.aborted) return
-    const draft=write ? {recoveryHours:hours.valueAsNumber,configVersion:saved?.configVersion} : undefined
-    if (write && !valid(draft)) return
+    const draft=write ? edits() : undefined
+    if (write && !valid(draft,config.codes)) return
     busy=true
     update()
     note(write?'正在保存…':'正在加载设置…')
     let conflict=false
     try {
       try {
-        display(await request(path,valid(draft)?draft:undefined))
+        display(await request(config.path,draft))
       } catch (error) {
-        if (!write || !record(error) || error.code!==stale) throw error
+        if (!write || !record(error) || error.code!==config.stale) throw error
         conflict=true
-        display(await request(path),true)
+        display(await request(config.path),true)
       }
-      if (conflict) note('其他会话已修改，输入已保留，请核对。','error')
-      else if (write) note('已保存，两个工作区均已生效。','ok')
-      else note('')
+      if (conflict) note('其他会话已修改，输入已保留，未编辑的项目已刷新，请核对。','error')
+      else if (write) note('已保存，两个工作区的新任务均按此配置执行。','ok')
+      else note('设置适用于全部员工工作区。')
     } catch {
       if (!session.signal.aborted) {
         saved=undefined
         current.textContent=''
+        version.textContent=''
         note(write?'未能确认结果，请重新读取。':'暂时无法读取设置，请重试。','error')
       }
     } finally {busy=false;update()}
@@ -181,7 +303,7 @@ function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
           typeof data.csrf!=='string' || !data.csrf || csrf && csrf!==data.csrf) return leave()
       if (!csrf) {
         csrf=data.csrf
-        await change(false)
+        await Promise.all([change(false),overview()])
       }
     } catch {
       if (!session.signal.aborted) {
@@ -190,7 +312,8 @@ function mountAdmin(path:string, valid:typeof isAgentSettings, stale:number) {
       }
     } finally {checking=false}
   }
-  hours.oninput=update
+  form.oninput=()=>{update();if(saved && !busy)note(edits()?'有未保存的修改。':'设置适用于全部员工工作区。')}
+  refresh.onclick=()=>void overview()
   reload.onclick=()=>void change(false)
   form.onsubmit=event=>{event.preventDefault();if(!save.disabled)void change(true)}
   logout.onclick=async()=>{

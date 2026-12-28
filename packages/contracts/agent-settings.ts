@@ -15,3 +15,121 @@ export function isAgentSettings(input: unknown): input is AgentSettings {
     'configVersion' in input && typeof input.configVersion === 'number' && Number.isInteger(input.configVersion) &&
     input.configVersion > 0 && input.configVersion <= 2147483647
 }
+
+export const agentPolicyPath = agentSettingsPath + '/policy'
+export const agentOverviewPath = agentSettingsPath + '/overview'
+
+export const agentToolCodes = {
+  list_personal_preferences:10, get_preference:20, list_recent_images:30, get_image_status:40,
+  calculate:50, aggregate_data:60, compare_data:70, find_duplicates:80,
+  sort_filter:90, get_task_context:100, validate_result:110, generate_table:120,
+} as const
+export const agentStepCodes = {
+  tool:10, correction:20, replan:30, retry:40, invalid_arguments:50, forbidden:60,
+  timeout:70, unconfirmed:80, unavailable:90, invalid_output:100, loop:110, budget:120,
+  missing_context:130, cancelled:140, stale:150, model:160,
+} as const
+export type AgentStepKind = keyof typeof agentStepCodes
+export const agentToolLabels:Record<number,string> = {
+  10:'列出个人偏好',20:'查看偏好详情',30:'列出最近图片',40:'查看图片状态',50:'数值计算',60:'数据汇总',
+  70:'数据对比',80:'查找重复',90:'排序筛选',100:'读取任务上下文',110:'核验结果',120:'生成表格',
+}
+export const agentStepLabels:Record<number,string> = {
+  10:'工具完成',20:'纠错',30:'重新规划',40:'只读重试',50:'参数异常',60:'权限拒绝',70:'超时',
+  80:'待核实',90:'服务不可用',100:'输出异常',110:'重复调用',120:'预算耗尽',130:'缺少上下文',
+  140:'已取消',150:'版本失效',160:'模型完成',
+}
+export const agentPolicyRegistry = {
+  step:{field:'app.agent_step_event.kind_code',codes:agentStepCodes,labels:agentStepLabels,
+    defaultValue:undefined,nullMeaning:undefined,introducedIn:15,deprecatedIn:null},
+  tool:{field:'app.agent_step_event.tool_code',codes:agentToolCodes,labels:agentToolLabels,
+    defaultValue:null,nullMeaning:'无关联工具',introducedIn:15,deprecatedIn:null},
+  disabled:{field:'app.agent_policy.disabled_tools',codes:agentToolCodes,labels:agentToolLabels,
+    defaultValue:[],nullMeaning:undefined,introducedIn:15,deprecatedIn:null},
+} as const
+
+/** 接口固定外部模型 deepseek-flash。工具开关只能收紧当前员工已有的权限。 */
+export interface AgentPolicy extends AgentSettings {
+  maxSteps:number
+  budgetMs:number
+  requestTimeoutMs:number
+  maxTokens:number
+  maxCorrections:number
+  maxReplans:number
+  readRetries:number
+  memoryEnabled:boolean
+  tools:Record<string,boolean>
+}
+export const defaultAgentPolicy:AgentPolicy = {
+  recoveryHours:24,configVersion:1,maxSteps:8,budgetMs:90_000,requestTimeoutMs:45_000,maxTokens:4096,
+  maxCorrections:1,maxReplans:2,readRetries:2,memoryEnabled:true,
+  tools:Object.fromEntries(Object.keys(agentToolCodes).map(name=>[name,true])),
+}
+
+/** 网关、断点和管理页共用，严格拒绝未知工具、字段以及浮点数。 */
+export function isAgentPolicy(value:unknown, codes=agentToolCodes):value is AgentPolicy {
+  function record(item:unknown):item is Record<string,unknown> {
+    return !!item && typeof item==='object' && !Array.isArray(item)
+  }
+  function integer(item:unknown,low:number,high:number):item is number {
+    return typeof item==='number' && Number.isInteger(item) && item>=low && item<=high
+  }
+  if (!record(value) || Object.keys(value).length!==11 || !record(value.tools)) return false
+  const tools=value.tools
+  return integer(value.recoveryHours,1,168) && integer(value.configVersion,1,2147483647) &&
+    integer(value.maxSteps,1,12) && integer(value.budgetMs,5_000,180_000) &&
+    integer(value.requestTimeoutMs,1_000,90_000) && value.requestTimeoutMs<=value.budgetMs &&
+    integer(value.maxTokens,256,8192) && integer(value.maxCorrections,0,1) &&
+    integer(value.maxReplans,0,2) && integer(value.readRetries,0,2) && typeof value.memoryEnabled==='boolean' &&
+    Object.keys(tools).length===Object.keys(codes).length &&
+    Object.keys(codes).every(name=>Object.hasOwn(tools,name) && typeof tools[name]==='boolean')
+}
+
+/** 只返回固定七个上海自然日的分组统计。未知 token、平均耗时保持 null。 */
+export interface AgentDay {
+  day:string
+  tasks:number
+  delivered:number
+  pending:number
+  unconfirmed:number
+  resumed:number
+  recovered:number
+  avgMs:number|null
+  steps:number
+  completed:number
+  pendingSteps:number
+  inputTokens:number|null
+  outputTokens:number|null
+  unknownTokens:number
+  events:{kind:number;tool:number|null;count:number;avgMs:number|null}[]
+}
+
+export function isAgentOverview(data:unknown):data is AgentDay[] {
+  function record(value:unknown,n:number):value is Record<string,unknown> {
+    return !!value && typeof value==='object' && !Array.isArray(value) && Object.keys(value).length===n
+  }
+  function count(value:unknown):value is number {
+    return typeof value==='number' && Number.isSafeInteger(value) && value>=0
+  }
+  function optional(value:unknown) {return value===null || count(value)}
+  if (!Array.isArray(data) || data.length!==7) return false
+  let prev=Infinity
+  for (const row of data) {
+    if (!record(row,15) || typeof row.day!=='string' || !/^\d{4}-\d{2}-\d{2}$/u.test(row.day) ||
+        !count(row.tasks) || !count(row.pending) || !count(row.delivered) || !count(row.unconfirmed) ||
+        !count(row.resumed) || !count(row.recovered) || !optional(row.avgMs) ||
+        !count(row.steps) || !count(row.completed) || !count(row.pendingSteps) ||
+        !optional(row.inputTokens) || !optional(row.outputTokens) || !count(row.unknownTokens) ||
+        row.delivered+row.pending+row.unconfirmed>row.tasks || row.resumed>row.tasks ||
+        row.recovered>Math.min(row.resumed,row.delivered) || row.completed+row.pendingSteps>row.steps ||
+        row.unknownTokens>row.steps || !Array.isArray(row.events) || row.events.length>208) return false
+    const date=Date.parse(row.day)
+    if (!Number.isFinite(date) || (prev!==Infinity && prev-date!==86400000)) return false
+    prev=date
+    for (const event of row.events) {
+      if (!record(event,4) || !count(event.kind) || !optional(event.tool) || !count(event.count) ||
+          !event.count || !optional(event.avgMs)) return false
+    }
+  }
+  return true
+}

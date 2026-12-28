@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Pool } from 'pg'
-import { agentSettingsPath, isAgentSettings, type AgentSettings } from '../../packages/contracts/agent-settings.ts'
+import {
+  agentOverviewPath, agentPolicyPath, agentSettingsPath, agentToolCodes,
+  isAgentOverview, isAgentPolicy, isAgentSettings, type AgentPolicy, type AgentSettings,
+} from '../../packages/contracts/agent-settings.ts'
+import { parseAgentPolicy } from './agent-settings-runtime.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths, type SessionData } from '../../packages/contracts/session.ts'
 import { challenge, cookie, expireCookie, lifetime, sid, verifyPassword } from './auth.ts'
@@ -39,6 +43,24 @@ export function adminStore() {
       const result = await pool.query(fields + 'agent_setting_save($1,$2,$3)',[id,value.recoveryHours,value.configVersion])
       // 旧版本返回空集，拒绝记录已在数据库事务内提交。
       return result.rowCount ? parse(result.rows[0]) : undefined
+    },
+    async policy() {
+      const result=await pool.query<{policy:unknown}>('SELECT app.agent_policy_snapshot() AS policy')
+      return parseAgentPolicy(result.rows[0]?.policy)
+    },
+    async savePolicy(id:string,value:AgentPolicy) {
+      const disabled=Object.entries(agentToolCodes).filter(([name])=>!value.tools[name]).map(([,code])=>code).sort((a,b)=>a-b)
+      const result=await pool.query<{policy:unknown}>(
+        'SELECT app.agent_policy_save($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS policy',
+        [id,value.recoveryHours,value.configVersion,value.maxSteps,value.budgetMs,value.requestTimeoutMs,
+          value.maxTokens,value.maxCorrections,value.maxReplans,value.readRetries,value.memoryEnabled,disabled])
+      return result.rows[0]?.policy===null ? undefined : parseAgentPolicy(result.rows[0]?.policy)
+    },
+    async overview() {
+      const result=await pool.query<{days:unknown}>('SELECT app.agent_overview() AS days')
+      const data=result.rows[0]?.days
+      if (!isAgentOverview(data)) throw Error('运行概览格式异常')
+      return data
     },
     close: () => pool.end(),
   }
@@ -95,7 +117,9 @@ export function adminSessions(store:AdminStore) {
     }
     const closing = url.pathname===authPaths.logout && req.method==='POST'
     try {
-      if (url.pathname!==agentSettingsPath && !closing) throw new Rejected(Reason.Forbidden)
+      const policy=url.pathname===agentPolicyPath
+      const overview=url.pathname===agentOverviewPath
+      if (url.pathname!==agentSettingsPath && !policy && !overview && !closing) throw new Rejected(Reason.Forbidden)
       if (req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
       if (url.search) throw new Rejected(Reason.InvalidField)
       if (closing) {
@@ -105,14 +129,18 @@ export function adminSessions(store:AdminStore) {
         await store.audit(id,AuditAction.Logout,AuditOutcome.Success,null)
         return reply(res,null,'已退出登录')
       }
-      if (req.method!=='GET' && req.method!=='PATCH') throw new Rejected(Reason.InvalidField)
+      if (req.method!=='GET' && (req.method!=='PATCH' || overview)) throw new Rejected(Reason.InvalidField)
+      if (req.method==='GET' && (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)))
+        throw new Rejected(Reason.InvalidField)
       const change = req.method==='PATCH' ? await readInput(req) : undefined
-      if (req.method==='PATCH' && !isAgentSettings(change)) throw new Rejected(Reason.InvalidField)
+      if (req.method==='PATCH' && !(policy?isAgentPolicy(change):isAgentSettings(change))) throw new Rejected(Reason.InvalidField)
       if (!valid(session)) throw new Rejected()
       session.lastUsed = Date.now()
-      const result = isAgentSettings(change) ? await store.save(id,change) : await store.read()
+      const result = overview ? await store.overview()
+        : policy ? (isAgentPolicy(change) ? await store.savePolicy(id,change) : await store.policy())
+          : isAgentSettings(change) ? await store.save(id,change) : await store.read()
       if (!valid(session)) throw new Rejected()
-      if (!result) return reply(res,null,'配置已更新，请核对最新时长',Reason.StaleVersion)
+      if (!result) return reply(res,null,'配置已更新，请核对最新设置',Reason.StaleVersion)
       reply(res,result,change?'设置已保存':'查询成功')
     } catch (error) {
       const denied = error instanceof Rejected

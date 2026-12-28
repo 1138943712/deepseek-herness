@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { portal } from '../../apps/gateway/portal.ts'
 import { adminPanel } from '../../apps/gateway/agent-settings-panel.ts'
-import { agentSettingsPath, isAgentSettings } from '../../packages/contracts/agent-settings.ts'
+import { agentPolicyPath, agentOverviewPath, defaultAgentPolicy, isAgentPolicy } from '../../packages/contracts/agent-settings.ts'
+import { sampleOverview } from '../gateway/agent-settings-fixture.ts'
 import { authPaths } from '../../packages/contracts/session.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 
@@ -14,7 +15,8 @@ try {
   const unexpected:string[] = []
   page.on('pageerror',error=>unexpected.push(error.message))
   let signedIn=false
-  let saved={recoveryHours:24,configVersion:1}
+  let saved=structuredClone(defaultAgentPolicy)
+  let badOverview=false
   let writes=0
   let dropReply=false
   await page.route('**/*', async route=>{
@@ -38,14 +40,15 @@ try {
           signedIn=false
           return success(null)
         }
-        if (pathname===agentSettingsPath && method==='GET') return success(saved)
-        if (pathname===agentSettingsPath && method==='PATCH') {
+        if (pathname===agentOverviewPath && method==='GET') return success(badOverview?{}:sampleOverview)
+        if (pathname===agentPolicyPath && method==='GET') return success(saved)
+        if (pathname===agentPolicyPath && method==='PATCH') {
           writes++
           const change:unknown=req.postDataJSON()
-          assert.ok(isAgentSettings(change))
+          assert.ok(isAgentPolicy(change))
           if (change.configVersion!==saved.configVersion)
             return route.fulfill({status:409,json:{code:Reason.StaleVersion,data:null,message:'配置已变更'}})
-          saved={recoveryHours:change.recoveryHours,configVersion:saved.configVersion+1}
+          saved={...change,configVersion:saved.configVersion+1}
           if (dropReply) return route.abort()
           return success(saved)
         }
@@ -64,22 +67,48 @@ try {
   await page.getByText('当前生效 24 小时').waitFor()
   assert.equal(await input.inputValue(),'24')
   assert.equal(await page.locator('iframe').count(),0)
+  await page.getByText('异常汇总',{exact:true}).waitFor()
+  assert.match(await page.locator('#dashboard').innerText(),/75.0%/)
+  assert.match(await page.locator('#dashboard').innerText(),/83.3%/)
+  assert.match(await page.locator('#dashboard').innerText(),/340 \/ 0/)
+  await page.getByLabel('查看日期').selectOption({index:1})
+  await page.getByText('当日暂无异常记录。').waitFor()
+  badOverview=true
+  await page.locator('#refresh').click()
+  await page.getByText(/统计暂不可用/).waitFor()
+  assert.equal(await page.locator('#dashboard').innerText(),'')
+  assert.ok(await input.isEnabled())
+  badOverview=false
+  await page.locator('#refresh').click()
+  await page.getByText('异常汇总',{exact:true}).waitFor()
   for (const value of ['','0','1.5','169','24']) {
     await input.fill(value)
     assert.ok(await save.isDisabled())
   }
   await input.fill('48')
+  await page.locator('#budgetMs').fill('40000')
+  assert.ok(await save.isDisabled())
+  await page.locator('#requestTimeoutMs').fill('30000')
+  await page.locator('#maxSteps').fill('12')
+  await page.locator('#maxTokens').fill('2048')
+  await page.locator('#memoryEnabled').uncheck()
+  assert.ok(await page.locator('#get_preference').isDisabled())
+  await page.locator('#calculate').uncheck()
   await save.click()
   await page.getByText('当前生效 48 小时').waitFor()
-  assert.deepEqual(saved,{recoveryHours:48,configVersion:2})
-  saved={recoveryHours:12,configVersion:3}
+  assert.deepEqual(saved,{...defaultAgentPolicy,recoveryHours:48,configVersion:2,maxSteps:12,budgetMs:40000,
+    requestTimeoutMs:30000,maxTokens:2048,memoryEnabled:false,tools:{...defaultAgentPolicy.tools,calculate:false}})
+  saved={...saved,recoveryHours:12,configVersion:3,maxSteps:6,tools:{...saved.tools,find_duplicates:false}}
   await input.fill('72')
   await save.click()
   await page.getByText(/输入已保留/).waitFor()
   assert.equal(await input.inputValue(),'72')
+  assert.equal(await page.locator('#maxSteps').inputValue(),'6')
+  assert.ok(!(await page.locator('#find_duplicates').isChecked()))
   assert.equal(await page.locator('#current').innerText(),'当前生效 12 小时')
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390)
   await page.setViewportSize({width:1280,height:800})
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),1280)
   dropReply=true
   await save.click()
   await page.getByText(/未能确认结果/).waitFor()
@@ -88,12 +117,14 @@ try {
   await page.locator('#reload').click()
   await page.getByText('当前生效 72 小时').waitFor()
   assert.equal(writes,3)
+  assert.equal(saved.tools.find_duplicates,false)
+  assert.equal(saved.maxSteps,6)
   await page.locator('#logout').click()
   await page.locator('#username').waitFor()
   assert.equal(await input.count(),0)
   assert.equal(signedIn,false)
   assert.deepEqual(unexpected,[])
-  console.log('独立管理页通过合成会话测试，已核对登录、响应式布局、校验、保存、冲突、回执丢失和退出。')
+  console.log('独立管理页通过合成会话测试，已核对登录、双视口、运行统计、异常汇总、工具和记忆开关、预算、冲突、回执丢失和退出。')
 } finally {
   await browser.close()
 }

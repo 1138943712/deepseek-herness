@@ -98,7 +98,7 @@ export function createPortalServer(paths: Record<Slot, string> = sockets, origin
       if (checking) return visitor(req, res)
       throw new Rejected()
     }
-    if (path === agentSettingsPath) throw new Rejected(Reason.Forbidden)
+    if (path === agentSettingsPath || path.startsWith(agentSettingsPath+'/')) throw new Rejected(Reason.Forbidden)
     const headers = workspaceHeaders(req, session.id, false)
     if (req.headers['x-csrf-token']) headers['x-csrf-token'] = req.headers['x-csrf-token']
     const abort = new AbortController()

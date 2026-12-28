@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { test } from 'node:test'
-import { agentSettingsPath, isAgentSettings } from '../../packages/contracts/agent-settings.ts'
+import { readFileSync } from 'node:fs'
+import { agentPolicyPath, agentOverviewPath, agentSettingsPath, defaultAgentPolicy, isAgentSettings,
+  isAgentPolicy, isAgentOverview, agentPolicyRegistry } from '../../packages/contracts/agent-settings.ts'
+import { parseAgentPolicy } from '../../apps/gateway/agent-settings-runtime.ts'
+import { sampleOverview } from './agent-settings-fixture.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths, pilotOrigin } from '../../packages/contracts/session.ts'
 import { createPortalServer } from '../../apps/gateway/entry.ts'
@@ -16,10 +20,42 @@ test('恢复配置只接受整小时和期望版本，拒绝权限、账号或�
     assert.ok(!isAgentSettings({recoveryHours:24,configVersion:1,...extra}))
 })
 
+test('v15 执行策略严格校验预算、字段、布尔开关和工具名，拒绝旧快照和未知编码',()=>{
+  const policy=defaultAgentPolicy
+  assert.ok(isAgentPolicy(policy))
+  assert.ok(isAgentPolicy({...policy,maxSteps:12,budgetMs:180000,requestTimeoutMs:90000,maxTokens:8192}))
+  assert.ok(isAgentPolicy({...policy,maxSteps:1,budgetMs:5000,requestTimeoutMs:1000,maxTokens:256,readRetries:0}))
+  for (const invalid of [{employeeId:'101'},{model:'another'},{tools:{...policy.tools,execute:true}},{tools:{}},
+    {tools:{...policy.tools,calculate:1}},{memoryEnabled:0},{maxSteps:13},{budgetMs:180001},{maxTokens:8193},
+    {requestTimeoutMs:90100},{budgetMs:5000,requestTimeoutMs:5001},{maxCorrections:2},{maxReplans:3},
+    {readRetries:3},{maxSteps:0},{maxTokens:255},{readRetries:1.5},{configVersion:0},{recoveryHours:'1'}])
+    assert.ok(!isAgentPolicy({...policy,...invalid}))
+  const {tools,...fields}=policy
+  assert.deepEqual(parseAgentPolicy({...fields,disabledTools:[10,50]}),
+    {...policy,tools:{...tools,list_personal_preferences:false,calculate:false}})
+  for (const disabledTools of [[90,90],[13],['10'],null]) assert.throws(()=>parseAgentPolicy({...fields,disabledTools}))
+  assert.throws(()=>parseAgentPolicy(null))
+  assert.ok(isAgentOverview(sampleOverview))
+  for (const extra of [{employeeId:101},{tasks:-2},{completed:7},{avgMs:'13'},{events:[{...sampleOverview[0].events[0],detail:'hidden'}]}])
+    assert.ok(!isAgentOverview([{...sampleOverview[0],...extra},...sampleOverview.slice(1)]))
+})
+
+test('v15 数字工具码和步骤事件码与 SQL 注释逐码一致',()=>{
+  const source=readFileSync('db/migrations/015-agent-policy.sql','utf8')
+  for (const {field,codes,labels,introducedIn} of Object.values(agentPolicyRegistry)) {
+    assert.equal(introducedIn,15)
+    const line=source.split('\n').find(row=>row.startsWith('COMMENT ON COLUMN '+field+' IS '))
+    assert.ok(line)
+    assert.equal(new Set(Object.values(codes)).size,Object.keys(codes).length)
+    for (const code of Object.values(codes)) assert.ok(line.includes(code+'='+labels[code]))
+  }
+})
+
 test('仅回环入口识别独立 admin，回环登录不授予员工权限或局域网访问',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()})
   const audit:number[][]=[]
   const state={recoveryHours:24,configVersion:1}
+  let policy=structuredClone(defaultAgentPolicy)
   let attempts=0
   const db:AdminStore={
     async verify(password){attempts++;return password==='test-fixture'},
@@ -30,6 +66,15 @@ test('仅回环入口识别独立 admin，回环登录不授予员工权限或�
       state.configVersion++
       state.recoveryHours=input.recoveryHours
       return {...state}
+    },
+    async policy(){return {...policy,...state}},
+    async overview(){return sampleOverview},
+    async savePolicy(_id,value) {
+      if (state.configVersion!==value.configVersion) return
+      state.configVersion++
+      state.recoveryHours=value.recoveryHours
+      policy={...value,...state}
+      return policy
     },
     async close(){return},
   }
@@ -97,6 +142,21 @@ test('仅回环入口识别独立 admin，回环登录不授予员工权限或�
   assert.deepEqual(next.data,{recoveryHours:48,configVersion:2})
   await local(agentSettingsPath,Reason.StaleVersion,cookie,user.csrf,{...change,recoveryHours:12},'PATCH')
   assert.deepEqual(state,next.data)
+  for (const path of [agentPolicyPath,agentOverviewPath]) {
+    await remote(path,Reason.Unauthenticated,cookie,user.csrf)
+    await local(path,Reason.Forbidden,cookie)
+    await local(path+'?employeeId=101',Reason.InvalidField,cookie,user.csrf)
+    await local(path,Reason.InvalidField,cookie,user.csrf,change,'PATCH')
+  }
+  assert.deepEqual((await local(agentOverviewPath,200,cookie,user.csrf)).data,sampleOverview)
+  const latest={...policy,...state}
+  assert.deepEqual((await local(agentPolicyPath,200,cookie,user.csrf)).data,latest)
+  await local(agentPolicyPath,Reason.InvalidField,cookie,user.csrf,{...latest,model:'forged'},'PATCH')
+  const edit={...latest,maxSteps:11,memoryEnabled:false,tools:{...latest.tools,aggregate_data:false}}
+  const saved=await local(agentPolicyPath,200,cookie,user.csrf,edit,'PATCH')
+  assert.deepEqual(saved.data,{...edit,configVersion:3})
+  await local(agentPolicyPath,Reason.StaleVersion,cookie,user.csrf,edit,'PATCH')
+  assert.deepEqual((await local(agentSettingsPath,200,cookie,user.csrf)).data,{recoveryHours:48,configVersion:3})
   await local(authPaths.logout,200,cookie,user.csrf,undefined,'POST')
   await local(agentSettingsPath,Reason.Unauthenticated,cookie,user.csrf)
   assert.deepEqual(audit[0],[AuditAction.Login,AuditOutcome.Denied,Reason.Unauthenticated])
