@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { assignTeam, reviewTeam, runSpecialist, type TeamModelOptions } from '../../apps/gateway/team-model.ts'
+import { modelStep } from '../../apps/gateway/deepseek-chat.ts'
 import { runTaskTool, taskPlan } from '../../apps/gateway/task-tools.ts'
 import { validateTaskAnswer } from '../../apps/gateway/task-validation.ts'
 
@@ -57,13 +58,23 @@ test('调度、专业、复核独立请求，只有复核接收结果，无跨�
     } else {
       const name=tasks[i-1]
       assert.deepEqual(user,{task:name})
-      assert.equal(body.tool_choice,'auto')
+      assert.deepEqual(body.tool_choice,{type:'function',function:{name}})
+      assert.equal(body.temperature,0)
       assert.equal(body.response_format,undefined)
       assert.equal(body.tools.length,1)
       assert.equal(body.tools[0].function.name,name)
       assert.deepEqual(body.tools[0].function.parameters,{type:'object',properties:{},additionalProperties:false})
       assert.ok(!raw.includes(tasks[2-i]))
     }
+  }
+})
+
+test('协作专用指定调用只接受网关唯一注册的工具，不得在无工具或多工具时外发',async()=>{
+  const tool={type:'function',function:{name:'find_duplicates'}}
+  for(const registered of [[],[tool,tool],[{...tool,type:'unknown'}],[{type:'function',function:{name:' '}}]]) {
+    const result=await modelStep(key,[],undefined,registered,new AbortController().signal,
+      async()=>assert.fail('不得发送'),false,500,1000,true)
+    assert.equal(result.msg,undefined)
   }
 })
 

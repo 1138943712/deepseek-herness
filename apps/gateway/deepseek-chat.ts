@@ -205,17 +205,27 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
 
 /** 单个计量步骤，所有 Agent 模式共用超时、传输和协议校验。未核实的请求不得重发。 */
 export async function modelStep(key:string,messages:ModelMessage[],trace:ToolContext['messages']|undefined,
-  tools:readonly object[],signal:AbortSignal,request:typeof fetch,json:boolean,maxTokens:number,timeoutMs=45000
+  tools:readonly object[],signal:AbortSignal,request:typeof fetch,json:boolean,maxTokens:number,timeoutMs=45000,
+  forceSingleTool=false
 ):Promise<Usage & {msg?:Record<string,unknown>;reason?:unknown;failure?:'unavailable'}> {
   const result:Usage={inputTokens:null,outputTokens:null}
   if(!validKey(key)) return result
+  // 只从本次注册的唯一工具派生名称，模型输入和用户文本不能指定任意函数。
+  let toolChoice: 'auto'|'none'|{type:'function';function:{name:string}}=tools.length?'auto':'none'
+  if(forceSingleTool) {
+    const tool=tools[0]
+    if(tools.length!==1 || !record(tool) || tool.type!=='function' || !record(tool.function) ||
+      typeof tool.function.name!=='string' || !/^[a-z_]{1,64}$/u.test(tool.function.name)) return result
+    toolChoice={type:'function',function:{name:tool.function.name}}
+  }
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   deadline.throwIfAborted()
   const response = await request(endpoint, {
     method: 'POST', redirect: 'error', signal: deadline,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     body: JSON.stringify({ model: chatModel, thinking: {type: 'disabled'},
-      ...(tools.length ? { tools } : {}), tool_choice: tools.length ? 'auto' : 'none',
+      ...(tools.length ? { tools } : {}), tool_choice: toolChoice,
+      ...(forceSingleTool ? {temperature:0} : {}),
       ...(json && !tools.length ? {response_format:{type:'json_object'}} : {}),
       stream: false, max_tokens: maxTokens, messages: trace ? [...messages, ...trace] : messages }),
   })

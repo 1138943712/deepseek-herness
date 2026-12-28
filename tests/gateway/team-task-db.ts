@@ -18,7 +18,7 @@ interface Job extends Account {turn:Turn;input:Input;marker:string}
 interface Request {
   messages:{role:string;content:string}[]
   tools?:{function:{name:string;parameters:object}}[]
-  tool_choice:string
+  tool_choice:string|{type:string;function:{name:string}}
 }
 const tasks=['find_duplicates','sort_filter','aggregate_data','generate_table'] as const
 // 特意改变分派次序，用不同用量核对每个角色的登记与结算。
@@ -123,6 +123,7 @@ function model(job:Job,base:number,loseBranch=false) {
       } else {
         const name=order[i-1]
         assert.deepEqual(user,{task:name})
+        assert.deepEqual(body.tool_choice,{type:'function',function:{name}})
         assert.deepEqual(body.tools?.map(t=>t.function.name),[name])
         assert.deepEqual(body.tools?.[0].function.parameters,{type:'object',properties:{},additionalProperties:false})
         for(const other of order) if(other!==name) assert.ok(!raw.includes(other))

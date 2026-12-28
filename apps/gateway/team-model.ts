@@ -28,7 +28,7 @@ async function step(options:TeamModelOptions,system:string,content:string,tools:
   const messages=[{role:'system',content:system},{role:'user',content}]
   try {
     const {msg,reason,failure,inputTokens,outputTokens}=await modelStep(key,messages,undefined,tools,
-      signal,request,!tools.length,maxTokens,requestTimeoutMs)
+      signal,request,!tools.length,maxTokens,requestTimeoutMs,tools.length>0)
     const usage={inputTokens,outputTokens}
     // 已收到的有效回执仍按实结算。取消后的分派、复核和交付由执行器统一阻止。
     if(!msg) return failed(failure??'unconfirmed',usage)
@@ -78,7 +78,7 @@ export async function runSpecialist(options:TeamModelOptions,name:TaskToolName):
   const registry=taskRegistry([name])
   const system=[
     '你是本轮清单的专业智能体，只完成分配给你的 task。网关已绑定本次清单，无需索取或构造数据。',
-    '请通过原生工具协议调用唯一开放的同名工具一次，参数为空对象 {}。不要输出文字、编造结果或请求其他权限。',
+    '请通过原生工具协议调用唯一开放的同名工具一次，参数必须严格为 {}，禁止携带 task、清单、筛选条件等任何字段。不要输出文字、编造结果或请求其他权限。',
   ].join('\n')
   const result=await step(options,system,JSON.stringify({task:name}),definitions(registry))
   if(result.failure) return result
