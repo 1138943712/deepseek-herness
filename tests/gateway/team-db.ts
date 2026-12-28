@@ -131,6 +131,11 @@ async function briefs(owner:Account,other:Account) {
     assert.deepEqual(await rejected.usage(),[])
     assert.ok(await store.transaction(binding,db=>closeRun(db,binding,rejected.marker,RunStage.Delivered)))
   }
+  const limited=await setup(owner,'只允许调用一次模型，请给林间书社读书会方案和风险应对，写出林间书社全名。')
+  const conflict=await limited.worker(async()=>assert.fail('协作与调用限制冲突时不能外发')).run(limited.turn)
+  assert.match(conflict,/调用限制冲突/u)
+  assert.deepEqual(await limited.usage(),[])
+  assert.ok(await store.transaction(binding,db=>closeRun(db,binding,limited.marker,RunStage.Delivered)))
   const blocked=await setup(owner,'写一份 Markdown 讲义，说明 ![封面](封面.png) 的用法')
   const message=await blocked.worker(async()=>assert.fail('拒绝后不可发送')).run(blocked.turn)
   assert.match(message,/请去掉/u)

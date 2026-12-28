@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { localNotice } from '../../apps/gateway/chat-service.ts'
+import { allowedImages } from '../../apps/gateway/image-agent.ts'
+import { intentRoute } from '../../apps/gateway/intent-route.ts'
+import { needsTaskHistory, parseTask, unparsedTeamList } from '../../apps/gateway/task-context.ts'
+import { autoBriefRoute, declinesBriefTeam } from '../../apps/gateway/team-route.ts'
+
+const plan='请给林间书社读书会方案和风险应对，写出林间书社全名。'
+const schedule='为林间书社制定一份读书会实施计划，写明林间书社全名。已报名的读者是场地座位数的两倍，只有两名志愿者，两间教室必须错时使用且都需专人值守，读者须全部参加，主持人只能到场半天。请给出具体排班并核对各项约束能否同时满足，说明取舍。'
+
+test('额外调用、单次额度和明确拒绝协作优先于方案分工',()=>{
+  for(const restriction of ['只允许调用一次模型','最多调用一次','限制最多一次请求','本轮限一次调用','只调一次模型',
+    '请只发起一次请求','只能调用 １ 次','模型请求不得超过两次','不再请求第二次','别额外复核','不要并行',
+    '不额外请求','不能调用其他智能体','只开一个 agent','不要启动多智能体协作','不要交给其他模型','一次调用即可',
+    '不调用其他模型','别分工','请你独自完成','关闭团队协作','禁止并行请求','无需额外校验']) {
+    for(const text of [restriction+'，'+plan,schedule+restriction]) {
+      assert.ok(declinesBriefTeam(text),text)
+      assert.equal(autoBriefRoute(text),undefined,text)
+    }
+  }
+})
+
+test('活动的硬约束不会误作禁用协作，仍走受限文字核验且不授予图片操作',()=>{
+  assert.equal(autoBriefRoute(schedule),'assess')
+  for(const condition of ['志愿者仅一名','主持人只有一位','禁止两间教室同时使用','两室不得并行开放','两间教室禁止并行',
+    '两间教室不要同时开放','请勿增派志愿者','禁止增派人手','不要超过 100 字','禁止使用表格','不要用代码块']) {
+    const text=condition+'，'+plan
+    assert.equal(autoBriefRoute(text),'parallel',text)
+    assert.equal(autoBriefRoute(schedule+condition),'assess',condition)
+    assert.deepEqual(allowedImages(text,2),[])
+  }
+  for(const text of ['禁止使用表格，按我的偏好写活动方案与风险','改写上文方案和风险，不要用表格',
+    '请结合附件策划活动和风险应对','转述这段话：禁止增派志愿者，请写活动方案和风险应对',
+    '请生成一张猫的插画','请用表格输出活动方案和风险']) assert.equal(autoBriefRoute(text),undefined,text)
+  assert.equal(intentRoute('请生成一张猫的插画'),'image')
+})
+
+test('仅明确的策划委托将独立预算条款视为业务条件，完整原话不触发清单或引用',()=>{
+  for(const cap of ['预算不得超过500元','预算上限为 500 元','总预算500元','预算不能超过五百元','预算最多1,000.50元']) {
+    for(const text of [cap+'，'+plan,schedule+cap]) {
+      assert.equal(intentRoute(text),'chat',text)
+      assert.equal(intentRoute('协作处理：'+text),'chat',text)
+      assert.equal(needsTaskHistory(text),false)
+      assert.equal(parseTask(['甲1盒，乙2盒',text]),undefined)
+      assert.equal(unparsedTeamList(text),false)
+      assert.equal(autoBriefRoute(text),text.endsWith(cap)?'assess':'parallel',text)
+    }
+  }
+  for(const text of ['甲3盒，乙2盒','商品A一份，商品B两份','甲300元，乙200元','甲3盒乙2盒','PJ-1234:10盒']) {
+    const mixed=text+'，预算不得超过500元，'+plan
+    assert.ok(parseTask([mixed])?.clarify,mixed)
+    assert.equal(autoBriefRoute(mixed),undefined)
+  }
+  assert.deepEqual(parseTask(['总预算500元，备用金100元，合计'])?.input.rows.map(r=>r.quantity),['500','100'])
+})
+
+test('名册在普通文字、协作前缀和清单历史入口均被挡住，不回显个人内容',()=>{
+  for(const source of ['客户花名册 合成甲、合成乙','员\u200b工名 册 合成甲 合成乙','客人清单 合成甲、合成乙',
+    '花名册：合成甲、合成乙','员工名册：合成甲12盒，合成乙17盒']) {
+    for(const text of [source,source+'，'+plan,'协作处理：'+source+'，'+plan]) {
+      assert.match(localNotice(text,true,'mock-only')??'',/没有外发/u)
+      assert.equal(parseTask([text]),undefined)
+      assert.equal(parseTask([text,'继续']),undefined)
+      assert.equal(autoBriefRoute(text),undefined)
+    }
+  }
+  for(const text of ['如何设计员工花名册？','请为客户策划分享会，列出风险应对']) {
+    assert.equal(localNotice(text,true,'mock-only'),undefined)
+  }
+})

@@ -99,6 +99,17 @@ const hasData=/[\d零一二三四五六七八九十百千两]/u
 const briefQuantity=/(?:做|写|制定|起草|拟定|编制|设计|准备|提供|生成|给出|输出)\s*[一1]\s*份(?=[\p{Script=Han} ]{0,16}(?:方案|计划|预案|规划|策划|报告|建议|评估))/u
 const startsRow=/^([\p{Script=Han}a-zA-Z]{1,64}?)\s*(?:[:=×]|有|共)?\s*(?:[+-]?\d|[两一二三四五六七八九十百千零])/u
 
+/** 只在明确委托策划时标记独立的预算条件。保留非空占位，混入商品行仍须走不完整清单校验。 */
+function maskBudget(text:string) {
+  if(!/(?:请|帮我|制定|拟定|编写|设计|准备|提供|给出|做|写)[^,;。!?\n]{0,40}(?:方案|计划|预案|策划|排班)|(?:为|帮)[^,;。!?\n]{1,24}策划/u.test(text)) return text
+  return text.replace(/(?:^|(?<=[,;、。!?\n]))[ \t]*(?:本次|活动)?总?(?:预算|经费)[ \t]*(?:上限|最多|至多|不得超过|不能超过|不超过|不高于|限)?(?:为|是|:)?[ \t]*(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零一二三四五六七八九十百千两]{1,8})[ \t]*元(?:以内)?[ \t]*(?=$|[,;、。!?\n])/gu,'预算')
+}
+
+// 用与行解析相同的判据排除交付物份数，不改变后续模型或工具看到的原文。
+export function rowMaterial(text:string) {
+  return maskBudget(text).replace(briefQuantity,'')
+}
+
 // 表头必须明确且列位置唯一。拒绝缺列、多列与公式，不能从损坏的表里只取一部分。
 function table(text:string):TaskRow[]|'invalid'|undefined {
   const lines=text.split('\n').map(line=>line.trim()).filter(Boolean)
@@ -132,7 +143,7 @@ export function readRows(text:string):TaskRow[]|'invalid' {
   let awaitingGroup=false
   let incomplete=false
   let malformed=false
-  for(const raw of text.split(/[,;、。!?\n]/u)) {
+  for(const raw of maskBudget(text).split(/[,;、。!?\n]/u)) {
     let part=raw.trim().replace(intro,'')
     if(!part || /^(?:换|另|新)一(?:批|组)$/u.test(part)) continue
     // 前缀必须有显式结束位置；不要把任意自然语言当成品名。

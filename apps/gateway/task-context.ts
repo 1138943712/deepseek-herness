@@ -4,7 +4,7 @@ import type { TaskInput, TaskRow } from '../../packages/contracts/task-tools.ts'
 import { amount, calculate, decimal, quantityPattern } from './task-data-decimal.ts'
 import { duplicates, selectRows, taskOptions } from './task-data-rows.ts'
 import { inheritControls, type Controls } from './task-input-controls.ts'
-import { maxTaskRows, parseScalar, readRows, validLabel } from './task-input-rows.ts'
+import { maxTaskRows, parseScalar, readRows, rowMaterial, validLabel } from './task-input-rows.ts'
 
 export const maxTaskMessages=16
 
@@ -38,8 +38,8 @@ const mergeDuplicate=/^(?:请|帮我)?合并(?:求和|相加)?$/u
 const prose=/(?:排序|分组|查重|去重|筛选|过滤)(?:算法|原理|实现)|解释一下|教程|怎么写|如何实现|(?:写|编|开发).{0,16}(?:算法|程序|脚本|文章|报告|工作汇总)/u
 
 function privateRoster(text:string) {
-  return /客户|顾客|联系人|收件|收货|买家|手机号|姓名|住址|个人资料|员工|同事/u.test(text) &&
-    /清单|名单|名录|通讯录|登记表|查重|去重|制表|重复项|生成表格/u.test(text)
+  return /花名册/u.test(text) || /客户|顾客|客人|联系人|收件|收货|买家|手机号|姓名|住址|个人资料|员工|同事/u.test(text) &&
+    /清单|名单|名录|名册|通讯录|登记表|查重|去重|制表|重复项|生成表格/u.test(text)
 }
 
 // 名单可能来自表格粘贴、连续行或普通聊天。统一在登记和历史解析前检查，不依赖冒号或协作前缀。
@@ -50,8 +50,9 @@ export function rosterInput(raw:string) {
 
 /** 解析未通过的带数量清单不能降级为自由撰稿，尤其是含客户信息、引用或不明来源的行。 */
 export function unparsedTeamList(question:string) {
-  const text=question.normalize('NFKC')
-  if(privateRoster(text)) return true
+  const normalized=question.normalize('NFKC')
+  if(privateRoster(normalized.replace(/[\s\p{Cf}]/gu,''))) return true
+  const text=rowMaterial(normalized)
   if(!follow.test(text) && !compare.test(text) && !/统计|求和|核算|相加|清单|订单/u.test(text)) return false
   return /(?:\d|[零一二三四五六七八九十百千两])\s*(?:盒|件|元|箱|袋|斤|公斤|个|瓶|包|单|套|台|份)/u.test(text) ||
     /\d[\s\S]*[,;\n][\s\S]*\d/u.test(text) || /\d/u.test(text) && excluded.test(text)

@@ -8,6 +8,7 @@ import { assessBrief, type Decision } from './team-auto.ts'
 import { writeBrief } from './team-brief.ts'
 import { briefConstraints, briefViolations, constraintIndex } from './team-constraints.ts'
 import { checkBrief, validBrief, type QualityDecision } from './team-quality.ts'
+import { declinesBriefTeam } from './team-route.ts'
 import { teamRuntime, type TeamContext } from './team-runtime.ts'
 
 const plan=26,risk=27,editor=28,assess=29,quality=30
@@ -25,6 +26,8 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
     turn.taskData || turn.additional?.length || turn.aspectRatio) throw new UnverifiedTask()
   const decline=teamRuntime(context).decline
   if(!question) return decline('请在协作指令后说明要完成的任务。','missing_context')
+  if(route==='manual' && declinesBriefTeam(question))
+    return decline('协作指令与本轮调用限制冲突，请确认是否启用协作。本轮没有外发。','missing_context')
   if(unparsedTeamList(question)) return decline('无法核实清单，请去掉客户信息或引用，按名称、数量、单位重新提供。','missing_context')
   if(!validBrief(question,key,4000)) return decline('请去掉图片链接、保留标记或敏感内容后再发起文字协作。','forbidden')
   if(policy.maxSteps<2 || route==='manual' && policy.maxSteps<4)
