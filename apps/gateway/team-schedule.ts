@@ -1,0 +1,167 @@
+import { parseScalar } from './task-input-rows.ts'
+
+type Span={start:number;end:number}
+type Session=Span & {people?:number}
+const digits='(?:[0-9]{1,6}|[零一二三四五六七八九十百千两]{1,8})'
+const clock='(上午|下午|中午|晚上|早上)?('+digits+')(?::([0-5][0-9])|[点时](半|'+digits+')?分?)'
+const range=new RegExp('(?<![0-9])'+clock+'(?:[-–—~至到－]+)'+clock+'(?![0-9])','gu')
+const individual='(?:每|单)(?:场|批|组|轮)'
+const attendee='(?:人|位|名)(?!中|志愿者|工作人员|主持人|老师|讲师|员工)'
+const capacity='(?:每间|单间|每个|每场|每批|教室|会场|会议室|场地)(?:教室|会场|会议室|场地)?(?:各|均)?'+
+  '(?:最多|限|至多|上限|不超过)?(?:可容纳|容纳|可坐|容量|限额|座位数|席位数)?(?:为|有|是|设有|:)?'
+const breakName='(?:转场|换场|间隔|场间休息|场间间隔|换教室)'
+const stagger=/(?:错时|错峰|分时|错开)|不重叠|(?:不能|不可|不得|禁止)(?:同时|并行)/u
+const optional=/(?:不用|不要求|不需要|不必|无需|无须|不需|不)(?:严格)?(?:错时|错峰|分时|错开)/gu
+
+function normalize(text:string) {
+  return text.normalize('NFKC').replace(/(?<=\d)[ \t]+(?=\d)/gu,',').replace(/[\p{Cf} \t*_\x60]/gu,'')
+}
+
+function number(raw?:string):number|undefined {
+  if(!raw) return
+  const n=Number(parseScalar(raw)?.quantity)
+  if(Number.isSafeInteger(n)) return n
+}
+
+function count(text:string,pattern:string) {
+  return number(new RegExp(pattern,'u').exec(text)?.[1])
+}
+
+// 时间均换算成同一天内的分钟。对跨日、缺起止或不合法的钟点不补猜。
+function minute(period:string,h:string,m:string) {
+  const hour=number(h)
+  const mins=m==='半'?30:m?number(m):0
+  if(hour===undefined || mins===undefined || hour>23 || mins>59) return
+  return (hour+(/下午|晚上|中午/u.test(period) && hour<12?12:0))*60+mins
+}
+
+function span(match:RegExpExecArray):Span|undefined {
+  const start=minute(match[1],match[2],match[3]??match[4])
+  const end=minute(match[5]??match[1],match[6],match[7]??match[8])
+  if(start!==undefined && end!==undefined && end>start) return {start,end}
+}
+
+function duration(text:string,prefix:string) {
+  const m=new RegExp(prefix+'(?:时长|时间|持续|需|预留)?(至少|不少于|不得少于|最多|至多|不超过|不得超过|限时|为|是|:)?('+digits+'(?:[.]\\d{1,2})?)(分钟|小时)','u').exec(text)
+  if(!m) return
+  const tail=text.slice(m.index+m[0].length)
+  const extra=m[3]==='小时' ? count(tail,'^('+digits+')分')??0 : 0
+  const minutes=Number(parseScalar(m[2])?.quantity)*(m[3]==='小时'?60:1)+extra
+  if(!Number.isSafeInteger(minutes)) return
+  return {minutes,min:/至少|少于/u.test(m[1]),max:/最多|至多|超过|限时/u.test(m[1])}
+}
+
+function requirements(text:string) {
+  const seatPattern=capacity+'('+digits+')个?(?:座位|座|席位|席|'+attendee+')'
+  const seats=count(text,seatPattern) ??
+    count(text,'(?:座位|容量|席位)(?:数|为|有|是|:)?('+digits+')个?')
+  const times=count(text,'(?:单间|每间)(?:教室|会场)?(?:容量|座位数?|席位数?)的?('+digits+')倍')
+  // “每场容纳 40 名读者”描述容量，不可把 40 当成报名人数。
+  const participants=text.replace(new RegExp(seatPattern,'gu'),'')
+  const total=count(participants,'(?:已?报名|参会|参加|参与|读者|学员|学生|听众|总人数|总计|合计|接待)(?:人数|者|读者|学生)?(?:为|有|共|是|:)?('+digits+')'+attendee) ??
+    count(participants,'(?<![0-9])('+digits+')(?:人|名|位)(?:读者|学员|学生|参与|参加|参会|报名|全部|须|必须)') ??
+    count(participants,'(?:^|[,。;]|共|共计|共有)('+digits+')'+attendee) ??
+    (times && seats ? times*seats : undefined)
+  const rounds=count(text,'(?:分成|分为|分|共|安排|举办|举行|办|限|最多|仅|只|须|需|必须|给出|制定|^|[,。;])('+digits+')(?:场|批)(?!地)')
+  const windows=[...text.matchAll(range)]
+  const window=windows.length===1?span(windows[0]):undefined
+  const session=duration(text,individual)
+  const available=duration(text,'(?:主持人(?:总共|一共)?(?:只能到场|可用|只有|仅有|最多)|可用时间|总时长)')
+  const limit=window ? window.end-window.start : available && !available.min ? available.minutes : undefined
+  const gap=duration(text,breakName)
+  const serial=stagger.test(text.replace(optional,'')) || !!gap
+  const needed=total && seats?Math.ceil(total/seats):undefined
+  const n=rounds??needed
+  const impossible=!!(rounds && needed && rounds<needed || n && (serial || n===1) && limit!==undefined &&
+    session && !session.max && n*session.minutes+(n-1)*(gap && !gap.max?gap.minutes:0)>limit)
+  const concrete=/具体排班|排班表|排出|给出排班|请排班|具体时间|时间表|时刻表|排期表|排班方案/u.test(text)
+  return {seats,total,rounds,window,session,gap,serial,needed,limit,impossible,concrete}
+}
+
+// 只核算主张采用的安排。若用户明确要检查矛盾，提示某安排不可行本身不算违规。
+function proposals(answer:string) {
+  return answer.split(/[。；;！!\n]/u).map(part=>part.split(/,(?:如果|若|如不可行|假设|假如|一旦)/u)[0]).filter(part=>
+    !/不可行|无法满足|违反|不能采用|不可采用|否决|会重叠/u.test(part) &&
+    (!/^(?:若|如果|假定|假设|如能|备选|替代|除非)/u.test(part) || /主方案/u.test(part)))
+}
+
+function people(text:string) {
+  const value=new RegExp('(?<![0-9]|共|合计|总计|容量|可容纳|志愿者|工作人员)('+digits+')'+attendee,'gu')
+  return number([...text.matchAll(value)].at(-1)?.[1])
+}
+
+function sessions(lines:string[]) {
+  const list:Session[]=[]
+  let column=-1
+  for(const line of lines) {
+    const cells=line.split('|')
+    if(cells.length>1 && cells.some(c=>/^(?:人数|读者人数|人数\(人\))$/u.test(c)))
+      column=cells.findIndex(c=>c.includes('人数'))
+    const matches=[...line.matchAll(range)]
+    for(const [i,match] of matches.entries()) {
+      const s=span(match)
+      if(!s) continue
+      const prev=matches[i-1]
+      const before=line.slice(prev?prev.index+prev[0].length:0,match.index)
+      const after=line.slice(match.index+match[0].length,matches[i+1]?.index)
+      const lead=before.split(/[,、]/u).at(-1)??''
+      const side=lead+after.split(/[,、]/u)[0]
+      // 会议窗口、值守与转场的时间段不占用独立场次。
+      if(!/第.{1,3}[场批]|[甲乙AB]室|教室[甲乙AB]/u.test(side) &&
+        /换场|转场|休息|间隔|签到|准备|值守时间|主持人|可用时间|总时段|时间窗口|全程/u.test(side)) continue
+      const allocation=column>=0 && cells.length>column?number(cells[column]):undefined
+      list.push({...s,people:allocation??people(after)??people(lead)})
+    }
+  }
+  return list.sort((a,b)=>a.start-b.start)
+}
+
+/** 只使用本轮明确的参数，不从答案倒推缺失的场地、时间和出席条件。返回固定码，不输出原话。 */
+export function scheduleIssues(question:string,answer:string):string[] {
+  const text=normalize(question)
+  if(!/排班|排期|错时|错峰|换场|转场|场次|分时|每场|每批|每轮|时间表|教室|会议室|分批|分.{1,3}[场批]/u.test(text)) return []
+  const {seats,total,rounds,window,session,gap,serial,needed,limit,impossible,concrete}=requirements(text)
+  const body=normalize(answer)
+  if(impossible && /(?<!如|若|如果|一旦)(?:不可行|不可能|不能满足|无法(?:同时|全部)?(?:满足|完成|容纳|安排|实现)|不能兼顾)/u.test(body)) return []
+  const lines=proposals(body)
+  const claims=lines.join('。')
+  const slots=sessions(lines)
+  const issues=new Set<string>()
+  if(impossible && (slots.length || /(?<!不|未)(?:可行|满足|能完成|可以完成|可容纳|没问题)/u.test(claims)))
+    issues.add('schedule_impossible')
+  const each=count(claims,'(?:每[场批组轮]|各)(?:安排|容纳|接待|为|:)?('+digits+')'+attendee)
+  const declared=count(claims,'(?:总人数|报名人数|合计|总计|共计|共|总共)(?:为|有|:)?('+digits+')'+attendee)
+  // 独立核对“第一批 20 人，第二批 30 人”，也支持人数和时段分段列出。
+  const byGroup=new RegExp('第'+digits+'[场批](?:安排|接待|为|:)?('+digits+')'+attendee,'gu')
+  const counts=[...claims.matchAll(byGroup)].map(m=>number(m[1]))
+  const expected=rounds??(slots.length || undefined)
+  const grouped=expected && counts.length===expected && counts.every(n=>n!==undefined)
+  if(seats && counts.some(n=>n!==undefined && n>seats)) issues.add('seat_capacity')
+  if(total && expected && each!==undefined && each*expected!==total) issues.add('attendance')
+  if(total && grouped && counts.reduce((s,n)=>s+(n??0),0)!==total) issues.add('attendance')
+  if(seats && each && each>seats) issues.add('seat_capacity')
+  if(total && declared!==undefined && total!==declared) issues.add('attendance')
+  let sum=0, allocated=0
+  for(const [i,slot] of slots.entries()) {
+    const n=slot.people??each
+    if(n!==undefined) {
+      if(seats && n>seats) issues.add('seat_capacity')
+      allocated++
+      sum+=n
+    }
+    const duration=slot.end-slot.start
+    if(session && (duration<session.minutes && !session.max || duration>session.minutes && !session.min))
+      issues.add('session_duration')
+    if(window && (slot.start<window.start || slot.end>window.end)) issues.add('time_window')
+    if(i && serial) {
+      const delta=slot.start-slots[i-1].end
+      if(delta<0) issues.add('schedule_overlap')
+      else if(gap && !gap.max && delta<gap.minutes) issues.add('changeover')
+    }
+  }
+  if(limit!==undefined && slots.some(slot=>slot.end-slots[0].start>limit)) issues.add('time_window')
+  if(total && allocated && allocated===slots.length && sum!==total) issues.add('attendance')
+  if(!impossible && concrete && window && session && (slots.length<(rounds??needed??1) ||
+    total && seats && !grouped && allocated!==slots.length)) issues.add('schedule_missing')
+  return [...issues]
+}
