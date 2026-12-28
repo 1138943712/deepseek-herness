@@ -2,6 +2,13 @@ import type { TaskInput, TaskRow } from '../../packages/contracts/task-tools.ts'
 import { aggregate, compareRows, duplicates, selectRows, taskOptions } from './task-data-rows.ts'
 import { calculate, TaskIssue } from './task-data-decimal.ts'
 
+/** 只有单独、明确的肯定指令能将查重范围从筛选结果扩大到原清单。 */
+function wholeList(text:string) {
+  if(/不|别|无需|禁止|切勿|仅|只|排除|取消|忽略|避免|拒绝|不要|跳过/u.test(text)) return false
+  return text.split(/[,;。!?、:]/u).some(part=>
+    /^(?:请|帮我|再|另行|同时|并|核对|检查|查找|对|按)*(?:原始清单|原始数据|全部行)(?:的|进行|中)?(?:查重|重复项?)$/u.test(part))
+}
+
 /** 所有分支都从原始行复算，不依赖模型发送的数据、工具回执或上轮模型答案。 */
 export function analyzeTask(input:TaskInput,text:string) {
   const options=taskOptions(text)
@@ -12,8 +19,7 @@ export function analyzeTask(input:TaskInput,text:string) {
   const rows=selectRows(input.rows,options)
   const other=input.compare && selectRows(input.compare,options)
   // 有范围限制时只向复核提供范围内的重复项。显式核对原始清单和无限制的排序保留原行号。
-  const scoped=(options.filter.length>0 || options.top!==undefined) &&
-    !/(?:原始清单|原始数据|全部行).{0,8}(?:查重|重复)|(?:查重|重复).{0,8}(?:原始清单|原始数据|全部行)/u.test(options.text)
+  const scoped=(options.filter.length>0 || options.top!==undefined) && !wholeList(options.text)
   const checked=(source:TaskRow[],selected:TaskRow[])=>duplicates(!scoped?source:
     options.dedup?selectRows(source,{...options,dedup:false}):selected)
   const checks=checked(input.rows,rows)

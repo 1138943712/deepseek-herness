@@ -233,3 +233,12 @@ test('未支持分页时禁止自动放大到整份清单',()=>{
     assert.deepEqual(runTaskTool('aggregate_data',repeated,text),{clarify:check.answer})
   }
 })
+
+test('否定、跨分句或不明确的原始清单描述不会扩大查重和复核范围',()=>{
+  for(const phrase of ['筛选结果查重，不查原始清单','仅查筛选结果的重复项，不要对原始清单查重',
+    '对筛选结果查重，不要检查全部行','忽略原始清单，查重','核对原始清单的说明，重复项']) {
+    const text='多智能体协作：数量大于20盒，'+phrase
+    assert.deepEqual(runTaskTool('find_duplicates',repeated,text),{duplicates:[]})
+    assert.doesNotMatch(validateTaskAnswer(text,repeated,'').answer,/甲|17盒/u)
+  }
+})
