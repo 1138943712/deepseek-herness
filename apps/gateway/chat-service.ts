@@ -1,3 +1,5 @@
+import { UnverifiedTask, activeRevision, closeRun, dispatch, persistStep, type AgentLease } from './agent-recovery.ts'
+import { RunStage } from '../../packages/contracts/agent-recovery.ts'
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
@@ -20,6 +22,8 @@ import type { MessageKey } from '../../packages/contracts/image.ts'
 
 export interface Turn extends EventKey {
   text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string; additional?:string[]; aspectRatio?:import('../../packages/contracts/image-options.ts').AspectRatio
+  lease?:AgentLease
+  resumed?:boolean
   scope?: Scope
   previousEventKey?: string
 }
@@ -75,13 +79,6 @@ export function localNotice(text: string, pureText: boolean, key: string): strin
   if (lookupPolicy(text)==='outside') return outsideLookup
 }
 
-async function activeRevision(db: PoolClient, employee: string) {
-  const version = await db.query<{revision:string}>(`SELECT coalesce(string_agg(
-    memory_id::text || ':' || version_no::text, ',' ORDER BY memory_id),'') AS revision
-    FROM app.memory_version WHERE employee_id=$1 AND status_code=$2`,[employee,MemoryStatus.Active])
-  return digest(version.rows[0].revision)
-}
-
 export async function registerUsage(db:PoolClient,employee:string,event:string,version:number,step=1) {
   const result=await db.query(`INSERT INTO app.chat_usage
     (employee_id,event_key,model_id,template_version,status_code,step_no) VALUES ($1,$2,$3,$4,$5,$6)
@@ -102,10 +99,14 @@ const accepted = (result: Completion) => !!(result.answer || result.image || res
 export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch, root='/opt/private-assets') {
   const history = recentChat()
   async function respond(turn: Turn, client: AbortSignal, progress?: (event: ChatProgress) => void): Promise<string> {
-    const signal = AbortSignal.any([client, AbortSignal.timeout(50_000)])
+    const budget=turn.lease?.remaining ?? 50_000
+    const deadline=performance.now()+budget
+    const remaining=()=>Math.max(0,Math.floor(deadline-performance.now()))
+    const signal = AbortSignal.any([client, AbortSignal.timeout(budget)])
     const { binding, eventKey, text } = turn
     const employee = binding.employeeId
     const notice = localNotice(text,true,key)
+    if (notice && turn.resumed) throw new UnverifiedTask(notice)
     if (notice) return notice
     const textOnly = lookupPolicy(text)==='disabled'
     signal.throwIfAborted()
@@ -119,21 +120,23 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       }
       // 只比较版本，不持久化规则正文或会话历史。删除、停用或替换后不沿用旧答复。
       const revision = await activeRevision(db,employee)
+      if(turn.lease && (revision!==turn.lease.revision || known.length!==turn.refs.length)) throw new UnverifiedTask(changed)
+      async function clarify(answer:string) {
+        await persistStep(db,turn,turn.lease?.step??1,remaining(),{answer})
+        return {clarify:answer}
+      }
       const reference = followReference(text)
-      const focusKey = reference && history.previous(turn,revision)?.[reference]
-      if (reference==='other' && !focusKey) return {clarify:'无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。'}
+      const focusKey = turn.lease?.focusKey ?? (reference && history.previous(turn,revision)?.[reference])
+      if (reference==='other' && !focusKey) return clarify('无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。')
       const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey,
         requiresImageEvidence(text,true) ? '' : text)
       signal.throwIfAborted()
       if (reference==='current' && !focusKey && candidates.length && /它|那张|这张/u.test(text)) {
-        return {clarify:'无法确定你指的图片。请说明要查当前会话的最新一条，还是上一条。'}
+        return clarify('无法确定你指的图片。请说明要查当前会话的最新一条，还是上一条。')
       }
-      if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
-      signal.throwIfAborted()
       return { known, revision, candidates, focusKey }
     })
-    if (!permit) return '本条消息已处理，不会重复提交。'
-    if (permit.clarify!==undefined) return permit.clarify
+    if ('clarify' in permit) return permit.clarify
     const {known,revision,candidates,focusKey} = permit
     const rules=known.map(row=>row.ruleText)
     const pairs = textOnly || focusKey ? [] : history.get(turn,revision)
@@ -168,67 +171,93 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       history.add(turn,revision,answer,query.focus(target))
       return answer
     }
-    for (let step = 1; step <= maxChatSteps; step++) {
-      if (step > 1) {
-        // 进度回调可能断开连接或改变授权。再次核实后才登记即将发出的步骤。
+    const start=turn.lease?.step ?? 1
+    for (let step = start; step <= maxChatSteps; step++) {
+      signal.throwIfAborted()
+      const ready = await store.transaction(binding,async db => {
+        await memoryStore(db,employee,randomUUID()).lock()
+        if (revision !== await activeRevision(db,employee)) return 'changed'
+        if (turn.resumed && step===start) {
+          const {rows}=await db.query(`SELECT step_no,status_code,template_version,model_id FROM app.chat_usage
+            WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[employee,eventKey])
+          if(rows.length!==step-1 || rows.some((row,i)=>row.step_no!==i+1 || row.status_code!==ChatStatus.Completed
+            || row.template_version!==chatTemplateVersion || row.model_id!==chatModel)) throw new UnverifiedTask('原步骤无法核实')
+          if (step>1) trace.push(...await query.restore(db,turn.lease?.checkpoint,signal))
+        }
         signal.throwIfAborted()
-        const ready = await store.transaction(binding,async db => {
-          await memoryStore(db,employee,randomUUID()).lock()
-          if (revision !== await activeRevision(db,employee)) return false
-          signal.throwIfAborted()
-          if (!await registerUsage(db,employee,eventKey,chatTemplateVersion,step)) throw Error('重复的模型步骤')
-          signal.throwIfAborted()
-          return true
-        })
-        if (!ready) return changed
-      }
+        if (!await registerUsage(db,employee,eventKey,chatTemplateVersion,step)) return 'duplicate'
+        await dispatch(db,turn,step)
+        signal.throwIfAborted()
+        return 'ok'
+      })
+      if (ready==='changed') return changed
+      if (ready==='duplicate' && turn.resumed) throw new UnverifiedTask('重复的模型步骤')
+      if (ready==='duplicate') return '本条消息已处理，不会重复提交。'
       let result: Completion
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),memory:query.memoryAccess(),follow:!!focusKey,imageTools:agent.names,references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),
+            memory:query.memoryAccess(),follow:!!focusKey,imageTools:turn.lease ? [] : agent.names,
+            references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
-        // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
         result = {inputTokens:null, outputTokens:null}
       }
-      // 先独立结算本步。工具失败、取消或下一步无法登记时仍保留已发生的用量。
-      const unchanged = await store.transaction(binding,async db => {
+      const tools=result.tools
+      const guard=step===1 && (result.answer || result.image) && (focusKey || requiresImageEvidence(text,count>0))
+      const lease=turn.lease
+      const outcome=await store.transaction(binding,async db=>{
         await memoryStore(db,employee,randomUUID()).lock()
         await settleUsage(db,employee,eventKey,result,accepted(result),step)
-        const valid = revision === await activeRevision(db,employee)
-        if (valid && !signal.aborted && result.answer && result.applied?.length) await query.adopt(db,result.applied)
-        return valid
-      })
-      if (!unchanged) return changed
-      signal.throwIfAborted()
-      const tools = result.tools
-      if (tools && step < maxChatSteps) {
-        const replies = await store.transaction(binding,async db => {
-          await memoryStore(db,employee,randomUUID()).lock()
-          if (revision !== await activeRevision(db,employee)) return
-          const output = await query.run(db,tools,signal)
+        if (revision!==await activeRevision(db,employee)) return {invalid:true}
+        if (signal.aborted || !accepted(result)) {
+          if (lease) await closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
+          return {}
+        }
+        if (tools && step<maxChatSteps) {
+          const replies=await query.run(db,tools,signal)
           signal.throwIfAborted()
-          return output
+          await persistStep(db,turn,step,remaining(),{answer:replies.done,checkpoint:query.checkpoint(),focusKey,events:replies.progress})
+          return {replies}
+        }
+        // 跳过必要查询的直答不能进入历史，更不能执行写工具。
+        const answer=guard ? query.report() : result.report ? query.report(result.report.target) : result.answer
+        if(answer) {
+          if(!guard && result.applied?.length) await query.adopt(db,result.applied)
+          await persistStep(db,turn,step,remaining(),{answer})
+          return {answer}
+        }
+        // 图片动作沿用原有单据的防重和计量机制，绝不从聊天断点再次提交。
+        if(lease) await closeRun(db,binding,lease.marker,RunStage.Invalidated,lease.owner)
+        return {}
+      }).catch(async error=>{
+        // 工具或断点写入失败时仍保全已发生的用量。提交回执丢失时只核对原登记。
+        await store.transaction(binding,async db=>{
+          const pending=await db.query(`SELECT 1 FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2
+            AND step_no=$3 AND status_code=10 FOR UPDATE`,[employee,eventKey,step])
+          if(pending.rowCount===1) {
+            await settleUsage(db,employee,eventKey,result,accepted(result),step)
+            if(lease) await closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
+          }
         })
-        if (!replies) return changed
-        // 事务提交后才通知工作区。查询过程不作为对话历史送回模型。
+        throw error
+      })
+      if (outcome.invalid) return changed
+      signal.throwIfAborted()
+      const {replies,answer}=outcome
+      if (replies) {
         for (const event of replies.progress) if (!signal.aborted) progress?.(event)
         if (replies.done) return finish(replies.done)
         trace.push(...replies.messages)
         continue
       }
-      // 模型可能跳过工具，直接复述旧状态或要求生成。结算本步后仅提示未核实，不执行、不回写历史。
-      if (step === 1 && (result.answer || result.image) && (focusKey || requiresImageEvidence(text,count > 0))) {
-        return query.report()
-      }
-      if (!textOnly && result.image && turn.source && step === 1) {
+      if(answer) return guard ? answer : finish(answer,result.report?.target)
+      if (!turn.lease && !textOnly && result.image && turn.source && step===1) {
         const reply = await agent.execute(result.image,signal,observe)
         if (result.image.name==='analyze_image') return reply
         history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
         return reply
       }
-      if (result.report) return finish(query.report(result.report.target),result.report.target)
-      if (result.answer) return finish(result.answer)
       break
     }
     // 交给入口输出 503 或流式错误终帧，避免把服务故障当成成功的聊天内容。

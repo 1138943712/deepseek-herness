@@ -1,3 +1,6 @@
+import {allowedImages} from './image-agent.ts'
+import {closeRun,createRun,readReceipt,recoveryWorker} from './agent-recovery.ts'
+import {isAgentMarker,RunStage} from '../../packages/contracts/agent-recovery.ts'
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {readFileSync,rmSync} from 'node:fs'
 import {createServer} from 'node:http'
@@ -37,6 +40,7 @@ async function focus(db:PoolClient,employee:string,key:string) {
 function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
   const queue=reviews(store,keys.review)
   const chat=keys.chat ? chatService(store,keys.chat,images) : undefined
+  const recovery=chat && recoveryWorker(store,chat.respond)
   const recent=new Map<string,Last>()
   const tickets=turnTickets<Receipt>()
   const timer=setInterval(()=>{
@@ -46,9 +50,9 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
   },30000).unref()
 
   function record(marker:string,input:Input,pureText:boolean) {
-    return tickets.register(marker,()=>prepare(input,pureText))
+    return tickets.register(marker,()=>prepare(marker,input,pureText))
   }
-  async function prepare(input:Input,pureText:boolean) {
+  async function prepare(marker:string,input:Input,pureText:boolean) {
     const binding=await store.current()
     if(!binding) throw Error('绑定不可用')
     const {text,sessionId,eventId}=input
@@ -120,6 +124,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
           ticket.chat={binding,...event,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
+          if(!direct && !selected && pureText && isAgentMarker({marker}) &&
+             !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length) {
+            ticket.chat.lease=await createRun(db,ticket.chat,marker,input)
+          }
         }
       }
       return ticket
@@ -135,7 +143,9 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     // 个别适配器未提供 sessionId，先于异步登记结束返回工具结果。
     const ticket=await tickets.take(marker,signal,allowChat?7500:2700)
     if(allowChat && chat && ticket.chat) {
-      return {notice:await chat.respond(ticket.chat,signal,progress),label:'',rules:[]}
+      const notice=ticket.chat.lease && recovery ? await recovery.run(ticket.chat,progress)
+        : await chat.respond(ticket.chat,signal,progress)
+      return {notice,label:'',rules:[]}
     }
     return store.transaction(ticket.binding,async db=>{
       const memory=memoryStore(db,ticket.binding.employeeId,randomUUID())
@@ -153,7 +163,16 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       return {notice:ticket.notice,label:ticket.inspect?'已记录':'本轮采用',rules}
     })
   }
-  return {record,context,enabled:!!chat,close:()=>clearInterval(timer)}
+  async function receipt(path:string,marker:string) {
+    const binding=await store.current()
+    if(!binding) return
+    if(path==='/api/v1/agent/recover') return store.transaction(binding,db=>readReceipt(db,binding,marker))
+    const cancel=path==='/api/v1/agent/cancel'
+    const closed=await store.transaction(binding,db=>closeRun(db,binding,marker,cancel?RunStage.Cancelled:RunStage.Delivered))
+    if(cancel) recovery?.cancel(marker)
+    return closed ? null : undefined
+  }
+  return {record,context,receipt,enabled:!!chat,close:()=>{clearInterval(timer);recovery?.close()}}
 }
 
 /** 插件和入口一对一共享私有套接字。此接口无 TCP 监听、无员工字段、无通用 SQL 或代理能力。 */
@@ -174,6 +193,14 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       }
       if(req.method!=='POST') throw Error()
       const input=await readInput(req)
+      if(req.url && ['/api/v1/agent/recover','/api/v1/agent/cancel','/api/v1/agent/delivered'].includes(req.url)) {
+        res.setHeader('Cache-Control','no-store')
+        res.setHeader('Content-Type','application/json')
+        if(!isAgentMarker(input)) return void res.writeHead(400).end(JSON.stringify({code:40001,data:null,message:'参数错误'}))
+        const data=await service.receipt(req.url,input.marker)
+        if(data===undefined) return void res.writeHead(404).end(JSON.stringify({code:40401,data:null,message:'未找到原任务'}))
+        return void res.writeHead(200).end(JSON.stringify({code:200,data,message:'已核对原任务'}))
+      }
       if(req.url==='/api/v1/chat') {
         res.setHeader('X-Request-Id',randomUUID())
         res.setHeader('Cache-Control','no-store')

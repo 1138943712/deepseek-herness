@@ -6,6 +6,7 @@ import { imageQueries, maxChatSteps, type ImageReader, type ToolCall, type ToolM
 import { preferenceQueries, preferenceReader, type PreferenceTurn } from './preference-tools.ts'
 import type { Binding } from './store.ts'
 
+export class StaleToolReceipt extends Error {}
 interface Batch { calls:ToolCall[]; receipt:string }
 export interface AgentCheckpoint { turnKey:string; batches:Batch[] }
 interface Turn extends PreferenceTurn {refs:Reference[]}
@@ -44,12 +45,12 @@ export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:T
     const invalid='原查询已变化，不能继续旧任务'
     const messages:ToolMessage[]=[]
     if (batches.length || !fields(saved,['turnKey','batches']) || saved.turnKey!==turnKey
-      || !Array.isArray(saved.batches) || !saved.batches.length || saved.batches.length>=maxChatSteps) throw Error(invalid)
+      || !Array.isArray(saved.batches) || !saved.batches.length || saved.batches.length>=maxChatSteps) throw new StaleToolReceipt(invalid)
     try {
       for (const batch of saved.batches) {
-        if (!fields(batch,['calls','receipt']) || typeof batch.receipt!=='string' || !/^[a-f0-9]{64}$/u.test(batch.receipt)) throw Error(invalid)
+        if (!fields(batch,['calls','receipt']) || typeof batch.receipt!=='string' || !/^[a-f0-9]{64}$/u.test(batch.receipt)) throw new StaleToolReceipt(invalid)
         const step=await read(db,batch.calls,signal)
-        if (ended || batches.at(-1)?.receipt!==batch.receipt) throw Error(invalid)
+        if (ended || batches.at(-1)?.receipt!==batch.receipt) throw new StaleToolReceipt(invalid)
         messages.push(...step.messages)
       }
       return messages

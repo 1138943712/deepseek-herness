@@ -1,0 +1,266 @@
+import { StaleToolReceipt } from './agent-tools.ts'
+import { selection } from './image-selection.ts'
+import {createCipheriv,createDecipheriv,hkdfSync,randomBytes,randomUUID} from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { request } from 'node:http'
+import type { PoolClient } from 'pg'
+import { RunStage as Stage, RecoveryStatus, isAgentSource, isRecoveryData, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
+import { isChatProgress, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
+import { fields, memoryId, positive, record, type Input, type Reference } from '../../packages/contracts/memory.ts'
+import type { Scope } from '../../packages/contracts/memory-rules.ts'
+import type { Binding, Store } from './store.ts'
+import { digest, memoryStore } from './memory-store.ts'
+import type { Turn } from './chat-service.ts'
+
+/** 只有经核验的工作区才能回读本人原消息。断点不包含原问题、历史聊天和规则正文。 */
+export interface AgentLease {
+  marker:string
+  owner:string
+  revision:string
+  step:number
+  remaining:number
+  progress:ChatProgress[]
+  checkpoint?:unknown
+  focusKey?:string
+}
+export class UnverifiedTask extends Error {}
+interface Data {
+  requiresPrior?:boolean
+  refs: Reference[]
+  scope?:Scope
+  focusKey?:string
+  checkpoint?:unknown
+}
+function isData(raw:unknown): raw is Data {
+  if(!record(raw) || !Array.isArray(raw.refs) || raw.refs.length>10 ||
+    !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
+  if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
+  const scope=raw.scope
+  return !scope || fields(scope,['category','shop','purpose','product','platform']) &&
+    Object.values(scope).every(v=>typeof v==='string'&&v.length<=96)
+}
+export async function activeRevision(db:PoolClient,employee:string) {
+  const {rows}=await db.query<{revision:string}>(`SELECT coalesce(string_agg(
+    memory_id::text || ':' || version_no::text, ',' ORDER BY memory_id),'') AS revision
+    FROM app.memory_version WHERE employee_id=$1 AND status_code=20`,[employee])
+  return digest(rows[0].revision)
+}
+
+// 使用独立派生密钥，绑定账号、原消息、记忆版本与步骤。换实例或密钥轮换后旧断点失效。
+const token=()=>readFileSync('/run/secrets/memory_token','utf8').trim()
+function context(binding:Binding,event:string,revision:string,step:number) {
+  const aad=Buffer.from(JSON.stringify([binding.employeeId,binding.version,event,revision,step]))
+  const key=Buffer.from(hkdfSync('sha256',token(),aad,'dsh-agent-run-v1',32))
+  return {
+    seal(value:unknown) {
+      const iv=randomBytes(12)
+      const cipher=createCipheriv('aes-256-gcm',key,iv)
+      cipher.setAAD(aad)
+      return Buffer.concat([iv,cipher.update(JSON.stringify(value),'utf8'),cipher.final(),cipher.getAuthTag()])
+    },
+    open(value:Buffer):unknown {
+      const decipher=createDecipheriv('aes-256-gcm',key,value.subarray(0,12))
+      decipher.setAAD(aad)
+      decipher.setAuthTag(value.subarray(-16))
+      return JSON.parse(Buffer.concat([decipher.update(value.subarray(12,-16)),decipher.final()]).toString())
+    },
+  }
+}
+
+/** 与原消息去重记录一起提交。请求未登记前即使实例退出也可核对原事件。 */
+export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Input) {
+  const {binding,eventKey,refs,scope}=turn
+  const requiresPrior=!!turn.previousEventKey && !turn.omitHistory &&
+    /刚才|接着|上面|上次|前面|上一(?:个|条|次|份)|继续|照旧|刚说|如上|照着|前文|按原来|它|另一张/u.test(turn.text)
+  const revision=await activeRevision(db,binding.employeeId)
+  const owner=randomUUID()
+  const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
+      memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint)
+    SELECT $1,$2,$3,$4,$5,$6,10,1,50000,$7,clock_timestamp()+interval '15 seconds',
+      clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8 FROM app.agent_settings WHERE singleton=1`,
+    [binding.employeeId,eventKey,marker,binding.version,revision,digest(input.sessionId,input.eventId,input.text),
+     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior})])
+  if(result.rowCount!==1) throw Error('未取得断点恢复配置')
+  return {marker,owner,revision,step:1,remaining:50000,progress:[]}
+}
+
+/** 只允许同一执行者领取未登记的下一步。必须与 chat_usage 的唯一登记在同一短事务中。 */
+export async function dispatch(db:PoolClient,turn:Turn,step:number) {
+  const lease=turn.lease
+  if(!lease) return
+  const result=await db.query(`UPDATE app.agent_run SET stage_code=20,
+      lease_until=clock_timestamp()+interval '55 seconds',changed_at=clock_timestamp()
+    WHERE employee_id=$1 AND event_key=$2 AND execution_id=$3 AND stage_code=10 AND step_no=$4
+      AND lease_until>clock_timestamp() AND recover_until>clock_timestamp() AND budget_ms>0`,
+    [turn.binding.employeeId,turn.eventKey,lease.owner,step])
+  if(result.rowCount!==1) throw Error('任务已停止或执行权已失效')
+}
+
+interface Outcome {answer?:string; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
+/** 计量、只读工具回执和下一步一起提交，绝不在模型调用期间持锁。 */
+export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:number,out:Outcome) {
+  const lease=turn.lease
+  if(!lease) return
+  const {eventKey,binding}=turn
+  const next=out.answer ? step : step+1
+  const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
+  const data:Data={refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
+  const saved=context(binding,eventKey,lease.revision,next).seal(out.answer??data)
+  const result=await db.query(`UPDATE app.agent_run r SET stage_code=$5,step_no=$6,budget_ms=$7,checkpoint=$8,
+      progress=progress || $9::jsonb,changed_at=clock_timestamp(),
+      recover_until=CASE WHEN resumed_at IS NULL THEN clock_timestamp()+s.recovery_hours*interval '1 hour' ELSE recover_until END,
+      config_version=CASE WHEN resumed_at IS NULL THEN s.config_version ELSE r.config_version END,
+      execution_id=CASE WHEN $5::smallint=30 THEN NULL ELSE execution_id END,
+      lease_until=CASE WHEN $5::smallint=30 THEN NULL ELSE clock_timestamp()+interval '10 seconds' END
+    FROM app.agent_settings s WHERE singleton=1 AND r.employee_id=$1 AND event_key=$2 AND execution_id=$3
+      AND step_no=$4 AND stage_code IN (10,20) AND recover_until>clock_timestamp() AND lease_until>clock_timestamp()`,
+    [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[])])
+  if(result.rowCount!==1) throw Error('任务已撤销或过期')
+}
+
+const clear=`checkpoint=NULL,execution_id=NULL,lease_until=NULL,changed_at=clock_timestamp()`
+export async function closeRun(db:PoolClient,binding:Binding,marker:string,
+  stage:typeof Stage.Cancelled|typeof Stage.Delivered|typeof Stage.Unconfirmed|typeof Stage.Invalidated,owner?:string) {
+  const result=await db.query(`UPDATE app.agent_run SET stage_code=$3,`+clear+`
+    WHERE employee_id=$1 AND marker=$2 AND auth_version=$4 AND ($5::uuid IS NULL OR execution_id=$5)
+      AND (stage_code=30 AND $3::smallint IN (40,50) OR stage_code IN (10,20) AND $3::smallint<>40)`,
+    [binding.employeeId,marker,stage,binding.version,owner??null])
+  return result.rowCount===1
+}
+const stopped=new Map<number,string>([
+  [Stage.Delivered,'本轮结果已送达，请查看原对话。'],
+  [Stage.Cancelled,'本轮已取消。'],
+  [Stage.Unconfirmed,'本轮请求结果待核实，不会自动重发。'],
+  [Stage.Expired,'本轮恢复时间已过，不再调用模型。'],
+  [Stage.Invalidated,'原消息、授权或记忆已变化，本轮已停止。'],
+])
+interface Row {
+  event_key:string; marker:string; stage_code:number; step_no:number; memory_revision:string
+  progress:unknown; checkpoint:Buffer; expired:boolean
+}
+const columns='event_key,marker,stage_code,step_no,memory_revision,progress,checkpoint,recover_until<=clock_timestamp() AS expired'
+export async function readReceipt(db:PoolClient,binding:Binding,marker:string):Promise<RecoveryData|undefined> {
+  await memoryStore(db,binding.employeeId,randomUUID()).lock()
+  const {rows:[row]}=await db.query<Row>('SELECT '+columns+` FROM app.agent_run
+    WHERE employee_id=$1 AND marker=$2 AND auth_version=$3 FOR SHARE`,[binding.employeeId,marker,binding.version])
+  if(!row) return
+  let statusCode:RecoveryData['statusCode']=RecoveryStatus.Stopped
+  let reply=stopped.get(row.stage_code)??''
+  if(!reply) {
+    if(row.expired) reply='本轮恢复时间已过，不再调用模型。'
+    else if(row.memory_revision!==await activeRevision(db,binding.employeeId)) reply='记忆已变化，本轮已停止。'
+    else if(row.stage_code===Stage.WaitingDelivery) {
+      try {
+        const answer=context(binding,row.event_key,row.memory_revision,row.step_no).open(row.checkpoint)
+        if(typeof answer!=='string') throw Error('恢复结果格式有误')
+        reply=answer
+        statusCode=RecoveryStatus.Completed
+      } catch {
+        await db.query('UPDATE app.agent_run SET stage_code=80,'+clear+' WHERE employee_id=$1 AND marker=$2 AND stage_code=30',
+          [binding.employeeId,marker])
+        reply='无法核实原答复，本轮已停止。'
+      }
+    } else if(row.stage_code===Stage.Sending||row.stage_code===Stage.Ready) statusCode=RecoveryStatus.Working
+  }
+  const result={statusCode,reply,progress:row.progress}
+  if(!isRecoveryData(result)) throw Error('恢复状态异常')
+  return result
+}
+
+/** 404/暂时不可达可稍后再读工作区。410 表示原事件已删除、取消或身份不匹配。 */
+type Source = (marker:string)=>Promise<Input|null|undefined>
+export const workspaceSource:Source=marker=>new Promise((resolve,reject)=>{
+  const req=request({socketPath:'/run/relay/agent.sock',path:'/api/v1/agent/source',method:'POST',
+    signal:AbortSignal.timeout(3000),headers:{Authorization:'Bearer '+token(),'Content-Type':'application/json'}},res=>{
+    let body=''
+    res.setEncoding('utf8')
+    res.on('data',part=>{
+      body+=part
+      if(body.length>32768) res.destroy(Error('消息过长'))
+    })
+    res.once('error',reject)
+    res.once('end',()=>{
+      if(res.statusCode!==200) return resolve(res.statusCode===410 ? null : undefined)
+      try {
+        const value:unknown=JSON.parse(body)
+        resolve(fields(value,['code','data','message']) && value.code===200 && isAgentSource(value.data) ? value.data : null)
+      } catch {resolve(null)}
+    })
+  })
+  req.on('error',reject)
+  req.end(JSON.stringify({marker}))
+})
+
+interface Claim extends Row {
+  execution_id:string; budget_ms:number; input_hash:string
+}
+async function claimRun(db:PoolClient,binding:Binding) {
+  const args=[binding.employeeId,binding.version]
+  await db.query(`WITH ended AS (
+    UPDATE app.agent_run SET stage_code=CASE WHEN stage_code=20 THEN 60 ELSE 70 END,`+clear+`
+    WHERE employee_id=$1 AND auth_version=$2 AND stage_code IN (10,20,30)
+      AND (recover_until<=clock_timestamp() OR (stage_code=20 AND lease_until<=clock_timestamp()))
+    RETURNING employee_id,event_key,step_no,stage_code)
+    UPDATE app.chat_usage u SET status_code=30 FROM ended e
+      WHERE e.stage_code=60 AND u.employee_id=e.employee_id AND u.event_key=e.event_key
+        AND u.step_no=e.step_no AND u.status_code=10`,args)
+  const {rows}=await db.query<Claim>(`WITH pending AS (
+      SELECT marker AS next_marker FROM app.agent_run
+        WHERE employee_id=$1 AND auth_version=$2 AND stage_code=10 AND lease_until<=clock_timestamp()
+         AND recover_until>clock_timestamp() ORDER BY lease_until LIMIT 1 FOR UPDATE SKIP LOCKED)
+    UPDATE app.agent_run SET execution_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '12 seconds',
+      resumed_at=coalesce(resumed_at,clock_timestamp())
+    FROM pending WHERE employee_id=$1 AND marker=next_marker
+    RETURNING `+columns+',execution_id,budget_ms,input_hash',args)
+  return rows[0]
+}
+
+/** 公开请求不能启动或复活一个任务。只有已认证工作区的原消息和未发送的断点才允许继续。 */
+export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal,progress?:(event:ChatProgress)=>void)=>Promise<string>,source:Source=workspaceSource) {
+  const running=new Map<string,AbortController>()
+  async function run(turn:Turn,progress?:(event:ChatProgress)=>void) {
+    const marker=turn.lease!.marker
+    if(running.has(marker)) throw Error('本轮已有执行者')
+    const controller=new AbortController()
+    running.set(marker,controller)
+    try {return await respond(turn,controller.signal,progress)}
+    finally {running.delete(marker)}
+  }
+  async function tick() {
+    const binding=await store.current()
+    if(!binding) return
+    const row=await store.transaction(binding,db=>claimRun(db,binding))
+    if(!row) return
+    const {marker,execution_id:owner,memory_revision:revision,step_no:step,event_key:eventKey}=row
+    const input=await source(marker).catch(()=>undefined)
+    if(input===undefined) return
+    let validated=false
+    try {
+      if(!input || !isAgentSource(input) || eventKey!==digest('chat',input.sessionId,input.eventId)
+        || row.input_hash!==digest(input.sessionId,input.eventId,input.text)
+        || row.budget_ms<=0 || !Array.isArray(row.progress) || !row.progress.every(isChatProgress)) throw Error()
+      const data=context(binding,eventKey,revision,step).open(row.checkpoint)
+      if(!isData(data) || data.requiresPrior || (step>1)!==(data.checkpoint!==undefined)) throw Error()
+      const lease:AgentLease={marker,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
+        checkpoint:data.checkpoint,focusKey:data.focusKey}
+      const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
+        refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true}
+      validated=true
+      await run(turn)
+    } catch (error) {
+      // 数据库连接、锁等待等短暂错误保留断点。新实例再次核验，绝不领取已登记步骤。
+      if(validated && !(error instanceof StaleToolReceipt || error instanceof UnverifiedTask)) throw error
+      // 只有未登记的新步骤可以直接作废。已登记请求仍由超时核对结转，不能伪造失败。
+      await store.transaction(binding,db=>db.query(`UPDATE app.agent_run SET stage_code=80,`+clear+`
+        WHERE employee_id=$1 AND marker=$2 AND execution_id=$3 AND stage_code=10`,[binding.employeeId,marker,owner]))
+    }
+  }
+  let busy=false
+  const timer=setInterval(()=>{
+    if(busy) return
+    busy=true
+    void tick().catch(()=>console.error('待恢复任务暂未核实')).finally(()=>{busy=false})
+  },2000).unref()
+  return {run,tick,cancel:(marker:string)=>running.get(marker)?.abort(),close:()=>clearInterval(timer)}
+}
