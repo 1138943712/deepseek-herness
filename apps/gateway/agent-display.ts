@@ -166,7 +166,7 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
   // 宿主只保留渲染后的文本。仅从执行记录识别固定角色，同一角色多次参与也只列一次。
   function participants(text:string) {
     const roles=new Set<string>()
-    for(const match of text.matchAll(/【(协作调度|数据分析|清单核查|报表整理|独立复核|方案起草|风险评估|综合答复|任务研判)】/gu))
+    for(const match of text.matchAll(/【(协作调度|数据分析|清单核查|报表整理|独立复核|方案起草|风险评估|综合答复|任务研判|答案校验)】/gu))
       roles.add(match[1])
     return roles.size?' · '+[...roles].join('、'):''
   }

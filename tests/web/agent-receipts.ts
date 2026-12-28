@@ -8,7 +8,7 @@ import { RecoveryStatus } from '../../packages/contracts/agent-recovery.ts'
 import { agentReceiptsPath } from '../../packages/contracts/agent-source.ts'
 
 const task=(operationCode:TaskOperation,phaseCode:10|20|30):ChatProgress=>({kindCode:50,operationCode,phaseCode})
-const planning=[task(190,10),task(200,10)]
+const planning=[task(250,20),task(190,10),task(200,10)]
 const analysis=[task(140,10),task(140,20),task(150,10),task(160,10),task(170,10),task(150,10),
   task(160,20),task(150,20),task(170,20),task(150,20),task(180,10),task(180,20)]
 const ref={eventId:'event',turn:2,marker:'private'}
@@ -88,7 +88,7 @@ try {
             if(id==='different') return json([])
             if(id==='original' && collaboration) return json([inlineReceipt(ref,ready?
               {statusCode:RecoveryStatus.Completed,reply:'方案已整理，引用【数据分析】。',
-                progress:[...planning,task(200,20),task(190,20),task(210,10),task(210,20)]}:
+                progress:[...planning,task(200,20),task(190,20),task(210,10),task(210,20),task(260,10),task(260,20),task(280,20)]}:
               {statusCode:RecoveryStatus.Working,reply:'',progress:planning})])
             if(id==='original' && stopped) return json([{eventId:'event',turn:2,waiting:false,text:'任务已停止\n\n本轮已取消。'}])
             if(id==='original' && finishing) { finishing=false;return json([]) }
@@ -164,7 +164,8 @@ try {
   ready=true
   const summary=view.locator('summary')
   await summary.waitFor()
-  assert.equal(await summary.innerText(),'已恢复原任务 · 执行记录 · 方案起草、风险评估、综合答复')
+  assert.equal(await summary.innerText(),'已恢复原任务 · 执行记录 · 方案起草、风险评估、综合答复、答案校验')
+  assert.match(await view.textContent()??'',/本轮任务约束.*答案校验.*已按约束修正/su)
   assert.equal(await stop.count(),0)
   assert.doesNotMatch(await view.textContent()??'',/private/u)
   const team=frame.locator('#team')
