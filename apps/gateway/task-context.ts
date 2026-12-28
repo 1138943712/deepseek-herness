@@ -31,6 +31,7 @@ const reset=/^(?:请|帮我|先)?(?:清空|取消|结束|停止|忘记|删除|�
 const follow=/^(?:继续|接着)(?:吧|执行|处理|做)?$|按.{0,8}(?:习惯|偏好|惯例)(?:整理|统计|处理|汇总|来$|$)|[做制]表|表格|排序|升序|降序|筛选|过滤|分组|从小到大|从大到小|从高到低|从低到高|明细|合计|总计|总数|总量|汇总|查重|重复|去重|平均|均值|占比|百分比|保留.{0,10}(?:前|数量)|分开统计|合并统计|(?:最小|最大|前)\d+(?:名|条|行|项|个|笔)|数量\s*[<>=≥≤]|(?:整理|处理|统计|计算|核对|列出|汇总|排列).{0,14}(?:订单|数据|清单|数量|上面|上文|前文|刚才|这几|这些|前面|之前)|(?:订单|数据|清单|数量|上面|上文|前文|刚才|这几|这些|前面|之前).{0,14}(?:整理|处理|统计|合计|数量|算|核对|多少|几盒|几件)|^(?:再|重新|请|帮我|给我|一共|总共|继续){0,4}(?:整理|统计|相加|求和|核对|校验|验证|多少|几盒|几件|算算)(?:一次|一下|呢|吗|盒|件|个)?$/u
 const compare=/对比|比较|差异|变化|相差|差了?多少|相比/u
 const resumeOnly=/^(?:请|帮我)?(?:继续|接着)(?:吧|执行|处理|做)?$/u
+const resumeList=/^(?:请|帮我)?(?:继续|接着)(?:上(?:一(?:个|笔|份|批|组)|次|轮)|刚才|之前)(?:的)?(?:订单|清单)(?:吧)?$/u
 const chooseDuplicate=/^(?:请|帮我)?(?:只|仅)?(?:保留|留下|选择?|取)?第\s*([零一二三四五六七八九十百两\d]+)\s*(?:条|项|笔|个|行)$/u
 const mergeDuplicate=/^(?:请|帮我)?合并(?:求和|相加)?$/u
 const prose=/(?:排序|分组|查重|去重|筛选|过滤)(?:算法|原理|实现)|解释一下|教程|怎么写|如何实现|(?:写|编|开发).{0,16}(?:算法|程序|脚本|文章|报告|工作汇总)/u
@@ -49,10 +50,18 @@ function comparisonReference(text:string) {
 }
 
 // 有明确清单对象时允许自然表达。省略对象时只接受可识别的清单操作短语。
-function listFollow(text:string) {
+function listFollow(text:string,hasExclusions:boolean) {
+  // 先区分本人对历史或偏好的限制，再识别其后要做的事；数据能否沿用仍由 evaluate 决定。
+  if(hasExclusions) {
+    const clauses=text.split(/[。,;!?\n]/u)
+    const first=memoryDirectives(clauses[0])
+    if(clauses.length>1 && (first.discardHistory || first.ignore)) text=clauses.slice(1).join(',').trim()
+  }
+  if(resumeList.test(text)) return true
   if(!follow.test(text) && !/这两笔.{0,6}(?:整理|统计|处理)/u.test(text)) return false
   if(/订单|清单|数量|明细|数据(?!库)|按.{0,8}(?:习惯|偏好|惯例)/u.test(text)) return true
   return !subject(text)
+    .replace(/(?:顺带|顺便)(?=查重|去重|汇总|统计|筛选|过滤|排序|分组|核对)/gu,'')
     .replace(/只|仅|要|想|看|给|按|改成|取消|是|多少|几|盒|件|整理|统计|相加|求和|核对|校验|验证|算算|一共|总共|合计|总计|总数|总量|汇总|求|平均[值数]?|均值|占比|百分比/gu,'')
     .replace(/查(?=重复)|查重|检查|查|有没有|重复|去重|项目|项|分开|合并|分组|店铺|品名|商品|标签|筛选|过滤|排序|升序|降序|从小到大|从大到小|从高到低|从低到高|保留|取|(?:最小|最大|前)\d+(?:名|条|行|项|个|笔)?/gu,'')
     .replace(/(?:大于|小于|超过|少于|不少于|不超过|至少|至多|[<>]=?|[≥≤])-?\d+(?:\.\d+)?(?:元|箱|袋)?|生成|做成?|转成|制表|表格?|markdown/giu,'')
@@ -207,7 +216,7 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
     return notice(index,'compare',needComparison)
   }
   if(rows.length) return success('new',{rows})
-  if(!listFollow(text)) return
+  if(!listFollow(text,policy.discardHistory || policy.ignore)) return
   if(!previous) return notice(index,'continue',missing)
   return success('continue',previous.task.input,previous)
 }
