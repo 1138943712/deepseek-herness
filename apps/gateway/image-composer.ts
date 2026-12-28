@@ -296,9 +296,16 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
     // 通过编辑器公开的文本输入事件更新其内部草稿，不读写系统剪贴板。
     // 只有当前草稿未变且前缀已成功写入时，才转发一次发送点击。
     const frame = () => new Promise<void>(resolve => win.requestAnimationFrame(() => resolve()))
-    const primary = () => card.querySelector<HTMLButtonElement>('button[aria-busy="false"]:not(:disabled)')
+    // 模型菜单与发送键都带 aria-busy。菜单永远不能接管提交，发送目标不唯一时保留草稿。
+    const action = 'button[aria-busy]:not([aria-haspopup]):not([aria-expanded])'
+    const primary = () => {
+      const buttons = card.querySelectorAll<HTMLButtonElement>(action)
+      if (buttons.length !== 1 || buttons[0].disabled || buttons[0].getAttribute('aria-busy') !== 'false') return
+      return buttons[0]
+    }
     async function send() {
-      if (sending || loading || !clear.hidden || !editor.isContentEditable || !primary()) return
+      if (sending || loading || !clear.hidden || !editor.isContentEditable) return
+      if (!primary()) return notice('发送键暂不可用，请稍后再试。')
       const text = editor.innerText
       if (!text.trim()) return notice('请写下图片要求。')
       if (/^\s*(?:【(?:参考图|比例)|\/)/u.test(text)) return notice('请移除手填参考编号、比例或斜杠命令后发送。')
@@ -335,7 +342,7 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
       void send().catch(() => { if (!signal.aborted) notice('未能确认发送，请检查对话。', true) })
     }
     win.addEventListener('click', event => {
-      if (inside(event) && event.target instanceof win.Element && event.target.closest('button[aria-busy]') && editor.innerText.trim()) intercept(event)
+      if (inside(event) && event.target instanceof win.Element && event.target.closest(action) && editor.innerText.trim()) intercept(event)
     }, capture)
     // 候选词确认和快捷键交还工作区。Safari 在 compositionend 后仍可能紧跟一次 Enter。
     let composingUntil = 0

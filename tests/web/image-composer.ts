@@ -40,7 +40,8 @@ const workspace = `
     <div data-composer-card>
       <div data-composer-input contenteditable="true" style="min-height:30px"></div>
       <input type="file" id="nativeFile" hidden>
-      <button aria-busy="false">发送消息</button>
+      <button id="model" aria-busy="false" aria-expanded="false" aria-haspopup="menu">选择模型</button>
+      <button id="send" aria-busy="false">发送消息</button>
     </div>
   </main>
   <script type="module">
@@ -56,7 +57,8 @@ const workspace = `
       document.body.append(item)
       empty()
     }
-    document.querySelector('[aria-busy]').onclick = submit
+    document.querySelector('#model').onclick = () => { document.body.dataset.menu = 'opened' }
+    document.querySelector('#send').onclick = submit
     input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.altKey) submit() }
   </script>
 `
@@ -135,6 +137,10 @@ try {
   await ratio.selectOption('16:9')
   await editor.focus()
   await page.keyboard.insertText('把主图配色改成图二')
+  await frame.locator('#model').click()
+  assert.equal(await frame.locator('body').getAttribute('data-menu'), 'opened')
+  assert.equal(await refs.count(), 2)
+  assert.equal(await editor.innerText(), '把主图配色改成图二')
   await editor.press('Alt+Enter')
   assert.equal(await sent.count(), 0)
   await editor.press('Enter')
