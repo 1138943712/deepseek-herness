@@ -153,7 +153,7 @@ export function imageApi(store:Store,wake:()=>void) {
   async function candidates(db:PoolClient,who:Binding,sessionKey:string,text='') {
     const ordinal = imageOrdinal(text)
     if (ordinal) return ordinalCandidates(db,who,sessionKey,ordinal)
-    const result=await db.query<Candidate>(`SELECT t.output_asset_id::text AS "assetId",f.sha256,t.execution_mode_code AS mode
+    const result=await db.query<Candidate>(`SELECT t.output_asset_id::text AS "assetId",f.sha256,t.execution_mode_code AS mode,t.event_key AS "eventKey"
       FROM app.image_task t LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)
       WHERE t.employee_id=$1 AND t.auth_version=$2 AND t.session_key=$3
       ORDER BY t.created_at DESC,t.task_id DESC LIMIT 2`,[who.employeeId,who.version,sessionKey])
@@ -162,7 +162,7 @@ export function imageApi(store:Store,wake:()=>void) {
 
   // 只接收内部已核实的当轮身份和原消息。模型无权提交素材编号、员工或执行模式。
   async function fromChat(who:Binding,source:MessageKey,text:string,decision:ImageDecision,
-    snapshot:Candidate[],signal:AbortSignal,selected?:string) {
+    snapshot:Candidate[],signal:AbortSignal,selected?:string,activeEvent?:string) {
     const request=randomUUID()
     try {
       const result=await store.transaction(who,async db=>{
@@ -175,7 +175,7 @@ export function imageApi(store:Store,wake:()=>void) {
           input.inputTypeCode=20
           input.referenceAssetIds=[selected]
         } else if(decision.action==='edit') {
-          const target=selectImage(text,snapshot)
+          const target=selectImage(text,snapshot,activeEvent)
           if(typeof target==='string') return target
           await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[who.employeeId])
           const current=await candidates(db,who,session,text)

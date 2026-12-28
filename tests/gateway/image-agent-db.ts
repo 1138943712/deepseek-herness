@@ -80,10 +80,10 @@ async function fixture(store:Store,blue:boolean) {
   }
   const images=imageApi(store,()=>{ wakes++ })
   const chat=chatService(store,'fixture-only',images,request,root)
-  async function ask(sourceMessageId:string,raw:string,name:ImageTool,steps=1) {
+  async function ask(sourceMessageId:string,raw:string,name:ImageTool,steps=1,previousEventKey?:string) {
     const selected=explicitReference(raw)
     const eventKey=digest('chat',sessionId,sourceMessageId)
-    const turn:Turn={sessionKey,eventKey,binding,refs:[],omitHistory:false,
+    const turn:Turn={sessionKey,eventKey,previousEventKey,binding,refs:[],omitHistory:false,
       text:selected?.instruction??raw,selected:selected?.assetId,source:{sessionId,sourceMessageId,outputIndex:1}}
     assert.ok(await store.transaction(binding,db=>memoryStore(db,employeeId,randomUUID()).claim(turn)))
     expected=name
@@ -129,6 +129,15 @@ async function fixture(store:Store,blue:boolean) {
     const count=await store.transaction(binding,db=>db.query('SELECT count(*)::int AS total FROM app.image_task'))
     assert.equal(count.rows[0].total,2)
     assert.deepEqual([prompts,observations,wakes,submissions.length],[5,1,2,2])
+    const stale=await ask('stale','再浅一点','edit_image',1,digest('chat',sessionId,'create'))
+    assert.match(stale.result,/请说明/u)
+    const follow=await ask('further','再浅一点','edit_image',1,digest('chat',sessionId,'edit'))
+    assert.match(follow.result,/任务已登记/u)
+    for(let step=0;step<2;step++) assert.ok(await runNext(store,{root,policy:readPolicy,mock}))
+    const continued=await versions(updated.taskId)
+    assert.equal(continued.items[0].parentVersionNo,2)
+    assert.equal(continued.items[0].versionNo,3)
+    assert.equal(submissions.length,3)
   }
   return {generate,inspect,check}
 }
@@ -145,7 +154,7 @@ try {
   await b.inspect(right.assetId,left.assetId)
   await a.check(left.assetId,right.taskId)
   await b.check(right.assetId,left.taskId)
-  console.info('PASS 两账号同会话同消息号，原生工具模拟生成和改图各 2 次、视觉 2 次。越权、重放、版本与用量隔离通过，真实外发 0 次。')
+  console.info('PASS 两账号同会话同消息号，原生工具模拟生成 2 次、连续改图 4 次、视觉 2 次。越权、重放、版本与用量隔离通过，真实外发 0 次。')
 } finally {
   await Promise.all([first.close(),second.close()])
 }

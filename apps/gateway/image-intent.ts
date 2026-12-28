@@ -5,7 +5,7 @@ import { blocksImageSubmission, otherConversation } from '../../packages/contrac
 export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
 export interface ImageOrdinal { index: number; unit: '张' | '版' }
-export interface Candidate { assetId: string | null; sha256: string | null; mode: number; ordinal?: ImageOrdinal }
+export interface Candidate { assetId: string | null; sha256: string | null; mode: number; ordinal?: ImageOrdinal; eventKey?: string }
 
 const newest = /上一张|刚才那张|最新一张|最后一张|上张/u
 const differentSource = /前一张|上上张|倒数第|之前那张|另一张|另一个图|最早那张/u
@@ -64,7 +64,8 @@ export function imageDecision(value: unknown, text: string): ImageDecision | und
 export const missingImage = '请先在当前会话生成图片，或用「【参考图 #素材编号】」指定要修改的图片。'
 export const chooseImage = '请说明要改上一张、第几张或第几版，也可以用「【参考图 #素材编号】」指定图片。'
 
-export function selectImage(text: string, candidates: Candidate[]) {
+// 只用桥接层登记的相邻本人消息定位当前作品。过期、换话题、换员工或并发插图后不猜选。
+export function selectImage(text: string, candidates: Candidate[], activeEvent?:string) {
   const ordinal = imageOrdinal(text)
   if (ordinal) {
     const [target] = candidates
@@ -76,7 +77,8 @@ export function selectImage(text: string, candidates: Candidate[]) {
   // 未明确指定序号时，只能自动选择最新成品。
   if (referencesOtherImage(text)) return candidates.length > 1 ? chooseImage :
     '当前会话没有可自动匹配的原图，请用「【参考图 #素材编号】」明确指定要修改的图片。'
-  if (candidates.length > 1 && (!newest.test(text) || /第一张|倒数|最早|不是|不要|别用/u.test(text))) return chooseImage
+  const current = !!activeEvent && candidates[0].eventKey===activeEvent
+  if (candidates.length > 1 && !newest.test(text) && (!current || /倒数|最早|另外|那张|上次|以前|之前/u.test(text))) return chooseImage
   const target = candidates[0]
   return target.assetId && target.sha256 ? target : '最近的图片还没有可用成品，请等生成完成或指定参考图。'
 }

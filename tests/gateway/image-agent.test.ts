@@ -61,3 +61,11 @@ test('看图和编辑不先查列表，问主体和颜色不能触发改图',asy
   }
   assert.deepEqual(allowedImages('上一张图生成好了吗？',1),[])
 })
+
+test('寒暄不开放图片工具，连续修正不能降级为新建作品',()=>{
+  for(const question of ['你好','好的，谢谢！','你是谁','OK']) assert.deepEqual(allowedImages(question,2),[])
+  for(const question of ['再浅一点','颜色再淡些','只换背景','稍微亮一点']) {
+    assert.deepEqual(allowedImages(question,2),['edit_image'])
+  }
+  assert.ok(allowedImages('画一个水杯',2).includes('generate_image'))
+})
