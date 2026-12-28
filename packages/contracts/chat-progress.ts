@@ -3,8 +3,14 @@ import { fields } from './memory.ts'
 export const interruptedChat = '无法核实本轮对话结果，系统不会自动重发。'
 
 /** 只传已完成的查询，10/20 为生图列表/详情，30/40 为个人偏好列表/详情。 */
-export const ChatStep = { List: 10, Detail: 20, MemoryList: 30, MemoryDetail: 40 } as const
+export const ChatStep = { List: 10, Detail: 20, MemoryList: 30, MemoryDetail: 40, Task:50 } as const
+export const taskLabels = {
+  10:'规划步骤',20:'核对任务上下文',30:'计算数值',40:'汇总数据',50:'对比数据',60:'查找重复',
+  70:'筛选和排序',80:'校验结果',90:'生成表格',100:'调整计划',110:'修正结果',120:'重试只读查询',130:'整理答复',
+} as const
+export type TaskOperation=keyof typeof taskLabels
 export type ChatProgress =
+  | { kindCode:50; operationCode:TaskOperation; phaseCode:10|20|30 }
   | { kindCode: typeof ChatStep.List; count: number }
   | { kindCode: typeof ChatStep.Detail; index: 1 | 2; found: boolean }
   | { kindCode: typeof ChatStep.MemoryList; count: number }
@@ -12,6 +18,9 @@ export type ChatProgress =
 export interface ChatReply { reply: string; local: boolean }
 
 export function isChatProgress(event: unknown): event is ChatProgress {
+  if(fields(event,['kindCode','operationCode','phaseCode'])) return event.kindCode===ChatStep.Task &&
+    typeof event.operationCode==='number' && Object.hasOwn(taskLabels,event.operationCode) &&
+    (event.phaseCode===10 || event.phaseCode===20 || event.phaseCode===30)
   if (fields(event,['kindCode','count'])) {
     if (event.kindCode === ChatStep.List) return event.count === 0 || event.count === 1 || event.count === 2
     return event.kindCode === ChatStep.MemoryList && typeof event.count === 'number'
@@ -25,6 +34,8 @@ export function isChatProgress(event: unknown): event is ChatProgress {
 
 /** 仅呈现本轮序号和数量，消息记录中不展示工具内部编号与偏好原文。 */
 export function progressText(event: ChatProgress): string {
+  if(event.kindCode===ChatStep.Task) return taskLabels[event.operationCode]+' · '+
+    (event.phaseCode===10?'进行中':event.phaseCode===20?'已完成':'已停止')
   if (event.kindCode === ChatStep.List) return '查询生图记录 · 找到 ' + event.count + ' 条'
   if (event.kindCode === ChatStep.MemoryList) return '查询个人偏好 · 找到 ' + event.count + ' 条'
   const target = event.kindCode === ChatStep.MemoryDetail ? '第 ' + event.index + ' 条偏好'

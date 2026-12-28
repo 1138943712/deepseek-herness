@@ -16,6 +16,7 @@ try {
     <button onclick="tip.textContent='${interruptedChat}'">断流</button>
     <main id="area" data-conversation-session="original">
       <div id="row" data-chat-flow-kind="user" data-chat-node-key="13:input-messageevent" data-chat-turn="2">问题</div>
+      <div data-chat-flow-kind="assistant-step"><blockquote>执行记录<br>汇总数据 · 已完成<br>执行记录结束</blockquote><p>合计52盒</p><blockquote>普通引文</blockquote></div>
       <div data-chat-flow-kind="assistant-step" id="tip"></div>
       <div data-chat-flow-kind="user" data-chat-node-key="13:input-messagewrong" data-chat-turn="2">其他问题</div>
       <div data-chat-flow-kind="user" data-chat-node-key="13:input-messageevent" data-chat-turn="3">其他轮次</div>
@@ -79,6 +80,12 @@ try {
   assert.equal(await view.textContent(),answer)
   assert.equal(await frame.locator('img').count(),0)
   await page.setViewportSize({width:390,height:844})
+  await frame.getByRole('button',{name:'查看执行记录'}).click()
+  assert.equal(await frame.getByText(/汇总数据/u).isVisible(),true)
+  await frame.getByRole('button',{name:'收起执行记录'}).click()
+  assert.equal(await frame.getByText(/汇总数据/u).isVisible(),false)
+  assert.equal(await frame.getByText('普通引文').isVisible(),true)
+  assert.equal(await frame.getByText('合计52盒').isVisible(),true)
   assert.equal(await view.evaluate(el=>el.scrollWidth<=el.clientWidth),true)
   await frame.getByRole('button',{name:'重新渲染'}).click()
   await frame.locator('[data-chat-flow-kind="steering"] [data-agent-receipt]').waitFor()

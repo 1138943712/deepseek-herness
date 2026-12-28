@@ -84,6 +84,33 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
   let before:number|undefined,loading=false
   const answers=new Map<string,InlineReceipt>()
   const views=new Map<HTMLElement,HTMLElement>()
+  const snapshots=new WeakMap<HTMLElement,string>()
+  const toggles=new Map<HTMLElement,HTMLButtonElement>()
+  // 不移动宿主元素，避免破坏上游的流式渲染和选区。
+  function fold(area?:HTMLElement) {
+    for(const [log,button] of toggles) {
+      if(area?.contains(log) && button.previousElementSibling===log && log.textContent?.includes('执行记录结束')) continue
+      log.hidden=false
+      button.remove()
+      toggles.delete(log)
+    }
+    if(!area) return
+    for(const log of area.querySelectorAll<HTMLElement>('[data-chat-flow-kind="assistant-step"] blockquote')) {
+      if(toggles.has(log) || !/^执行记录[\s\S]*执行记录结束$/u.test(log.textContent?.trim()??'')) continue
+      const button=doc.createElement('button')
+      button.type='button'
+      button.style.cssText='cursor:pointer;font:inherit;color:inherit;padding:6px 10px;border:1px solid currentColor;border-radius:8px;background:none'
+      function toggle(expanded:boolean) {
+        log.hidden=!expanded
+        button.setAttribute('aria-expanded',String(expanded))
+        button.textContent=expanded?'收起执行记录':'查看执行记录'
+      }
+      button.onclick=()=>toggle(!!log.hidden)
+      toggle(false)
+      log.after(button)
+      toggles.set(log,button)
+    }
+  }
   function clearViews() {
     for(const view of views.values()) view.remove()
     views.clear()
@@ -104,7 +131,19 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
         view.style.cssText='margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;text-align:left'
         views.set(node,view)
       }
-      if(view.textContent!==row.text) view.textContent=row.text
+      if(snapshots.get(view)!==row.text) {
+        snapshots.set(view,row.text)
+        const end=row.text.indexOf('\n\n')
+        const lines=row.text.slice(0,end).split('\n')
+        if(!row.waiting && end>0 && lines.length>1 && lines[0]==='已恢复原任务') {
+          const log=doc.createElement('details')
+          const summary=doc.createElement('summary')
+          summary.textContent='已恢复原任务 · 执行记录'
+          summary.style.cursor='pointer'
+          log.append(summary,lines.slice(1).join('\n'))
+          view.replaceChildren(log,row.text.slice(end+2))
+        } else view.textContent=row.text
+      }
       if(view.parentNode!==node) node.append(view)
       mounted.add(node)
     }
@@ -147,6 +186,7 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     if(signal.aborted) return
     const area=Array.from(doc.querySelectorAll<HTMLElement>('[data-conversation-session]'))
       .find(node=>!node.closest('[data-sidebar-chat],[hidden]') && node.getClientRects().length)
+    fold(area)
     const selected=area?.dataset.conversationSession??''
     if(selected!==active || force) {
       window.clearTimeout(timer)
@@ -182,6 +222,6 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     attributeFilter:['data-conversation-session','data-chat-node-key','data-chat-turn','hidden']})
   win.addEventListener('pagehide',()=>local.abort(),{once:true,signal})
   doc.addEventListener('visibilitychange',()=>{if(!doc.hidden) sync(true)},{signal})
-  signal.addEventListener('abort',()=>{epoch++;observer.disconnect();window.clearTimeout(timer);answers.clear();clearViews()},{once:true})
+  signal.addEventListener('abort',()=>{epoch++;observer.disconnect();fold();window.clearTimeout(timer);answers.clear();clearViews()},{once:true})
   sync()
 }

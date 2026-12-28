@@ -8,7 +8,7 @@ type Progress = (event: ChatProgress) => void
 /** 私有 SSE 只接受单行 data 帧。最后一帧是完整答复，等流正常关闭后才采信。 */
 export async function readChatStream(chunks: AsyncIterable<Uint8Array>, progress: Progress): Promise<string> {
   const decoder = new TextDecoder('utf-8',{fatal:true})
-  let pending = '', bytes = 0
+  let pending = '', bytes = 0, events=0
   let result: string | undefined
   let list: Extract<ChatProgress,{count:number}> | undefined
   const seen = new Set<number>()
@@ -22,10 +22,12 @@ export async function readChatStream(chunks: AsyncIterable<Uint8Array>, progress
       pending = pending.slice(end+2)
       const data = chatData(JSON.parse(raw))
       if ('reply' in data) {
-        if (list && data.local) throw Error('查询模式异常')
+        if (events && data.local) throw Error('查询模式异常')
         result = raw
         continue
       }
+      if(++events>64) throw Error('进度超限')
+      if(data.kindCode===ChatStep.Task) { progress(data);continue }
       if ('count' in data) {
         if (list) throw Error('重复列表')
         list = data
@@ -46,7 +48,7 @@ export function gateway(path: string, body?: object, signal?: AbortSignal, progr
   const secret = readFileSync('/run/secrets/memory_token', 'utf8').trim()
   const json = body ? JSON.stringify(body) : ''
   const chat = path === '/api/v1/chat'
-  const timeout = AbortSignal.timeout(chat ? 60000 : path === '/turn' ? 8000 : 3000)
+  const timeout = AbortSignal.timeout(chat ? 195000 : path === '/turn' ? 8000 : 3000)
   return new Promise((resolve, reject) => {
     const req = request({
       socketPath: '/run/memory/gateway.sock', path, method: body ? 'POST' : 'GET', agent: false,

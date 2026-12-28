@@ -19,7 +19,7 @@ export interface RecoveryData {
 }
 export function isRecoveryData(value:unknown):value is RecoveryData {
   return fields(value,['statusCode','reply','progress']) && typeof value.reply==='string'
-    && value.reply.length<=65000 && Array.isArray(value.progress) && value.progress.length<=24
+    && value.reply.length<=65000 && Array.isArray(value.progress) && value.progress.length<=64
     && value.progress.every(isChatProgress)
     && (value.statusCode===RecoveryStatus.Working ? value.reply===''
       : (value.statusCode===RecoveryStatus.Completed || value.statusCode===RecoveryStatus.Stopped) && !!value.reply.trim())

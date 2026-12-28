@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { imageReply, imageToolName } from '../../plugins/harness/image.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
-import { chatData, interruptedChat as interrupted, progressText, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
+import { ChatStep, chatData, interruptedChat as interrupted, progressText, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
 import { httpOutcome, metrics } from './monitor.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
@@ -172,21 +172,25 @@ async function handle(request: IncomingMessage, response: ServerResponse, firstC
     if (resolve && marker) {
       const abort = new AbortController()
       response.once('close', () => { if (!response.writableFinished) abort.abort() })
-      let queries = 0
+      let queries = 0,task=false
       try {
         const {reply:answer,local} = await resolve(marker,abort.signal,event=>{
           abort.signal.throwIfAborted()
+          if(event.kindCode===ChatStep.Task) {
+            if(!task) send({content:'> 执行记录  \n'})
+            task=true
+          } else queries++
           send({content:'> ' + progressText(event) + '  \n'})
-          queries++
         })
         const fallback = local ? reply(body.messages,tools) : undefined
         if (fallback?.tool_calls) {
           delete delta.content
           delta.tool_calls = fallback.tool_calls
         } else delta.content = local ? delta.content + answer : answer
-        if (queries) delta.content = '> 共调用 ' + queries + ' 次工具\n\n' + delta.content
+        if(task) delta.content='> 执行记录结束\n\n'+delta.content
+        else if (queries) delta.content = '> 共调用 ' + queries + ' 次工具\n\n' + delta.content
       } catch {
-        delta.content = (queries ? '> 已记录 ' + queries + ' 次工具调用\n\n' : '') + interrupted
+        delta.content = (task ? '> 执行记录中断\n\n' : queries ? '> 已记录 ' + queries + ' 次工具调用\n\n' : '') + interrupted
       }
     } else if (resolve) delta.content = interrupted
   } else if (resolve && delta.content === plainReply) {

@@ -60,3 +60,15 @@ test('个人偏好查询进度允许六条，拒绝跨领域详情、夹带正�
     [preferences,{...rule,memoryId:'private'}], [preferences,{...rule,ruleText:'private'}],
   ]) await assert.rejects(readChatStream(chunks([...invalid,reply].map(frame).join('')),()=>{}))
 })
+
+test('任务进度仅允许固定标签，和个人偏好查询可交错，禁止原文、内部参数与无限进度',async()=>{
+  const task={kindCode:50,operationCode:40,phaseCode:20} as const
+  assert.equal(progressText(task),'汇总数据 · 已完成')
+  const events=[task,{kindCode:30,count:1},task,{kindCode:40,index:1,found:true}]
+  const seen:ChatProgress[]=[]
+  await readChatStream(chunks([...events,reply].map(frame).join(''),true),event=>seen.push(event))
+  assert.deepEqual(seen,events)
+  for(const row of [{...task,raw:'private'},{...task,phaseCode:40},{...task,operationCode:'40'},{...task,operationCode:41}])
+    assert.throws(()=>chatData(envelope(row)))
+  await assert.rejects(readChatStream(chunks(frame(task).repeat(65)+frame(reply)),()=>{}))
+})
