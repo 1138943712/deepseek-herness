@@ -113,7 +113,8 @@ async function briefs(owner:Account,other:Account) {
     assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
     assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
   }
-  for(const text of ['请帮我汇总订单\n客户A 5盒，客户B 9盒，按数量降序，生成表格','请帮我查重并统计下面的清单：\n“甲”12盒\n“乙”8盒']) {
+  for(const text of ['客户姓名清单：测试甲、测试甲、测试乙，查重','客户清单：合成甲，合成乙，合成甲，查重并制表',
+    '请帮我汇总订单\n客户A 5盒，客户B 9盒，按数量降序，生成表格','请帮我查重并统计下面的清单：\n“甲”12盒\n“乙”8盒']) {
     const rejected=await setup(owner,text)
     const answer=await rejected.worker(async()=>assert.fail('不能降级外发原文')).run(rejected.turn)
     assert.match(answer,/清单/u)

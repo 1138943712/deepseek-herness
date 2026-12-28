@@ -21,6 +21,8 @@ const options=(content:string):TeamModelOptions=>({
 })
 test('仅本人独立指令启动文字协作；前缀不成为清单分组或图片授权',()=>{
   assert.equal(unparsedTeamList('策划2场读书会并列出风险清单'),false)
+  assert.equal(unparsedTeamList('为客户策划一场春季读书活动，分成方案和风险应对两节'),false)
+  assert.equal(unparsedTeamList('客户姓名清单：甲、乙、甲，去重'),true)
   for(const prefix of ['多智能体协作：','请多智能体协作: ','协作处理：']) {
     assert.equal(teamInstruction(prefix+question),question)
     assert.equal(intentRoute(prefix+question),'chat')
