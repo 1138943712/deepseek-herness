@@ -62,6 +62,17 @@ if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ] 
 fi
 if [ "${1:-}" = "--agent-team" ]; then
   execute_tests "$1"
+  # 应用无步骤事件读取权限。仅由临时库所有者比对丢失回执与待核实事件的归属。
+  docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL'
+DO $$ BEGIN
+  IF current_setting('pilot.image_runtime_test',true) IS DISTINCT FROM 'isolated' OR
+    NOT EXISTS (SELECT FROM app.chat_usage u JOIN app.agent_step_event e USING(employee_id,event_key,step_no)
+      WHERE u.template_version=23 AND u.step_no=3 AND u.status_code=30 AND e.kind_code=80)
+    OR EXISTS (SELECT FROM app.chat_usage u JOIN app.agent_step_event e USING(employee_id,event_key,step_no)
+      WHERE u.template_version BETWEEN 22 AND 24 AND u.status_code=20 AND e.kind_code IN (70,80,90))
+  THEN RAISE EXCEPTION '并行角色异常与登记步骤不匹配'; END IF;
+END $$;
+SQL
   exit 0
 fi
 if [ "${1:-}" = "--agent-phase3" ]; then

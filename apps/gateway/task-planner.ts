@@ -1,3 +1,4 @@
+import { teamInstruction } from './team-instruction.ts'
 import { retryRead } from './task-read.ts'
 import type { PoolClient } from 'pg'
 import { fields, record } from '../../packages/contracts/memory.ts'
@@ -29,7 +30,8 @@ export function taskEvent(operationCode:TaskOperation,phaseCode:10|20|30=20):Cha
 }
 
 export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,query:Query,key:string) {
-  const text=task.directives?task.directives+'，'+question:question
+  const instruction=teamInstruction(question)??question
+  const text=task.directives?task.directives+'，'+instruction:instruction
   const input=task.input
   const opts=taskOptions(text)
   const plan=taskPlan(text,input)

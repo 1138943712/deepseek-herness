@@ -7,6 +7,7 @@ import { chatService,registerUsage,type Turn } from '../../apps/gateway/chat-ser
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { memoryStore,digest } from '../../apps/gateway/memory-store.ts'
 import { createStore,type Store,type Binding } from '../../apps/gateway/store.ts'
+import { teamTasks } from './team-task-db.ts'
 import { RecoveryStatus,RunStage } from '../../packages/contracts/agent-recovery.ts'
 
 assert.ok(process.argv.includes('--isolated') && process.argv.includes('--agent-team'))
@@ -139,6 +140,7 @@ async function briefs(owner:Account,other:Account) {
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
+  await teamTasks(a,b)
   for(const {store,binding} of [a,b])
     await store.transaction(binding,async db=>{
       const {rows:[row]}=await db.query(`SELECT NOT EXISTS (SELECT 1 FROM app.image_task)

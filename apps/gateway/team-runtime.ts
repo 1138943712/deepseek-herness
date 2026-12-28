@@ -95,11 +95,13 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
               result.failure==='invalid_output'?'invalid_output':'invalid_arguments')
         } else values.push(result.value)
       }
-      const failure=replies.find(r=>r.result.failure)?.result.failure
+      const failed=replies.findIndex(r=>r.result.failure)
+      const failure=replies[failed]?.result.failure
       if(!await current(db) || signal.aborted || failure || !remaining()) {
         const reason=signal.aborted || !remaining()?'budget':!failure?'stale':
           failure==='timeout' || failure==='unavailable'?failure:'unconfirmed'
-        await settleRunStop(db,turn,step,signal,reason)
+        // 失败属于实际请求的序号，不能把后续角色的异常记在批首的成功角色上。
+        await settleRunStop(db,turn,reason==='budget' || failed<0 ? step : step+failed,signal,reason)
         return
       }
       const decision=await combine(values,db)

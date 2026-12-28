@@ -1,3 +1,4 @@
+import { runTeamTask, useTeam } from './team-task.ts'
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
@@ -37,6 +38,8 @@ export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agen
     })
     return notice.answer
   }
+  const context={store,turn,key,request,signal,remaining,progress}
+  if(useTeam(context,planner)) return runTeamTask(context,planner)
   for(let step=start;step<=policy.maxSteps;step++) {
     signal.throwIfAborted()
     lease.step=step
