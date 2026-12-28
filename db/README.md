@@ -94,7 +94,7 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 
 [增量迁移 8](./migrations/008-image-template.sql) 为 `app.reserve_image` 增加第八个参数 `p_template_version`。七参数调用仍记录版本 1。版本 2 仅用于模拟或本人自助文生图。提交权、额度、原单、模板版本和审计在同一事务登记。历史任务保留原版本，应用角色不能直接修改它。升级时先备份，确认业务空闲，运行 `docker compose run --rm --no-deps migrate`，再启动新版入口和工作区。
 
-备份和隔离恢复兼容 v5 至 v11。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
+备份和隔离恢复兼容 v5 至 v12。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
 
 ## 无回执任务的人工核对
 
@@ -115,3 +115,11 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [增量迁移 11](./migrations/011-image-studio.sql) 在任务上保存画幅和归档恢复次数。第一张参考图沿用原字段，其余两张按顺序写入 `app.image_reference`，校验本人素材及摘要。新任务同事务可登记一条 `app.image_quality`，历史任务不补跑。质检只在原单成功归档后领取，结束、任务失败或账号停用时清除临时要求。业务角色无权重开质检或替换已登记的参考图。每个原单只在归档阶段逐次记录自动恢复，累计最多三次。
 
 停写、核对在途任务与备份后，先运行 `docker compose run --rm --no-deps migrate`，核对任务行数、画幅默认值 10 和恢复次数 0，再启动新版入口。备份包含两张新表，存在待检查或检查中的任务时暂停备份。对比旧恢复点时只忽略升级新增的默认值和空表。出现非默认画幅、恢复计数、附加参考图或质检记录后，保留 v11 向前修复，不可丢弃新数据。无上述记录时可在停写后使用[回退脚本](./rollback-image-studio.sql)退到 v10，再启动旧入口。运行 `sh scripts/test-image-db.sh` 验证安装、回退、旧数据升级及双账号权限。
+
+## 本地纯色换背景
+
+[增量迁移 12](./migrations/012-image-engine.sql) 在 `app.image_task` 增加不可改写的执行方式 `engine_code`。10 保留原来的服务商或模拟流程，20 只接受本人自助模式下的一张参考图。计费统计以 `app.image_attempt` 为准。本地任务保留兼容的模型标识，不产生服务商尝试、原单、额度预占或图片生成费用。
+
+本地任务与其他任务共用登记、领取、超时重领和冻结机制。只有持有有效租约、本人授权版本仍生效的执行者，才能从登记阶段直接结束。成功时须在同一事务写入本人同尺寸新成品，失败时禁止转外发。终态清理指令和租约，质检沿用 v11 的状态规则。
+
+升级前停写并核对在途任务与备份，记下任务和尝试数。运行 `docker compose run --rm --no-deps migrate`，确认行数不变、历史任务执行方式均为 10，再启动新版入口。比对旧恢复点仅忽略默认执行方式。停写后仅在从未登记本地任务时，可用[回退脚本](./rollback-image-engine.sql)退到 v11。已有本地任务时保留 v12 并向前修复，避免旧入口误发。运行 `sh scripts/test-image-db.sh` 检查双账号隔离、外发拦截、并发领取、升级中断和回退。

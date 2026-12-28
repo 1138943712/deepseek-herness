@@ -52,7 +52,8 @@ BEGIN
             IF col.atttypid NOT IN ('smallint'::regtype,'integer'::regtype)
                 OR col.attnotnull <> (col.attname NOT IN ('reason_code','result_code','failure_code','request_scope_code'))
                 OR col.default_expr IS DISTINCT FROM (CASE WHEN (col.relname,col.attname) IN
-                    (('image_task','aspect_ratio_code'),('image_quality','status_code')) THEN '10' ELSE NULL END)
+                    (('image_task','aspect_ratio_code'),('image_task','engine_code'),('image_quality','status_code'))
+                    THEN '10' ELSE NULL END)
                 OR col.note !~ '[0-9]+='
             THEN RAISE EXCEPTION '枚举类型、空值、默认值或注释不符 %.%', col.relname,col.attname; END IF;
         END IF;

@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10)
@@ -330,6 +332,34 @@ DO $$ BEGIN
            ('app.image_reference'::regclass,'image_reference_guard'),
            ('app.image_quality'::regclass,'image_quality_registration'),('app.image_quality'::regclass,'image_quality_guard')))<>6
     THEN RAISE EXCEPTION '附加参考图、比例、归档恢复或质检保护不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12) AS add_image_engine \gset
+\if :add_image_engine
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/012-image-engine.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12)
+       OR NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_attrdef d
+           ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+           WHERE a.attrelid='app.image_task'::regclass AND a.attname='engine_code'
+             AND a.atttypid='smallint'::regtype AND a.attnotnull AND NOT a.attisdropped
+             AND pg_get_expr(d.adbin,d.adrelid)='10' AND col_description(a.attrelid,a.attnum) IS NOT NULL)
+       OR NOT has_column_privilege('pilot_app','app.image_task','engine_code','INSERT')
+       OR has_column_privilege('pilot_app','app.image_task','engine_code','UPDATE')
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.image_task'::regclass
+           AND conname IN ('ck_image_task_engine_code','ck_image_task_local')
+           AND contype='c' AND convalidated AND conenforced)<>2
+       OR (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('A','O') AND (tgrelid,tgname,tgfoid,tgtype) IN (
+           ('app.image_task'::regclass,'image_task_guard','app.guard_image_task()'::regprocedure,7),
+           ('app.image_task'::regclass,'image_progress_guard','app.guard_image_task()'::regprocedure,19),
+           ('app.image_task'::regclass,'image_local_guard','app.finish_local_image()'::regprocedure,19),
+           ('app.image_task'::regclass,'image_engine_guard','app.guard_image_engine()'::regprocedure,19),
+           ('app.image_attempt'::regclass,'image_attempt_engine_guard','app.guard_image_engine()'::regprocedure,7),
+           ('app.image_reference'::regclass,'image_reference_engine_guard','app.guard_image_engine()'::regprocedure,7)))<>6
+    THEN RAISE EXCEPTION '本地执行方式、任务收尾或外发保护不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

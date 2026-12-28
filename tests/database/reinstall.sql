@@ -30,6 +30,18 @@ END $$;
 \ir chat.sql
 \ir image-scope.sql
 \ir image-studio.sql
+\ir image-engine.sql
+\ir ../../db/rollback-image-engine.sql
+\ir ../../db/rollback-image-engine.sql
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>11
+       OR to_regprocedure('app.finish_local_image()') IS NOT NULL OR to_regprocedure('app.guard_image_engine()') IS NOT NULL
+       OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+           AND attname='engine_code' AND NOT attisdropped)
+       OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='app.image_task'::regclass
+           AND tgname='image_task_guard' AND tgtype=23 AND tgenabled='O')
+    THEN RAISE EXCEPTION 'v12 回退未恢复原任务保护'; END IF;
+END $$;
 \ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-image-studio.sql
 DO $$ BEGIN
@@ -124,6 +136,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-image-engine.sql
 \ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
@@ -148,6 +161,7 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
+\ir ../../db/rollback-image-engine.sql
 \ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
@@ -165,6 +179,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
 END $$;
 \ir review.sql
+\ir ../../db/rollback-image-engine.sql
 \ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
@@ -182,7 +197,7 @@ COMMIT;
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
-       OR (SELECT count(*) FROM app.schema_migration) <> 11
+       OR (SELECT count(*) FROM app.schema_migration) <> 12
     THEN RAISE EXCEPTION '升级丢失 v3 整理记录'; END IF;
 END $$;
-\echo 'PASS 安装、重入、v11 到 v1 独立回退、重装、带数据升级和隔离测试'
+\echo 'PASS 安装、重入、v12 到 v1 独立回退、重装、带数据升级和隔离测试'

@@ -59,23 +59,26 @@ export function databaseVersion(prefix:string[]) {
     (to_regclass('app.image_reference') IS NOT NULL)::int +
     (to_regclass('app.image_quality') IS NOT NULL)::int +
     (SELECT count(*) FROM pg_attribute WHERE attrelid='app.image_task'::regclass
-      AND attname IN ('aspect_ratio_code','archive_recovery_count') AND NOT attisdropped)
+      AND attname IN ('aspect_ratio_code','archive_recovery_count') AND NOT attisdropped),
+    EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+      AND attname='engine_code' AND NOT attisdropped)
     FROM app.schema_migration`)
-  if(state==='1,2,3,4,5|f|f|f|f|f|0')return 5
-  if(state==='1,2,3,4,5,6|t|f|f|f|f|0')return 6
-  if(state==='1,2,3,4,5,6,7|t|t|f|f|f|0')return 7
-  if(state==='1,2,3,4,5,6,7,8|t|t|t|f|f|0')return 8
-  if(state==='1,2,3,4,5,6,7,8,9|t|t|t|t|f|0')return 9
-  if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0')return 10
-  check(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4','迁移历史或业务对象不匹配')
-  return 11
+  if(state==='1,2,3,4,5|f|f|f|f|f|0|f')return 5
+  if(state==='1,2,3,4,5,6|t|f|f|f|f|0|f')return 6
+  if(state==='1,2,3,4,5,6,7|t|t|f|f|f|0|f')return 7
+  if(state==='1,2,3,4,5,6,7,8|t|t|t|f|f|0|f')return 8
+  if(state==='1,2,3,4,5,6,7,8,9|t|t|t|t|f|0|f')return 9
+  if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
+  if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
+  check(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t','迁移历史或业务对象不匹配')
+  return 12
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8,9,10,11].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8,9,10,11,12].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
@@ -92,6 +95,8 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
       row="CASE WHEN t.request_scope_code IS NULL THEN ("+row+")-'request_scope_code' ELSE "+row+" END"
     if(table==='image_task' && version>=11 && target<11)
       row="CASE WHEN t.aspect_ratio_code=10 AND t.archive_recovery_count=0 THEN ("+row+")-'aspect_ratio_code'-'archive_recovery_count' ELSE "+row+" END"
+    if(table==='image_task' && version>=12 && target<12)
+      row="CASE WHEN t.engine_code=10 THEN ("+row+")-'engine_code' ELSE "+row+" END"
     return "SELECT '"+table+"',count(*),encode(sha256(convert_to("+
       "coalesce(jsonb_agg("+row+" ORDER BY "+row+"),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t"+
       (table==='schema_migration'?' WHERE t.version_no<='+target:'')

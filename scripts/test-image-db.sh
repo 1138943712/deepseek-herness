@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-image-engine.sql
   run_sql /opt/pilot/db/rollback-image-studio.sql
   run_sql /opt/pilot/db/rollback-chat-steps.sql
   run_sql /opt/pilot/db/rollback-image-review.sql
@@ -203,6 +204,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
 run_sql /opt/pilot/db/rollback-image-review.sql
@@ -250,6 +252,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
 run_sql /opt/pilot/db/rollback-image-review.sql
@@ -260,7 +263,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>11 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>12 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -270,6 +273,7 @@ SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本�
 SQL
 
 # v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
 query_db <<'SQL'
@@ -306,6 +310,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
     WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 if run_sql /opt/pilot/db/rollback-chat-steps.sql >/dev/null 2>&1; then
   echo '已有多步用量仍允许降级' >&2
@@ -329,6 +334,7 @@ echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及
 query_db <<'SQL'
 COMMENT ON COLUMN app.chat_usage.step_no IS '同一原消息内的模型请求序号，从 1 到 5。默认 1，不能为空。历史记录及单次优化使用第 1 步。';
 SQL
+run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 query_db <<'SQL'
 CREATE TABLE public.image_before AS SELECT to_jsonb(t) AS original FROM app.image_task t;
@@ -352,7 +358,7 @@ query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.image_task)<>(SELECT count(*) FROM public.image_before)
        OR EXISTS (SELECT 1 FROM app.image_task WHERE aspect_ratio_code<>10 OR archive_recovery_count<>0)
-       OR EXISTS (SELECT to_jsonb(t)-'aspect_ratio_code'-'archive_recovery_count' FROM app.image_task t
+       OR EXISTS (SELECT to_jsonb(t)-'engine_code'-'aspect_ratio_code'-'archive_recovery_count' FROM app.image_task t
                   EXCEPT SELECT original FROM public.image_before)
        OR EXISTS (SELECT 1 FROM app.image_reference) OR EXISTS (SELECT 1 FROM app.image_quality)
     THEN RAISE EXCEPTION '升级改写了历史订单或自动补发了质检'; END IF;
@@ -381,6 +387,7 @@ SELECT employee_id,md5('new')::uuid,auth_version,repeat('b',64),repeat('c',64),r
 INSERT INTO app.image_quality(employee_id,task_id) VALUES (101,md5('new')::uuid);
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-image-engine.sql
 if run_sql /opt/pilot/db/rollback-image-studio.sql >/dev/null 2>&1; then
   echo '已有质检仍允许回退 v10' >&2
   exit 1
@@ -398,3 +405,96 @@ if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
   exit 1
 fi
 echo 'PASS v10 订单升级、v11 中断回滚、重入、历史任务和降级保护、RLS 偏差识别'
+
+# v11 带数据升级。中途冲突须完整恢复旧触发器，有本地任务时必须拒绝降级。
+query_db <<'SQL'
+ALTER TABLE app.image_reference ENABLE ROW LEVEL SECURITY;
+SQL
+run_sql /opt/pilot/db/rollback-image-engine.sql
+query_db <<'SQL'
+CREATE TABLE public.engine_before AS SELECT to_jsonb(t) AS original FROM app.image_task t;
+CREATE FUNCTION app.finish_local_image() RETURNS integer LANGUAGE sql AS 'SELECT 0';
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '同名函数未阻止 v12 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>11 OR to_regprocedure('app.guard_image_engine()') IS NOT NULL
+       OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='app.image_task'::regclass
+           AND tgname='image_task_guard' AND tgtype=23 AND tgenabled='O')
+       OR EXISTS (SELECT to_jsonb(t) FROM app.image_task t EXCEPT SELECT original FROM public.engine_before)
+    THEN RAISE EXCEPTION 'v12 冲突未完整回滚'; END IF;
+END $$;
+DROP FUNCTION app.finish_local_image();
+SQL
+run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.image_task)<>(SELECT count(*) FROM public.engine_before)
+       OR EXISTS (SELECT 1 FROM app.image_task WHERE engine_code<>10)
+       OR EXISTS (SELECT to_jsonb(t)-'engine_code' FROM app.image_task t EXCEPT SELECT original FROM public.engine_before)
+    THEN RAISE EXCEPTION 'v12 改变历史任务或执行方式'; END IF;
+END $$;
+SET ROLE pilot_app;
+SET app.employee_id='101';
+INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,byte_size,width,height)
+    SELECT 101,n,gen_random_uuid(),repeat(md5(n::text),2),20,4,4 FROM generate_series(96541,96542) n;
+INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,model_id,
+    execution_mode_code,request_scope_code,input_type_code,request_text,stage_code,reference_asset_id,reference_sha256,engine_code)
+SELECT employee_id,md5('v12')::uuid,auth_version,repeat('f',64),repeat('c',64),repeat('a',64),
+    'gpt-image-2.6',20,20,20,'合成本地任务',10,96541,repeat(md5('96541'),2),20
+FROM app.employee_binding WHERE employee_id=101;
+SQL
+if run_sql /opt/pilot/db/rollback-image-engine.sql >/dev/null 2>&1; then
+  echo '本地任务可降级为外发订单' >&2
+  exit 1
+fi
+claim_local() {
+  query_db <<'SQL'
+BEGIN;
+SET LOCAL ROLE pilot_app;
+SET LOCAL app.employee_id='101';
+WITH candidate AS (
+    SELECT task_id,version_no FROM app.image_task WHERE employee_id=101 AND task_id=md5('v12')::uuid
+      AND stage_code=10 AND lease_until IS NULL AND frozen_at IS NULL FOR UPDATE SKIP LOCKED)
+UPDATE app.image_task t SET execution_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds'
+FROM candidate c WHERE t.employee_id=101 AND t.task_id=c.task_id AND t.version_no=c.version_no;
+COMMIT;
+SQL
+}
+claim_local &
+first=$!
+claim_local &
+second=$!
+wait "$first"
+wait "$second"
+query_db <<'SQL'
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.image_task WHERE employee_id=101 AND task_id=md5('v12')::uuid
+                   AND engine_code=20 AND execution_id IS NOT NULL AND version_no=2)
+    THEN RAISE EXCEPTION '降级丢失本地任务或并发领取异常'; END IF;
+    BEGIN
+        UPDATE app.image_task SET engine_code=10 WHERE engine_code=20;
+        RAISE EXCEPTION '可将本地处理切换成外发';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+SET ROLE pilot_app;
+SET app.employee_id='101';
+DO $$ BEGIN
+    BEGIN
+        UPDATE app.image_task SET stage_code=50,result_code=10,output_asset_id=96542,progress=100
+        WHERE employee_id=101 AND task_id=md5('v12')::uuid;
+        RAISE EXCEPTION '可将旧素材伪装成本地成品';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+RESET ROLE;
+ALTER TABLE app.image_attempt DISABLE TRIGGER image_attempt_engine_guard;
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '未发现外发保护被关闭' >&2
+  exit 1
+fi
+echo 'PASS v11 历史任务升级、v12 冲突回滚与重入、降级保护、并发领取、旧图拒绝和外发保护偏差识别'
