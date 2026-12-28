@@ -16,7 +16,7 @@ import { createStore, Rejected, type Store } from '../../apps/gateway/store.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { ImageMode, ImageResult, ImageStage, type ImageRequest } from '../../packages/contracts/image.ts'
-import { explicitReference } from '../../packages/contracts/image-intent.ts'
+import { selection } from '../../apps/gateway/image-selection.ts'
 
 // 两个入口故意复用会话号和原消息号，只有员工绑定、私有目录和图片内容不同。
 const sessionId = randomUUID()
@@ -81,10 +81,11 @@ async function fixture(store:Store,blue:boolean) {
   const images=imageApi(store,()=>{ wakes++ })
   const chat=chatService(store,'fixture-only',images,request,root)
   async function ask(sourceMessageId:string,raw:string,name:ImageTool,steps=1,previousEventKey?:string) {
-    const selected=explicitReference(raw)
+    const selected=selection(raw)
+    assert.equal(selected.error,undefined)
     const eventKey=digest('chat',sessionId,sourceMessageId)
     const turn:Turn={sessionKey,eventKey,previousEventKey,binding,refs:[],omitHistory:false,
-      text:selected?.instruction??raw,selected:selected?.assetId,source:{sessionId,sourceMessageId,outputIndex:1}}
+      text:selected.instruction,selected:selected.selected,additional:selected.additional,aspectRatio:selected.aspectRatio,source:{sessionId,sourceMessageId,outputIndex:1}}
     assert.ok(await store.transaction(binding,db=>memoryStore(db,employeeId,randomUUID()).claim(turn)))
     expected=name
     const signal=AbortSignal.timeout(5000)
@@ -120,7 +121,7 @@ async function fixture(store:Store,blue:boolean) {
     assert.match((await ask('edit-foreign',ref(foreign)+'换成海边背景','edit_image')).result,/找不到该内容/u)
     assert.deepEqual([observations,wakes,submissions.length],[1,1,1])
   }
-  async function check(original:string,foreignTask:string) {
+  async function check(original:string,foreignTask:string,foreignAsset:string) {
     const updated=await generate(true)
     const page=await versions(updated.taskId)
     assert.deepEqual(page.items.map(item=>[item.assetId,item.versionNo,item.parentVersionNo]),
@@ -138,6 +139,23 @@ async function fixture(store:Store,blue:boolean) {
     assert.equal(continued.items[0].parentVersionNo,2)
     assert.equal(continued.items[0].versionNo,3)
     assert.equal(submissions.length,3)
+    const ref=(id:string)=>'【参考图 #'+id+'】'
+    const request='【比例 4:3】把第一张和第二张图合成一张插画'
+    const invalid=await ask('foreign-extra',ref(original)+ref(foreignAsset)+request,'edit_image')
+    assert.match(invalid.result,/找不到该内容/u)
+    assert.equal(wakes,3)
+    const combined=await ask('combine',ref(updated.assetId)+ref(original)+ref(continued.items[0].assetId)+request,'edit_image')
+    assert.match(combined.result,/任务已登记/u)
+    for(let step=0;step<2;step++) assert.ok(await runNext(store,{root,policy:readPolicy,mock}))
+    assert.equal(submissions[3].aspectRatio,'4:3')
+    assert.deepEqual(submissions[3].additionalReferences,[bytes,bytes])
+    const refs=await store.transaction(binding,db=>db.query('SELECT asset_id::text FROM app.image_reference ORDER BY position_no'))
+    assert.deepEqual(refs.rows.map(row=>row.asset_id),[original,continued.items[0].assetId])
+    const next=await ask('lighter','再浅一点','edit_image',1,combined.eventKey)
+    assert.match(next.result,/任务已登记/u)
+    for(let step=0;step<2;step++) assert.ok(await runNext(store,{root,policy:readPolicy,mock}))
+    assert.equal(submissions[4].aspectRatio,'4:3')
+    assert.equal(submissions[4].additionalReferences,undefined)
   }
   return {generate,inspect,check}
 }
@@ -152,9 +170,9 @@ try {
   assert.notEqual(left.assetId,right.assetId)
   await a.inspect(left.assetId,right.assetId)
   await b.inspect(right.assetId,left.assetId)
-  await a.check(left.assetId,right.taskId)
-  await b.check(right.assetId,left.taskId)
-  console.info('PASS 两账号同会话同消息号，原生工具模拟生成 2 次、连续改图 4 次、视觉 2 次。越权、重放、版本与用量隔离通过，真实外发 0 次。')
+  await a.check(left.assetId,right.taskId,right.assetId)
+  await b.check(right.assetId,left.taskId,left.assetId)
+  console.info('PASS 两账号同会话同消息号，原生工具模拟生成 2 次、连续及多参考改图 8 次、视觉 2 次。越权、重放、版本与用量隔离通过，真实外发 0 次。')
 } finally {
   await Promise.all([first.close(),second.close()])
 }

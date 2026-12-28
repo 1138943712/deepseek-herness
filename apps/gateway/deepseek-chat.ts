@@ -6,10 +6,10 @@ import { chatTools, maxChatSteps, proposedCalls, toolRequest, type ToolContext, 
 import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
-export const chatTemplateVersion = 12
+export const chatTemplateVersion = 13
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
-type Context = ToolContext & { imageTools?:readonly ImageTool[] }
+type Context = ToolContext & { imageTools?:readonly ImageTool[]; references?:number }
 export interface Completion extends Usage {
   answer?: string; image?: ImageCall; tools?: ToolRequest; report?: { target?: ReportTarget }
 }
@@ -56,6 +56,7 @@ export async function completeChat(key: string, question: string, rules: string[
   } else if (imageCount !== undefined) {
     if (trace && !imageTurn(context)) messages[0].content += '\n' + lookup
     messages[0].content += '\n' + imageInstructions + '\n本轮可参考的图片任务数（最多显示两张） ' + imageCount
+    if(context?.references) messages[0].content+='\n本轮明确选择了'+context.references+'幅参考图，依次为图一至图'+context.references+'。要求结合参考绘制一幅图或修改时直接调用 edit_image。不要先查列表或索要编号。'
   }
   // 追问由网关重新匹配对象，工具继续步骤只需要本轮问题和受限回执。
   for (const {question: previous, answer} of trace?.length || context?.follow ? [] : history) {

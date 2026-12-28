@@ -17,7 +17,7 @@ import type { ImageApi } from './image-api.ts'
 import type { MessageKey } from '../../packages/contracts/image.ts'
 
 export interface Turn extends EventKey {
-  text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string
+  text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string; additional?:string[]; aspectRatio?:import('../../packages/contracts/image-options.ts').AspectRatio
   previousEventKey?: string
 }
 interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; focus?:LookupFocus }
@@ -138,7 +138,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
     // 视觉结果直接交给用户，不回流为工具指令、对话历史或长期记忆。
-    async function observe(read:(db:PoolClient,signal:AbortSignal)=>Promise<string|Buffer>) {
+    async function observe(read:(db:PoolClient,signal:AbortSignal)=>Promise<string|Buffer[]>) {
       const bytes = await store.transaction(binding,async db=>{
         await memoryStore(db,employee,randomUUID()).lock()
         if (revision!==await activeRevision(db,employee)) return changed
@@ -150,7 +150,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       })
       if(typeof bytes==='string') return bytes
       const observation:Observation = await measureModel(chatModel,'vision',false,
-        ()=>analyzeImage(key,bytes,text,request,signal),result=>!!result.description)
+        ()=>analyzeImage(key,bytes[0],text,request,signal,bytes.slice(1)),result=>!!result.description)
         .catch(()=>({inputTokens:null,outputTokens:null}))
       return store.transaction(binding,async db=>{
         await memoryStore(db,employee,randomUUID()).lock()
@@ -182,7 +182,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),follow:!!focusKey,imageTools:agent.names}),accepted)
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),follow:!!focusKey,imageTools:agent.names,references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
         // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
         result = {inputTokens:null, outputTokens:null}

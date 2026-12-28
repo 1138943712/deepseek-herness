@@ -7,7 +7,8 @@ import {MemoryStatus as Status} from '../../packages/contracts/memory-codes.ts'
 import {isChatProgress,type ChatProgress} from '../../packages/contracts/chat-progress.ts'
 import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
 import {imagePath} from '../../packages/contracts/image.ts'
-import {explicitReference,needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
+import {selection} from './image-selection.ts'
+import {needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import {readPolicy} from './image-policy.ts'
 import type {ImageApi} from './image-api.ts'
 import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
@@ -57,9 +58,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const last=recent.get(recentKey)
     const previous=last && last.expires>Date.now() ? last : undefined
     const analysis=analyze(text,previous?.scope)
-    const blocked=keys.chat && localNotice(text,pureText,keys.chat)
+    const choice=selection(text)
+    const blocked=keys.chat && (choice.error || localNotice(choice.instruction,pureText,keys.chat))
     const direct=pureText && !!parseImageIntent(text)
-    const selected=pureText ? explicitReference(text) : undefined
+    const selected=pureText && (choice.selected || choice.aspectRatio)
     const items=direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
     const command=text.trim().replace(/[。！!？?]$/u,'')
     const inspect=/^(?:你记住了什么|查看(?:我的)?记忆|我的记忆)$/u.test(command)
@@ -115,7 +117,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         if(chat) {
           const omitHistory=(analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
-          ticket.chat={binding,...event,text:selected?.instruction??text,selected: selected?.assetId,
+          ticket.chat={binding,...event,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
         }
       }

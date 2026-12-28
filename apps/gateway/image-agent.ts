@@ -81,12 +81,14 @@ export function imageAgent(images:ImageApi,turn:Turn,snapshot:Candidate[],root:s
       if(JSON.stringify(current)!==JSON.stringify(snapshot)) return conflict
     }
     signal.throwIfAborted()
-    let bytes:Buffer
+    const bytes:Buffer[]=[]
     try {
-      const asset=await find(db,employee,'asset_id',target.assetId)
-      if(target.sha256 && asset.sha256!==target.sha256) return conflict
-      bytes=await image(root,asset,'download')
-      await db.query('SELECT app.audit($1,$2,$3,$4,NULL)',[randomUUID(),AuditAction.AssetAccess,AuditOutcome.Success,asset.publicId])
+      for(const id of [target.assetId,...turn.additional??[]]) {
+        const asset=await find(db,employee,'asset_id',id)
+        if(target.sha256 && asset.sha256!==target.sha256) return conflict
+        bytes.push(await image(root,asset,'download'))
+        await db.query('SELECT app.audit($1,$2,$3,$4,NULL)',[randomUUID(),AuditAction.AssetAccess,AuditOutcome.Success,asset.publicId])
+      }
     } catch {
       await db.query('SELECT app.audit($1,$2,$3,NULL,$4)',[randomUUID(),AuditAction.AssetAccess,AuditOutcome.Denied,Reason.NotFound])
       return unavailable
@@ -95,14 +97,14 @@ export function imageAgent(images:ImageApi,turn:Turn,snapshot:Candidate[],root:s
     return bytes
   }
   let used=false
-  async function execute(call:ImageCall,signal:AbortSignal,observe:(read:(db:PoolClient,signal:AbortSignal)=>Promise<Buffer|string>)=>Promise<string>) {
+  async function execute(call:ImageCall,signal:AbortSignal,observe:(read:(db:PoolClient,signal:AbortSignal)=>Promise<Buffer[]|string>)=>Promise<string>) {
     if(used || !source || !names.includes(call.name)) throw Error('图片工具不可用')
     used=true
     signal.throwIfAborted()
     if(call.name==='analyze_image') return observe(inspect)
     const decision=imageDecision({action:call.name==='edit_image'?'edit':'create',description:text.trim()},text)
     if(!decision) return '请明确说明一张图片的要求。'
-    return images.fromChat(binding,source,text,decision,snapshot,signal,selected,activeEvent)
+    return images.fromChat(binding,source,text,decision,snapshot,signal,selected,activeEvent,turn)
   }
   return {names,execute}
 }

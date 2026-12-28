@@ -1,3 +1,4 @@
+import {aspectOf} from '../../packages/contracts/image-options.ts'
 import {randomUUID} from 'node:crypto'
 import sharp from 'sharp'
 import type {PoolClient} from 'pg'
@@ -55,22 +56,33 @@ function provider(job:Job,options:Options,originalNode?:string) {
   if(!policy.key || !isGrsaiNode(host)) throw new Rejected(Reason.LimitUnavailable)
   return {service:{...createGrsai(policy.key,host),download:downloadImage},owner:account(policy.key),host}
 }
-function reconstruct(job:Job) {
+type Extra={asset_id:string;sha256:string;position_no:number}
+function reconstruct(job:Job,extras:Extra[]) {
+  if(extras.some((item,n)=>item.position_no!==n+2)) throw new Rejected(Reason.InvalidAsset)
+  const versions=job.reference_sha256?[job.reference_sha256,...extras.map(row=>row.sha256)]:[]
   const input:ImageInput={sessionId:job.session_key,sourceMessageId:job.event_key,instruction:job.request_text??'',
-    outputIndex:1,inputTypeCode:job.input_type_code,referenceAssetIds:job.reference_asset_id?[job.reference_asset_id]:[]}
-  const routed=inputDigest(input,job.reference_sha256,true)===job.fingerprint
-  if(!routed && inputDigest(input,job.reference_sha256)!==job.fingerprint) throw new Rejected(Reason.Conflict)
+    outputIndex:1,inputTypeCode:job.input_type_code,aspectRatio:aspectOf(job.aspect_ratio_code??10),
+    referenceAssetIds:job.reference_asset_id?[job.reference_asset_id,...extras.map(row=>row.asset_id)]:[]}
+  const routed=inputDigest(input,versions,true)===job.fingerprint
+  if(!routed && inputDigest(input,versions)!==job.fingerprint) throw new Rejected(Reason.Conflict)
   return {input,routed}
 }
 
 async function prepare(store:Store,job:Job,options:Options) {
   const id=job.employee_id
   const binding={employeeId:id,version:job.auth_version}
-  const {input,routed}=reconstruct(job)
-  const ref=job.reference_asset_id
-  const asset=ref?await store.transaction(binding,db=>find(db,id,'asset_id',ref)):undefined
-  if(asset && (asset.sha256!==job.reference_sha256 || !routed && asset.byteSize>2*1024*1024)) throw new Rejected(Reason.InvalidAsset)
-  const bytes=asset?await image(options.root,asset,'download'):undefined
+  const extras=job.reference_asset_id ? await store.transaction(binding,async db=>(await db.query<Extra>(
+    'SELECT asset_id::text,sha256,position_no FROM app.image_reference WHERE employee_id=$1 AND task_id=$2 ORDER BY position_no',
+    [id,job.task_id])).rows) : []
+  const {input,routed}=reconstruct(job,extras)
+  const references:Buffer[]=[]
+  for(const [index,ref] of input.referenceAssetIds.entries()) {
+    const asset=await store.transaction(binding,db=>find(db,id,'asset_id',ref))
+    const version=index ? extras[index-1].sha256 : job.reference_sha256
+    if(asset.sha256!==version || !routed && asset.byteSize>2*1024*1024) throw new Rejected(Reason.InvalidAsset)
+    references.push(await image(options.root,asset,'download'))
+  }
+  const bytes=references[0]
   const policy=options.policy()
   const channel=provider(job,options)
   const live=job.execution_mode_code===ImageMode.Live
@@ -91,7 +103,7 @@ async function prepare(store:Store,job:Job,options:Options) {
     await memory.lock()
     if(!await owns(db,job)) return
     const rules=await memory.recall(event,input.instruction,scope,true,track)
-    const current=buildImage(input,rules,bytes,context,routed)
+    const current=buildImage(input,rules,extras.length?references:bytes,context,routed)
     if(preview && (preview.digest!==current.digest || JSON.stringify(preview.refs)!==JSON.stringify(current.refs)))
       throw new Rejected(Reason.StaleVersion)
     return current
@@ -116,7 +128,7 @@ async function prepare(store:Store,job:Job,options:Options) {
       const step=await prepareStep('vision')
       if(!step) return
       const usage:Observation=await measureModel(chatModel,'vision',false,
-        ()=> (options.analyze??analyzeImage)(key,bytes),value=>!!value.description)
+        ()=> (options.analyze??analyzeImage)(key,bytes,undefined,fetch,undefined,references.slice(1)),value=>!!value.description)
         .catch(()=>({inputTokens:null,outputTokens:null}))
       await store.transaction(binding,db=>settleUsage(db,id,step.eventKey,usage,!!usage.description))
       if(!usage.description) throw new Rejected(Reason.Unavailable)

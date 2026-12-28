@@ -17,27 +17,38 @@ const system = [
 
 const identify = '请用一句话描述原图主体的可见特征及位置，便于后续识别。'
 
-/** 仅接受调用方已验权和核对摘要的私有 PNG。压缩副本去掉定位等元数据，绝不发送本地地址。 */
-export async function analyzeImage(key: string, reference: Buffer, question: string = identify,
-  request: typeof fetch = fetch, signal?: AbortSignal): Promise<Observation> {
-  const empty = { inputTokens: null, outputTokens: null }
-  if (!validKey(key) || !question.trim() || question.length > 2000 || blockedChat(question,key)
-    || !Buffer.isBuffer(reference) || !reference.length || reference.length > archiveBytes
-    || !reference.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) return empty
-  const timeout = AbortSignal.timeout(22_000)
-  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
-  deadline.throwIfAborted()
+export async function visionPart(reference:Buffer) {
+  if(!Buffer.isBuffer(reference) || !reference.length || reference.length > archiveBytes ||
+    !reference.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) return
   const image = sharp(reference, { failOn: 'warning', limitInputPixels: pngLimits.pixels }).timeout({ seconds: 5 })
   const meta = await image.metadata()
-  if (meta.format !== 'png' || (meta.pages ?? 1) !== 1 || !validDimensions(meta.width, meta.height)) return empty
+  if (meta.format !== 'png' || (meta.pages ?? 1) !== 1 || !validDimensions(meta.width, meta.height)) return
   const bytes = await image.autoOrient().resize(1024,1024,{ fit: 'inside', withoutEnlargement: true })
     .flatten({background:'#fff'}).jpeg({quality:90}).toBuffer()
+  return {type:'image_url' as const,image_url:{url:'data:image/jpeg;base64,'+bytes.toString('base64')}}
+}
+
+/** 仅接受调用方已验权和核对摘要的私有 PNG。压缩副本去掉定位等元数据，绝不发送本地地址。 */
+export async function analyzeImage(key: string, reference: Buffer, question: string = identify,
+  request: typeof fetch = fetch, signal?: AbortSignal, others:Buffer[]=[]): Promise<Observation> {
+  const empty = { inputTokens: null, outputTokens: null }
+  if (!validKey(key) || !question.trim() || question.length > 2000 || blockedChat(question,key)
+    || others.length>2) return empty
+  const timeout = AbortSignal.timeout(22_000)
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const parts=[]
+  for(const buffer of [reference,...others]) {
+    deadline.throwIfAborted()
+    const part=await visionPart(buffer)
+    if(!part) return empty
+    parts.push(part)
+  }
   deadline.throwIfAborted()
   const {content,...usage} = await completeText(key, [
-    {role:'system',content:system},
+    {role:'system',content:system+(others.length?'按输入顺序称作图一、图二、图三，分别描述。':'')},
     {role:'user',content:[
       {type:'text',text:question},
-      {type:'image_url',image_url:{url:'data:image/jpeg;base64,' + bytes.toString('base64')}},
+      ...parts,
     ]},
   ],deadline,request,true,384)
   if (!content) return usage

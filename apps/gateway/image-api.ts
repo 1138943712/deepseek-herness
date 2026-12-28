@@ -15,6 +15,9 @@ import { recordCode } from './monitor.ts'
 import { imageOrdinal, routedInput, selectImage, type Candidate, type ImageDecision } from './image-intent.ts'
 import { imageVersions, ordinalCandidates } from './image-versions.ts'
 
+import {aspectCodes,aspectOf} from '../../packages/contracts/image-options.ts'
+import {originalRatio,type Selection} from './image-selection.ts'
+
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
   ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
   ' CASE WHEN t.stage_code=40 AND t.next_at IS NULL AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())'+
@@ -116,10 +119,16 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   const {employeeId:id}=who
   const [session,event]=keys(input)
   const ref=input.referenceAssetIds[0]??null
-  const version:string|null=ref?(await db.query('SELECT sha256 FROM app.asset WHERE employee_id=$1 AND asset_id=$2',
-    [id,ref])).rows[0]?.sha256??null:null
-  if(ref&&!version) throw new Rejected(Reason.NotFound)
-  const fingerprint=inputDigest(input,version,routed)
+  if(!isImageInput(input) || !routed && (input.referenceAssetIds.length>1 || (input.aspectRatio??'1:1')!=='1:1'))
+    throw new Rejected(Reason.InvalidField)
+  const versions:string[]=[]
+  for(const assetId of input.referenceAssetIds) {
+    const asset=await db.query('SELECT sha256 FROM app.asset WHERE employee_id=$1 AND asset_id=$2',[id,assetId])
+    if(!asset.rowCount) throw new Rejected(Reason.NotFound)
+    versions.push(asset.rows[0].sha256)
+  }
+  const version=versions[0]??null
+  const fingerprint=inputDigest(input,versions,routed)
   await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[id])
   const prior=await db.query('SELECT t.fingerprint FROM app.image_task t WHERE t.employee_id=$1'+original,[id,session,event])
   if(prior.rowCount) {
@@ -137,9 +146,13 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   const task=randomUUID()
   const scope=policy.mode===ImageMode.Live && policy.selfService ? ImageScope.SelfService : null
   await db.query('INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,'+
-    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code) '+
-    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13)',
-    [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version,scope])
+    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code,aspect_ratio_code) '+
+    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13,$14)',
+    [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version,scope,
+      aspectCodes[input.aspectRatio??'1:1']])
+  for(let n=1;n<versions.length;n++) await db.query(
+    'INSERT INTO app.image_reference(employee_id,task_id,position_no,asset_id,sha256) VALUES($1,$2,$3,$4,$5)',
+    [id,task,n+1,input.referenceAssetIds[n],versions[n]])
   return {task:await get(db,id,task),created:true}
 }
 
@@ -162,7 +175,7 @@ export function imageApi(store:Store,wake:()=>void) {
 
   // 只接收内部已核实的当轮身份和原消息。模型无权提交素材编号、员工或执行模式。
   async function fromChat(who:Binding,source:MessageKey,text:string,decision:ImageDecision,
-    snapshot:Candidate[],signal:AbortSignal,selected?:string,activeEvent?:string) {
+    snapshot:Candidate[],signal:AbortSignal,selected?:string,activeEvent?:string,options:Selection={}) {
     const request=randomUUID()
     try {
       const result=await store.transaction(who,async db=>{
@@ -173,7 +186,7 @@ export function imageApi(store:Store,wake:()=>void) {
         if(selected) {
           if (imageOrdinal(text)) return '请只指定一种来源，使用所选参考图或会话中的图片序号。'
           input.inputTypeCode=20
-          input.referenceAssetIds=[selected]
+          input.referenceAssetIds=[selected,...options.additional??[]]
         } else if(decision.action==='edit') {
           const target=selectImage(text,snapshot,activeEvent)
           if(typeof target==='string') return target
@@ -184,6 +197,14 @@ export function imageApi(store:Store,wake:()=>void) {
           input.inputTypeCode=20
           if(!target.assetId) throw new Rejected(Reason.NotFound)
           input.referenceAssetIds=[target.assetId]
+        }
+        if(options.aspectRatio) input.aspectRatio=options.aspectRatio
+        else if(input.referenceAssetIds.length) {
+          const {rows:[origin]}=await db.query(`SELECT f.width,f.height,t.aspect_ratio_code FROM app.asset f
+            LEFT JOIN app.image_task t ON (f.employee_id,f.asset_id)=(t.employee_id,t.output_asset_id)
+            WHERE f.employee_id=$1 AND f.asset_id=$2`,[who.employeeId,input.referenceAssetIds[0]])
+          if(!origin) throw new Rejected(Reason.NotFound)
+          input.aspectRatio=origin.aspect_ratio_code ? aspectOf(origin.aspect_ratio_code) : originalRatio(origin.width,origin.height)
         }
         signal.throwIfAborted()
         const entry=await registerImage(db,who,input,policy,true,true)
@@ -226,7 +247,7 @@ export function imageApi(store:Store,wake:()=>void) {
       if(write) {
         if(binding || pathname!==imagePath || q.size) throw new Rejected(Reason.Forbidden)
         const input=await readInput(req)
-        if(!isImageInput(input)) throw new Rejected(Reason.InvalidField)
+        if(!isImageInput(input) || input.referenceAssetIds.length>1 || input.aspectRatio) throw new Rejected(Reason.InvalidField)
         const key=proof(who,input)
         const result=await store.transaction(who,async db=>{
           const entry=await registerImage(db,who,input,readPolicy(),(proofs.get(key)??0)>Date.now())
