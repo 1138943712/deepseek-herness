@@ -1,3 +1,7 @@
+import { retryRead } from './task-read.ts'
+import { isAgentPolicy, type AgentPolicy } from '../../packages/contracts/agent-settings.ts'
+import { readAgentPolicy,recordAgentStep } from './agent-settings-runtime.ts'
+import { needsTaskHistory,parseTask,maxTaskMessages } from './task-context.ts'
 import { StaleToolReceipt } from './agent-tools.ts'
 import { selection } from './image-selection.ts'
 import {createCipheriv,createDecipheriv,hkdfSync,randomBytes,randomUUID} from 'node:crypto'
@@ -26,7 +30,9 @@ export interface AgentLease {
 }
 export class UnverifiedTask extends Error {}
 interface Data {
-  recoveryVersion?:2
+  recoveryVersion?:2|3
+  policy?:AgentPolicy
+  sources?:Turn["sources"]
   requiresPrior?:boolean
   prior?:Turn['prior']
   refs: Reference[]
@@ -35,8 +41,9 @@ interface Data {
   checkpoint?:unknown
 }
 function isData(raw:unknown): raw is Data {
-  if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
+  if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 && raw.recoveryVersion!==3 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
+  if(raw.recoveryVersion===3 && (!isAgentPolicy(raw.policy)||!validSources(raw.sources))) return false
   if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
   if(raw.prior!==undefined && (!fields(raw.prior,['eventId','hash']) || typeof raw.prior.eventId!=='string'
     || !raw.prior.eventId || raw.prior.eventId.length>256 || /\p{Cc}/u.test(raw.prior.eventId)
@@ -73,23 +80,55 @@ function context(binding:Binding,event:string,revision:string,step:number) {
   }
 }
 
+function validSources(value:unknown):value is NonNullable<Turn['sources']> {
+  return Array.isArray(value) && value.length<maxTaskMessages && value.every(ref=>
+    fields(ref,['eventId','hash']) && typeof ref.eventId==='string' && !!ref.eventId &&
+    ref.eventId.length<=256 && !/\p{Cc}/u.test(ref.eventId) && typeof ref.hash==='string' &&
+    /^[a-f0-9]{64}$/u.test(ref.hash)) && new Set(value.map(ref=>ref.eventId)).size===value.length
+}
+
+/** 只沿用紧邻的、已交付且仍有效的本人任务。新话题、取消、过期或撤权都切断引用链。 */
+async function taskSources(db:PoolClient,turn:Turn,revision:string,sessionId:string) {
+  if(!needsTaskHistory(turn.text)) return []
+  const {binding,eventKey,sessionKey}=turn
+  const {rows:[row]}=await db.query(`SELECT e.event_key, r.task_sources FROM app.memory_event e
+    LEFT JOIN app.agent_run r ON e.employee_id=r.employee_id AND e.event_key=r.event_key AND r.stage_code=40
+      AND r.auth_version=$4 AND r.memory_revision=$5 AND r.changed_at>clock_timestamp()-interval '30 minutes'
+    WHERE e.employee_id=$1 AND e.session_key=$2 AND e.event_key<>$3
+    ORDER BY e.created_at DESC,e.event_key DESC LIMIT 1`,[binding.employeeId,sessionKey,eventKey,binding.version,revision])
+  if(!row?.task_sources) return []
+  try {
+    const refs=context(binding,row.event_key,revision,0).open(row.task_sources)
+    if(validSources(refs) && refs.length && digest('chat',sessionId,refs.at(-1)!.eventId)===row.event_key) return refs
+  } catch { /* 密钥轮换后要求重新提供数据。 */ }
+  return []
+}
+
+export async function policyCurrent(db:PoolClient,turn:Turn) {
+  return !turn.policy || (await readAgentPolicy(db)).configVersion===turn.policy.configVersion
+}
+
 /** 与原消息去重记录一起提交。请求未登记前即使实例退出也可核对原事件。 */
 export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Input,prepare?:(turn:Turn,revision:string)=>void) {
   const {binding,eventKey,refs,scope}=turn
-  const requiresPrior=!!turn.previousEventKey && !turn.omitHistory &&
+  const phase3=turn.recoveryVersion===3
+  if(phase3) turn.policy??=await readAgentPolicy(db)
+  const remaining=turn.policy?.budgetMs??50000
+  const requiresPrior=(!phase3 || !parseTask([turn.text]) && !needsTaskHistory(turn.text)) && !!turn.previousEventKey && !turn.omitHistory &&
     /刚才|接着|上面|上次|前面|上一(?:个|条|次|份)|继续|照旧|刚说|如上|照着|前文|按原来|它|另一张/u.test(turn.text)
   const revision=await activeRevision(db,binding.employeeId)
-  prepare?.(turn,revision)
+  if(phase3) turn.sources=await taskSources(db,turn,revision,input.sessionId)
+  else prepare?.(turn,revision)
   const owner=randomUUID()
   const inputHash=digest(input.sessionId,input.eventId,input.text)
   const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
       memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint)
-    SELECT $1,$2,$3,$4,$5,$6,10,1,50000,$7,clock_timestamp()+interval '15 seconds',
+    SELECT $1,$2,$3,$4,$5,$6,10,1,$9,$7,clock_timestamp()+interval '15 seconds',
       clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8 FROM app.agent_settings WHERE singleton=1`,
     [binding.employeeId,eventKey,marker,binding.version,revision,inputHash,
-     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion})])
+     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion,sources:turn.sources,policy:turn.policy}),remaining])
   if(result.rowCount!==1) throw Error('未取得断点恢复配置')
-  return {marker,inputHash,owner,revision,step:1,remaining:50000,progress:[]}
+  return {marker,inputHash,owner,revision,step:1,remaining,progress:[]}
 }
 
 /** 只允许同一执行者领取未登记的下一步。必须与 chat_usage 的唯一登记在同一短事务中。 */
@@ -97,10 +136,10 @@ export async function dispatch(db:PoolClient,turn:Turn,step:number) {
   const lease=turn.lease
   if(!lease) return
   const result=await db.query(`UPDATE app.agent_run SET stage_code=20,
-      lease_until=clock_timestamp()+interval '55 seconds',changed_at=clock_timestamp()
+      lease_until=clock_timestamp()+$5*interval '1 millisecond',changed_at=clock_timestamp()
     WHERE employee_id=$1 AND event_key=$2 AND execution_id=$3 AND stage_code=10 AND step_no=$4
       AND lease_until>clock_timestamp() AND recover_until>clock_timestamp() AND budget_ms>0`,
-    [turn.binding.employeeId,turn.eventKey,lease.owner,step])
+    [turn.binding.employeeId,turn.eventKey,lease.owner,step,(turn.policy?.requestTimeoutMs??45000)+10000])
   if(result.rowCount!==1) throw Error('任务已停止或执行权已失效')
 }
 
@@ -112,20 +151,28 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const {eventKey,binding}=turn
   const next=out.answer ? step : step+1
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
-  const data:Data={recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  const data:Data={sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
   const payload=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
+  let sources:Buffer|null=null
+  if(out.answer && turn.task && !turn.task.clarify && turn.task.intent!=='clear' && turn.source && lease.inputHash) {
+    const refs=[...(turn.sources??[]).slice(turn.task.start),{eventId:turn.source.sourceMessageId,hash:lease.inputHash}]
+    if(validSources(refs)) {
+      const encoded=context(binding,eventKey,lease.revision,0).seal(refs)
+      if(encoded.length<=16384) sources=encoded
+    }
+  }
   const saved=context(binding,eventKey,lease.revision,next).seal(payload??data)
   const result=await db.query(`UPDATE app.agent_run r SET stage_code=$5,step_no=$6,budget_ms=$7,checkpoint=$8,
-      progress=progress || $9::jsonb,changed_at=clock_timestamp(),
+      task_sources=$10,progress=progress || $9::jsonb,changed_at=clock_timestamp(),
       recover_until=CASE WHEN resumed_at IS NULL THEN clock_timestamp()+s.recovery_hours*interval '1 hour' ELSE recover_until END,
       config_version=CASE WHEN resumed_at IS NULL THEN s.config_version ELSE r.config_version END,
       execution_id=CASE WHEN $5::smallint=30 THEN NULL ELSE execution_id END,
       lease_until=CASE WHEN $5::smallint=30 THEN NULL ELSE clock_timestamp()+interval '10 seconds' END
     FROM app.agent_settings s WHERE singleton=1 AND r.employee_id=$1 AND event_key=$2 AND execution_id=$3
       AND step_no=$4 AND stage_code IN (10,20) AND recover_until>clock_timestamp() AND lease_until>clock_timestamp()`,
-    [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[])])
+    [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[]),sources])
   if(result.rowCount!==1) throw Error('任务已撤销或过期')
 }
 
@@ -151,10 +198,14 @@ export async function closeRun(db:PoolClient,binding:Binding,marker:string,
     const {used,template}=delivery(binding,row)
     for(const ref of used) await memory.adopt({eventKey:row.event_key,sessionKey:row.session_key},ref,template)
   }
-  const result=await db.query(`UPDATE app.agent_run SET stage_code=$3,`+clear+`
+  const result=await db.query(`UPDATE app.agent_run SET stage_code=$3,task_sources=CASE WHEN $3::smallint=40 THEN task_sources END,`+clear+`
     WHERE employee_id=$1 AND marker=$2 AND auth_version=$4 AND ($5::uuid IS NULL OR execution_id=$5)
-      AND (stage_code=30 AND $3::smallint IN (40,50) OR stage_code IN (10,20) AND $3::smallint<>40)`,
+      AND (stage_code=30 AND $3::smallint IN (40,50) OR stage_code IN (10,20) AND $3::smallint<>40) RETURNING event_key,step_no`,
     [binding.employeeId,marker,stage,binding.version,owner??null])
+  if(result.rowCount===1 && stage===Stage.Cancelled) {
+    const row=result.rows[0]
+    await recordAgentStep(db,row.event_key,row.step_no,'cancelled')
+  }
   return result.rowCount===1
 }
 const stopped=new Map<number,string>([
@@ -224,6 +275,8 @@ interface Claim extends Row {
 }
 async function claimRun(db:PoolClient,binding:Binding) {
   const args=[binding.employeeId,binding.version]
+  await db.query(`UPDATE app.agent_run SET task_sources=NULL WHERE employee_id=$1 AND task_sources IS NOT NULL
+    AND (stage_code NOT IN (30,40) OR stage_code=40 AND changed_at<=clock_timestamp()-interval '30 minutes')`,[binding.employeeId])
   await db.query(`WITH ended AS (
     UPDATE app.agent_run SET stage_code=CASE WHEN stage_code=20 THEN 60 ELSE 70 END,`+clear+`
     WHERE employee_id=$1 AND auth_version=$2 AND stage_code IN (10,20,30)
@@ -251,12 +304,37 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
     if(running.has(marker)) throw Error('本轮已有执行者')
     const controller=new AbortController()
     running.set(marker,controller)
+    let retried=0
+    async function verifiedRead(eventId?:string) {
+      if(!turn.policy) return source(marker,eventId).catch(()=>undefined)
+      const step=turn.lease!.step
+      return retryRead(async()=>{
+        const value=await source(marker,eventId)
+        if(value===undefined) throw Object.assign(Error('原消息暂不可用'),{code:'EAGAIN'})
+        return value
+      },controller.signal,turn.policy.readRetries-retried,async()=>{
+        if(retried>=turn.policy!.readRetries) throw Error('本轮只读重试额度已用完')
+        retried++
+        await store.transaction(turn.binding,db=>recordAgentStep(db,turn.eventKey,step,'retry'))
+      }).catch(()=>undefined)
+    }
     async function verifySource() {
       controller.signal.throwIfAborted()
-      const current=await source(marker).catch(()=>undefined)
+      const current=await verifiedRead()
       if(current===undefined) throw Error('暂时无法核实原消息')
       if(!current || !isAgentSource(current) || turn.eventKey!==digest('chat',current.sessionId,current.eventId) ||
         turn.lease?.inputHash!==digest(current.sessionId,current.eventId,current.text)) throw new UnverifiedTask()
+      if(turn.recoveryVersion===3) {
+        const history=await Promise.all((turn.sources??[]).map(async ref=>{
+          const prior=await verifiedRead(ref.eventId)
+          if(prior===undefined) throw Error('暂时无法核实清单来源')
+          if(!prior || !isAgentSource(prior) || prior.sessionId!==current.sessionId || prior.eventId!==ref.eventId ||
+            prior.eventId===current.eventId || digest(prior.sessionId,prior.eventId,prior.text)!==ref.hash)
+            throw new UnverifiedTask()
+          return prior.text
+        }))
+        turn.task=parseTask([...history,turn.text])
+      }
       if(turn.prior) {
         const prior=await source(marker,turn.prior.eventId).catch(()=>undefined)
         if(prior===undefined) throw Error('暂时无法核实订单来源')
@@ -267,17 +345,20 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       controller.signal.throwIfAborted()
     }
     try {
-      if(turn.recoveryVersion!==2) return await respond(turn,controller.signal,progress)
-      const answer=await respond({...turn,verifySource},controller.signal,progress)
+      if(!turn.recoveryVersion) return await respond(turn,controller.signal,progress)
+      if(turn.recoveryVersion===3) await verifySource()
+      turn.verifySource=verifySource
+      const answer=await respond(turn,controller.signal,progress)
       await verifySource()
       return answer
     } catch(error) {
-      if(error instanceof UnverifiedTask && turn.recoveryVersion===2) {
+      if(error instanceof UnverifiedTask && turn.recoveryVersion) {
         // 只终止本执行者未发送的步骤，或刚完成而原消息已撤销的待交付结果。
         await store.transaction(turn.binding,async db=>{
           const {rows:[row]}=await db.query(`SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND marker=$2
             AND auth_version=$3 AND (execution_id=$4 OR stage_code=30) FOR UPDATE`,
             [turn.binding.employeeId,marker,turn.binding.version,turn.lease!.owner])
+          if(row && turn.policy) await recordAgentStep(db,turn.eventKey,turn.lease!.step,'stale')
           if(row?.stage_code===Stage.WaitingDelivery) await closeRun(db,turn.binding,marker,Stage.Cancelled)
           if(row?.stage_code===Stage.Ready) await closeRun(db,turn.binding,marker,Stage.Invalidated,turn.lease!.owner)
         })
@@ -304,7 +385,8 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       const lease:AgentLease={marker,inputHash:row.input_hash,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
         checkpoint:data.checkpoint,focusKey:data.focusKey}
       const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
-        refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true,recoveryVersion:data.recoveryVersion}
+        refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true,recoveryVersion:data.recoveryVersion,
+        policy:data.policy,sources:data.sources,source:{sessionId:input.sessionId,sourceMessageId:input.eventId,outputIndex:1}}
       if(data.prior) {
         const original=await source(marker,data.prior.eventId).catch(()=>undefined)
         if(original===undefined) return

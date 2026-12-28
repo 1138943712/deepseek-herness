@@ -1,3 +1,5 @@
+import { parseTask, needsTaskHistory } from './task-context.ts'
+import { readAgentPolicy } from './agent-settings-runtime.ts'
 import {allowedImages} from './image-agent.ts'
 import {closeRun,createRun,readReceipt,recoveryWorker} from './agent-recovery.ts'
 import {isAgentMarker,RunStage} from '../../packages/contracts/agent-recovery.ts'
@@ -49,10 +51,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     for(const [k,v] of recent) if(v.expires<=Date.now()) recent.delete(k)
   },30000).unref()
 
-  function record(marker:string,input:Input,pureText:boolean,recoveryVersion?:2) {
+  function record(marker:string,input:Input,pureText:boolean,recoveryVersion?:2|3) {
     return tickets.register(marker,()=>prepare(marker,input,pureText,recoveryVersion))
   }
-  async function prepare(marker:string,input:Input,pureText:boolean,recoveryVersion?:2) {
+  async function prepare(marker:string,input:Input,pureText:boolean,recoveryVersion?:2|3) {
     const binding=await store.current()
     if(!binding) throw Error('绑定不可用')
     const {text,sessionId,eventId}=input
@@ -119,13 +121,15 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       } else {
         const policy=memoryDirectives(text)
         const inquiry=!!chat && policy.inquiry
-        ticket.refs=direct || selected || inquiry ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
+        const limits=chat && recoveryVersion===3 && !direct && !selected ? await readAgentPolicy(db) : undefined
+        ticket.refs=direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
           const omitHistory=inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
-          ticket.chat={binding,...event,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
+          ticket.chat={binding,...event,policy:limits,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
           if(!direct && !selected && pureText && isAgentMarker({marker}) &&
-             !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length) {
+             (recoveryVersion===3 && (!!parseTask([choice.instruction]) || needsTaskHistory(choice.instruction)) ||
+               !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length)) {
             ticket.chat.lease=await createRun(db,ticket.chat,marker,input,chat.prepareTask)
           }
         }
@@ -187,7 +191,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       if(row && (row.stage_code===target || cancel && row.stage_code>=RunStage.Unconfirmed)) return null
     })
   }
-  return {record,context,receipt,enabled:!!chat,close:()=>{clearInterval(timer);recovery?.close()}}
+  return {record,context,receipt,cancelAgent:(marker:string)=>recovery?.cancel(marker),enabled:!!chat,close:()=>{clearInterval(timer);recovery?.close()}}
 }
 
 /** 插件和入口一对一共享私有套接字。此接口无 TCP 监听、无员工字段、无通用 SQL 或代理能力。 */
@@ -198,7 +202,7 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
   const socket='/run/memory/gateway.sock'
   const service=controller(store,images,keys)
   rmSync(socket,{force:true})
-  return createServer({requestTimeout:5000},(req,res)=>{
+  const server=createServer({requestTimeout:5000},(req,res)=>{
     observe(req, res)
     void (async()=>{
       const presented=Buffer.from(req.headers.authorization??'')
@@ -256,12 +260,12 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
           else res.writeHead(503,{'Content-Type':'application/json'}).end(failure)
         }
       } else if(req.url==='/turn' && (fields(input,['sessionId','eventId','text','marker','pureText']) ||
-        fields(input,['sessionId','eventId','text','marker','pureText','recoveryVersion']) && input.recoveryVersion===2) &&
+        fields(input,['sessionId','eventId','text','marker','pureText','recoveryVersion']) && (input.recoveryVersion===2||input.recoveryVersion===3)) &&
         typeof input.pureText==='boolean' &&
         identifier(input.marker) && identifier(input.sessionId) && identifier(input.eventId) &&
         typeof input.text==='string' && Array.from(input.text).length<=2000) {
         const {sessionId,eventId,text}=input
-        await service.record(input.marker,{sessionId,eventId,text},input.pureText,input.recoveryVersion===2?2:undefined)
+        await service.record(input.marker,{sessionId,eventId,text},input.pureText,input.recoveryVersion===3?3:input.recoveryVersion===2?2:undefined)
         res.writeHead(204).end()
       } else if(req.url==='/context' && fields(input,['marker']) && identifier(input.marker)) {
         const data=await service.context(input.marker,new AbortController().signal,false)
@@ -273,4 +277,5 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       else res.writeHead(403).end()
     })
   }).once('close',service.close).listen(socket)
+  return Object.assign(server,{cancelAgent:service.cancelAgent})
 }

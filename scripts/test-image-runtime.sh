@@ -41,6 +41,7 @@ execute_tests() {
   if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
   if [ "${1:-}" = "--image-agent" ]; then suite=image-agent-db.ts; fi
   if [ "${1:-}" = "--agent-recovery" ]; then suite=agent-recovery-db.ts; fi
+  if [ "${1:-}" = "--agent-phase3" ]; then suite=agent-phase3-db.ts; fi
   if [ "${1:-}" = "--image-local" ]; then suite=image-local-db.ts; fi
   if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ]; then suite=image-quality-db.ts; fi
   docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
@@ -56,6 +57,24 @@ if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ] 
   docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
     -c 'UPDATE app.image_quota SET day_count=NULL,month_count=NULL,version_no=version_no+1 WHERE employee_id IN (101,102)'
   execute_tests "$1"
+  exit 0
+fi
+if [ "${1:-}" = "--agent-phase3" ]; then
+  execute_tests "$1"
+  # 改变隔离库策略后重建进程，旧策略下未完成的任务不能继续外发。
+  docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL'
+DO $$ BEGIN
+  IF current_setting('pilot.image_runtime_test',true) IS DISTINCT FROM 'isolated' OR
+     EXISTS (SELECT 1 FROM app.image_task) OR
+     NOT EXISTS (SELECT 1 FROM app.agent_step_event WHERE kind_code=10 AND tool_code=120) OR
+     NOT EXISTS (SELECT 1 FROM app.agent_step_event WHERE kind_code=20) OR
+     NOT EXISTS (SELECT 1 FROM app.agent_step_event WHERE kind_code=30)
+  THEN RAISE EXCEPTION '未能验证隔离环境、表格、纠错、重新规划或零生图'; END IF;
+END $$;
+SET ROLE pilot_agent_admin;
+SELECT app.agent_policy_save(gen_random_uuid(),24,1,5,60000,20000,2048,1,1,1,false,ARRAY[60]::smallint[]) IS NOT NULL AS tightened;
+SQL
+  execute_tests "$1" --policy-changed
   exit 0
 fi
 if [ "${1:-}" = "--agent-recovery" ]; then

@@ -9,7 +9,7 @@ export const chatModel = 'deepseek-flash'
 export const chatTemplateVersion = 19
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
-type Context = ToolContext & { taskData?:string; order?:'summary'|'details'; imageTools?:readonly ImageTool[]; references?:number }
+type Context = ToolContext & { policy?:import('../../packages/contracts/agent-settings.ts').AgentPolicy; taskData?:string; order?:'summary'|'details'; imageTools?:readonly ImageTool[]; references?:number }
 export interface Completion extends Usage {
   answer?: string; image?: ImageCall; tools?: ToolRequest; report?: { target?: ReportTarget }; applied?:number[]; matched?:number[]
 }
@@ -96,7 +96,7 @@ export async function completeChat(key: string, question: string, rules: string[
     messages.push({role:'user',content:previous}, {role:'assistant',content:answer})
   }
   messages.push({role:'user',content:question})
-  const {content,...step} = await requestCompletion(key,messages,signal,request,imageCount !== undefined,4096,context)
+  const {content,...step} = await requestCompletion(key,messages,signal,request,imageCount !== undefined,context?.policy?.maxTokens??4096,context)
   Object.assign(result,step)
   if (!content) return result
   if (context?.memory) {
@@ -180,12 +180,35 @@ function imageTurn(context?:Context) {
 async function requestCompletion(key: string, messages: ModelMessage[], signal: AbortSignal,
   request: typeof fetch, json: boolean, maxTokens: number, context?: Context
 ): Promise<Usage & {content?:string; tools?:ToolRequest; image?:ImageCall}> {
-  const result: Usage = {inputTokens:null,outputTokens:null}
   const trace = context?.messages
   const allowed = imageTurn(context) ? context?.imageTools ?? [] : []
-  const tools = context && context.messages.filter(message => message.role === 'assistant').length < maxChatSteps - 1
+  const choices = context && context.messages.filter(message => message.role === 'assistant').length < (context.policy?.maxSteps??maxChatSteps) - 1
     ? [...(imageTurn(context) ? [] : chatTools(context.access,context.memory)), ...imageDefinitions(allowed)] : []
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+  const tools=choices.filter(tool=>!context?.policy || context.policy.tools[tool.function.name])
+  const {msg,reason,inputTokens,outputTokens}=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs)
+  const result={inputTokens,outputTokens}
+  if(!msg) return result
+  if (reason === 'tool_calls' && context && tools.length) {
+    if (allowed.length) {
+      const calls = proposedCalls(msg,key)
+      const image = calls && imageCall(calls,allowed)
+      return image ? {...result,image} : result
+    }
+    const checked = toolRequest(msg,key,context)
+    return checked && checked.calls.every(call=>tools.some(tool=>tool.function.name===call.name)) ? {...result,tools:checked} : result
+  }
+  if (reason !== 'stop' || msg.tool_calls || typeof msg.content !== 'string'
+    || !msg.content.trim() || msg.content.includes(key)) return result
+  return {...result,content:msg.content}
+}
+
+/** 单个计量步骤，所有 Agent 模式共用超时、传输和协议校验。未核实的请求不得重发。 */
+export async function modelStep(key:string,messages:ModelMessage[],trace:ToolContext['messages']|undefined,
+  tools:readonly object[],signal:AbortSignal,request:typeof fetch,json:boolean,maxTokens:number,timeoutMs=45000
+):Promise<Usage & {msg?:Record<string,unknown>;reason?:unknown;failure?:'unavailable'}> {
+  const result:Usage={inputTokens:null,outputTokens:null}
+  if(!validKey(key)) return result
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   deadline.throwIfAborted()
   const response = await request(endpoint, {
     method: 'POST', redirect: 'error', signal: deadline,
@@ -197,7 +220,7 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   })
   if (response.status !== 200 || response.redirected) {
     await response.body?.cancel()
-    return result
+    return {...result,failure:'unavailable'}
   }
   const payload = await readResponse(response)
   if (!record(payload)) return result
@@ -210,16 +233,5 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   if (!record(choice) || !record(choice.message)) return result
   const msg = choice.message
   if (msg.role !== 'assistant' || msg.function_call || msg.server_tool_calls) return result
-  if (choice.finish_reason === 'tool_calls' && context && tools.length) {
-    if (allowed.length) {
-      const calls = proposedCalls(msg,key)
-      const image = calls && imageCall(calls,allowed)
-      return image ? {...result,image} : result
-    }
-    const checked = toolRequest(msg,key,context)
-    return checked ? {...result,tools:checked} : result
-  }
-  if (choice.finish_reason !== 'stop' || msg.tool_calls || typeof msg.content !== 'string'
-    || !msg.content.trim() || msg.content.includes(key)) return result
-  return {...result,content:msg.content}
+  return {...result,msg,reason:choice.finish_reason}
 }

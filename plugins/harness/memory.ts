@@ -89,7 +89,7 @@ export function bindMemory(ctx:Context,sources:Pick<Awaited<ReturnType<typeof st
       // 以已落入实时会话的消息为提交点，不依赖特定模型适配器是否携带 sessionId。
       const pureText=object(event.data) && Array.isArray(event.data.content) &&
         event.data.content.every(x=>object(x) && x.type==='text')
-      const original={...turn.input,sessionId:session.id,marker:turn.marker,pureText,recoveryVersion:2}
+      const original={...turn.input,sessionId:session.id,marker:turn.marker,pureText,recoveryVersion:3}
       turn.ready=(async()=>{
         if(pureText && original.text.trim()) {
           // 先等宿主持久化本人消息，再登记坐标和后台任务。事件监听本身不重放。

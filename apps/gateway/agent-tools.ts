@@ -14,10 +14,10 @@ export interface AgentCheckpoint { turnKey:string; batches:Batch[] }
 interface Turn extends PreferenceTurn {refs:Reference[];taskData?:string}
 
 /** 每个回合独享工具权限、批次和序号。恢复时重新读取原员工记录，逐步核实后再解锁下一步。 */
-export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:Turn,focusKey?:string,known:readonly Memory[]=[],available?:readonly number[]) {
+export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:Turn,focusKey?:string,known:readonly Memory[]=[],available?:readonly number[],limit=maxChatSteps,memoryEnabled=true,allowDetail=true) {
   const image=imageQueries(images,binding,turn.sessionKey,turn.text,focusKey)
-  const preferences=preferenceQueries(turn,known,available)
-  const memoryAccess=()=>focusKey?undefined:preferences.access()
+  const preferences=preferenceQueries(turn,known,available,allowDetail)
+  const memoryAccess=()=>focusKey||!memoryEnabled?undefined:preferences.access()
   const access=()=>memoryAccess()?[]:image.access()
   const {category,platform,shop,purpose,product}=turn.scope ?? {}
   const turnKey=digest('agent',binding.employeeId,String(binding.version),turn.sessionKey,turn.eventKey,turn.text,
@@ -26,7 +26,7 @@ export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:T
   let ended=false
 
   async function read(db:PoolClient,calls:unknown,signal:AbortSignal) {
-    if (ended || batches.length>=maxChatSteps-1) throw Error('已结束本轮查询')
+    if (ended || batches.length>=limit-1) throw Error('已结束本轮查询')
     signal.throwIfAborted()
     const step=memoryAccess()
       ? await preferences.run(preferenceReader(db,binding.employeeId),calls,signal)
@@ -47,7 +47,7 @@ export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:T
     const invalid='原查询已变化，不能继续旧任务'
     const messages:ToolMessage[]=[]
     if (batches.length || !fields(saved,['turnKey','batches']) || saved.turnKey!==turnKey
-      || !Array.isArray(saved.batches) || !saved.batches.length || saved.batches.length>=maxChatSteps) throw new StaleToolReceipt(invalid)
+      || !Array.isArray(saved.batches) || !saved.batches.length || saved.batches.length>=limit) throw new StaleToolReceipt(invalid)
     try {
       for (const batch of saved.batches) {
         if (!fields(batch,['calls','receipt']) || typeof batch.receipt!=='string' || !/^[a-f0-9]{64}$/u.test(batch.receipt)) throw new StaleToolReceipt(invalid)
@@ -92,5 +92,12 @@ export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:T
     const store=preferenceReader(db,binding.employeeId)
     for(const ref of used(indexes,matched)) await store.adopt(turn,ref,chatTemplateVersion)
   }
-  return {access,memoryAccess,run,checkpoint,restore,adopt,prepareAnswer,orderHint,report:image.report,focus:image.focus}
+  function taskOrder() {
+    const hint=orderHint()
+    const access=memoryAccess()
+    if(!hint || !access) return []
+    const rule=[...known,...access.supplied.map(i=>preferences.ruleAt(i))].find(row=>row?.topicCode===MemoryTopic.Order)
+    return rule?[{memoryId:rule.memoryId,versionNo:rule.versionNo}]:[]
+  }
+  return {access,memoryAccess,taskOrder,run,checkpoint,restore,adopt,prepareAnswer,orderHint,report:image.report,focus:image.focus}
 }

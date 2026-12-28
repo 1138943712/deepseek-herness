@@ -1,4 +1,6 @@
-import { UnverifiedTask, activeRevision, closeRun, dispatch, persistStep, type AgentLease } from './agent-recovery.ts'
+import { runTask } from './task-agent.ts'
+import { recordAgentStep } from './agent-settings-runtime.ts'
+import { UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, type AgentLease } from './agent-recovery.ts'
 import { RunStage } from '../../packages/contracts/agent-recovery.ts'
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
@@ -29,7 +31,10 @@ export interface Turn extends EventKey {
   previousEventKey?: string
   prior?: {eventId:string;hash:string}
   taskData?:string
-  recoveryVersion?:2
+  recoveryVersion?:2|3
+  policy?:import('../../packages/contracts/agent-settings.ts').AgentPolicy
+  task?:import('./task-context.ts').TaskContext
+  sources?:{eventId:string;hash:string}[]
   verifySource?:()=>Promise<void>
 }
 interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; material?:{eventId:string;text:string}; focus?:LookupFocus }
@@ -138,6 +143,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if (notice) return notice
     const textOnly = lookupPolicy(text)==='disabled'
     signal.throwIfAborted()
+    const policy=turn.policy
+    const limit=policy?.maxSteps??maxChatSteps
     const permit = await store.transaction(binding, async db => {
       const memory = memoryStore(db,employee,randomUUID())
       await memory.lock()
@@ -153,7 +160,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         await persistStep(db,turn,turn.lease?.step??1,remaining(),{answer})
         return {clarify:answer}
       }
-      history.prepareTask(turn,revision)
+      if(!await policyCurrent(db,turn)) throw new UnverifiedTask()
+      if(policy?.memoryEnabled===false && memoryDirectives(text).inquiry) return clarify('管理员已关闭本轮个人记忆查询。')
+      if(turn.task) return {known,revision,candidates:[],focusKey:undefined,
+        available:policy?.memoryEnabled?await remainingTopics(memory,turn,known):[]}
+      if(turn.recoveryVersion!==3) history.prepareTask(turn,revision)
       const reference = followReference(text)
       const focusKey = turn.lease?.focusKey ?? (reference && history.previous(turn,revision)?.[reference])
       if (reference==='other' && !focusKey) return clarify('无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。')
@@ -168,9 +179,10 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if ('clarify' in permit) return permit.clarify
     const {known,revision,candidates,focusKey} = permit
     const rules=known.map(row=>row.ruleText)
-    const pairs = textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
+    const pairs = turn.task || policy?.memoryEnabled===false || textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = agentTools(images,binding,turn,focusKey,known,permit.available)
+    const query = agentTools(images,binding,turn,focusKey,known,permit.available,limit,policy?.memoryEnabled,policy?.tools.get_preference)
+    if(turn.task && policy && turn.lease) return runTask(store,turn,query,key,request,signal,remaining,progress)
     const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
     const directMemory=known.length && !focusKey && !agent.names.length && !requiresImageEvidence(text,true)
@@ -203,14 +215,16 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       return answer
     }
     const start=turn.lease?.step ?? 1
-    for (let step = start; step <= maxChatSteps; step++) {
+    for (let step = start; step <= limit; step++) {
       signal.throwIfAborted()
       // 工作区的取消记录先于通知落盘。核对放在事务外，随后登记与领取步骤仍是同一事务。
+      if(turn.lease) turn.lease.step=step
       await turn.verifySource?.()
       signal.throwIfAborted()
       const ready = await store.transaction(binding,async db => {
         await memoryStore(db,employee,randomUUID()).lock()
         if (revision !== await activeRevision(db,employee)) return 'changed'
+        if(!await policyCurrent(db,turn)) throw new UnverifiedTask()
         if (turn.resumed && step===start) {
           const {rows}=await db.query(`SELECT step_no,status_code,template_version,model_id FROM app.chat_usage
             WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[employee,eventKey])
@@ -227,11 +241,12 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if (ready==='changed') return changed
       if (ready==='duplicate' && turn.resumed) throw new UnverifiedTask('重复的模型步骤')
       if (ready==='duplicate') return '本条消息已处理，不会重复提交。'
+      const started=performance.now()
       let result: Completion
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),taskData:turn.taskData,order:query.orderHint(),
+          () => completeChat(key,text,rules,pairs,signal,request,count,{policy,messages:trace,access:query.access(),taskData:turn.taskData,order:query.orderHint(),
             memory:query.memoryAccess()??directMemory,follow:!!focusKey,imageTools:turn.lease ? [] : agent.names,
             references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
@@ -244,13 +259,22 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         const memory=memoryStore(db,employee,randomUUID())
         await memory.lock()
         await settleUsage(db,employee,eventKey,result,accepted(result),step)
-        if (revision!==await activeRevision(db,employee)) return {invalid:true}
+        if(policy && lease) await recordAgentStep(db,eventKey,step,'model',performance.now()-started)
+        if (revision!==await activeRevision(db,employee) || !await policyCurrent(db,turn)) {
+          if(lease) await closeRun(db,binding,lease.marker,RunStage.Invalidated,lease.owner)
+          return {invalid:true}
+        }
         if (signal.aborted || !accepted(result)) {
+          if(lease && policy) await recordAgentStep(db,eventKey,step,signal.aborted?'timeout':'unconfirmed')
           if (lease) await closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
           return {}
         }
-        if (tools && step<maxChatSteps) {
+        if (tools && step<limit) {
+          if(policy && tools.calls.some(call=>!policy.tools[call.name])) throw new UnverifiedTask()
+          const began=performance.now()
           const replies=await query.run(db,tools,signal)
+          if(policy && lease) for(const call of tools.calls)
+            await recordAgentStep(db,eventKey,step,'tool',performance.now()-began,call.name)
           signal.throwIfAborted()
           await persistStep(db,turn,step,remaining(),{answer:replies.done,checkpoint:query.checkpoint(),focusKey,events:replies.progress})
           return {replies}

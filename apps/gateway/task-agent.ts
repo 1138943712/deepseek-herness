@@ -1,0 +1,149 @@
+import type { PoolClient } from 'pg'
+import { randomUUID } from 'node:crypto'
+import { RunStage } from '../../packages/contracts/agent-recovery.ts'
+import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
+import type { AgentStepKind } from '../../packages/contracts/agent-settings.ts'
+import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
+import type { Store } from './store.ts'
+import { memoryStore } from './memory-store.ts'
+import { activeRevision, closeRun, dispatch, persistStep, policyCurrent, UnverifiedTask } from './agent-recovery.ts'
+import { recordAgentStep } from './agent-settings-runtime.ts'
+import { agentTools } from './agent-tools.ts'
+import { taskEvent, taskPlanner, type Decision } from './task-planner.ts'
+import { measureModel } from './monitor-model.ts'
+import { chatModel } from './deepseek-chat.ts'
+import { registerUsage, settleUsage, type Turn } from './chat-service.ts'
+
+export const taskTemplateVersion=20
+const exhausted='本轮已达到执行限制，无法核实完整结果。请缩小范围后再试。'
+const invalid='无法可靠核实当前任务，请检查清单、单位和要求。'
+
+/** 模型只负责选择本轮工具和提出答复。网关负责权限、结果复算、计量与恢复。 */
+export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agentTools>,key:string,
+  request:typeof fetch,signal:AbortSignal,remaining:()=>number,progress?:(event:ChatProgress)=>void) {
+  const {binding,eventKey}=turn
+  const {employeeId}=binding
+  const lease=turn.lease!,policy=turn.policy!,start=lease.step
+  const planner=taskPlanner(turn.task!,turn.text,policy,query,key)
+  const lock=(db:PoolClient)=>memoryStore(db,employeeId,randomUUID()).lock()
+  const current=async(db:PoolClient)=>lease.revision===await activeRevision(db,employeeId) && await policyCurrent(db,turn)
+  const stop=(db:PoolClient)=>closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
+  const notice=planner.prepare()
+  if(notice) {
+    turn.task=undefined
+    await store.transaction(binding,async db=>{
+      await lock(db)
+      if(!await current(db)) throw new UnverifiedTask()
+      await recordAgentStep(db,eventKey,start,notice.kind)
+      await persistStep(db,turn,start,remaining(),{answer:notice.answer})
+    })
+    return notice.answer
+  }
+  for(let step=start;step<=policy.maxSteps;step++) {
+    signal.throwIfAborted()
+    lease.step=step
+    await turn.verifySource?.()
+    await store.transaction(binding,async db=>{
+      await lock(db)
+      if(!await current(db)) throw new UnverifiedTask()
+      if(turn.resumed && step===start) {
+        const {rows}=await db.query(`SELECT step_no,status_code,template_version,model_id FROM app.chat_usage
+          WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[employeeId,eventKey])
+        if(rows.length!==step-1 || rows.some((row,i)=>row.step_no!==i+1 || row.status_code!==ChatStatus.Completed
+          || row.template_version!==taskTemplateVersion || row.model_id!==chatModel)) throw new UnverifiedTask()
+        if(step>1) await planner.restore(db,lease.checkpoint,step,signal)
+      }
+      signal.throwIfAborted()
+      if(!await registerUsage(db,employeeId,eventKey,taskTemplateVersion,step)) throw new UnverifiedTask()
+      await dispatch(db,turn,step)
+      signal.throwIfAborted()
+    })
+    const begin=taskEvent(planner.pending().length?10:130,10)
+    const now=performance.now()
+    let result:Decision
+    try {
+      progress?.(begin)
+      signal.throwIfAborted()
+      result=await measureModel(chatModel,'chat',false,()=>planner.decide(signal,request),item=>!item.failure && !item.fault)
+    } catch(error) {
+      result={inputTokens:null,outputTokens:null,failure:error instanceof Error && error.name==='TimeoutError'?'timeout':
+        signal.aborted?'cancelled':'unconfirmed'}
+    }
+    const elapsed=performance.now()-now
+    const outcome=await store.transaction(binding,async db=>{
+      await lock(db)
+      await settleUsage(db,employeeId,eventKey,result,!result.failure,step)
+      await recordAgentStep(db,eventKey,step,'model',elapsed)
+      if(!await current(db) || signal.aborted || result.failure) {
+        const reason=result.failure??(signal.aborted?(remaining()?'cancelled':'budget'):'stale')
+        await recordAgentStep(db,eventKey,step,reason)
+        await stop(db)
+        return
+      }
+      const events:ChatProgress[]=[begin]
+      const notes:{kind:AgentStepKind;tool?:string;elapsed?:number}[]=[]
+      function note(kind:AgentStepKind,tool?:string,elapsed?:number) {notes.push({kind,tool,elapsed})}
+      let answer:string|undefined,used:Turn['refs']=[]
+      let valid=false
+      const canContinue=step<policy.maxSteps && remaining()>0
+      if(result.calls) {
+        if(planner.pending().length) events.push(taskEvent(10))
+        const batch=await planner.execute(db,result.calls,signal,note)
+        events.push(...batch.events)
+      } else if(result.answer && !planner.pending().length && !planner.needsPreference()) {
+        const final=planner.deliver(result.answer)
+        events.push(taskEvent(80,final.verified?20:30))
+        if(final.verified) {
+          valid=true
+          if(final.corrected) {note('correction');events.push(taskEvent(110))}
+          used=final.used
+          answer=final.answer
+          events.push(taskEvent(130))
+        } else answer=invalid
+      } else {
+        const fault=result.fault??'invalid_arguments'
+        note(fault)
+        if(fault==='forbidden') answer='本轮请求超出可用工具范围，已停止处理。'
+        else if(canContinue && planner.adjust(fault)) {
+          const correcting=fault==='invalid_output'
+          note(correcting?'correction':'replan')
+          events.push(taskEvent(correcting?110:100))
+        } else answer=canContinue?invalid:exhausted
+      }
+      if(!canContinue && !answer) {
+        if(!planner.pending().length && !planner.needsPreference() && result.calls) {
+          const final=planner.deliver('')
+          answer=final.answer
+          valid=final.verified
+          used=final.used
+          events.push(taskEvent(80),taskEvent(130))
+        } else answer=exhausted
+      }
+      if(answer && !valid) {
+        if(answer===exhausted) note('budget')
+        events.push(taskEvent(130,30))
+        turn.task=undefined
+      }
+      for(const row of notes) await recordAgentStep(db,eventKey,step,row.kind,row.elapsed,row.tool)
+      signal.throwIfAborted()
+      await persistStep(db,turn,step,remaining(),{answer,used,template:taskTemplateVersion,checkpoint:planner.checkpoint(),events})
+      return {events,answer}
+    }).catch(async error=>{
+      // 事务失败仍只结转刚登记的同一步，禁止自动重放外发。
+      await store.transaction(binding,async db=>{
+        const pending=await db.query(`SELECT 1 FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2
+          AND step_no=$3 AND status_code=10 FOR UPDATE`,[employeeId,eventKey,step])
+        if(pending.rowCount===1) {
+          await settleUsage(db,employeeId,eventKey,result,!result.failure,step)
+          await stop(db)
+        }
+      })
+      throw error
+    })
+    signal.throwIfAborted()
+    if(!outcome) throw Error('本轮模型或授权状态未能核实。')
+    for(const event of outcome.events.slice(1)) progress?.(event)
+    if(outcome.answer) return outcome.answer
+  }
+  throw new UnverifiedTask()
+}

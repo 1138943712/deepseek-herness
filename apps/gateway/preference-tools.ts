@@ -99,7 +99,7 @@ function present(row:Memory,index:number) {
 }
 
 /** 仅在当前员工事务中调用。序号随本轮列表固定，工具结果只包含规范内容，绝不发送原话和内部标识。 */
-export function preferenceQueries(turn:PreferenceTurn,known:readonly Memory[],available?:readonly number[]) {
+export function preferenceQueries(turn:PreferenceTurn,known:readonly Memory[],available?:readonly number[],allowDetail=true) {
   const plan=preferencesPlan(turn,known,available)
   const ids=new Set<string>()
   const supplied=new Set<number>()
@@ -131,7 +131,7 @@ export function preferenceQueries(turn:PreferenceTurn,known:readonly Memory[],av
         const requested=call.topic==='all'?plan.eligible:[call.topic]
         rows=await store.preferences(scope,overrides,requested.map(key=>topics[key]),known)
         progress.push({kindCode:ChatStep.MemoryList,count:rows.length})
-        const complete=rows.length===1 && !plan.inquiry && !/具体|详情|版本|适用范围|核对|依据/u.test(turn.text)
+        const complete=allowDetail && rows.length===1 && !plan.inquiry && !/具体|详情|版本|适用范围|核对|依据/u.test(turn.text)
         if (complete) supplied.add(1)
         return {items:rows.map((row,i)=>complete?present(row,i+1):{index:i+1,topic:row.topic})}
       }

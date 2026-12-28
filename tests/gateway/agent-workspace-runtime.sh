@@ -65,7 +65,7 @@ async function openTurn(id) {
   const submitted=session.append('user/message',msg,{surfaceOp:'append'})
   await waitFor(()=>received.some(item=>item.sessionId===id))
   const {marker}=received.find(item=>item.sessionId===id)
-  assert.equal(received.find(item=>item.sessionId===id).recoveryVersion,2)
+  assert.equal(received.find(item=>item.sessionId===id).recoveryVersion,3)
   const expected={status:200,data:{sessionId:id,eventId:msg.id,text:'合成提问'}}
   assert.deepEqual(await index.source(marker,AbortSignal.timeout(3000)),expected)
   assert.deepEqual(await index.detached(id,AbortSignal.timeout(3000)),[])
