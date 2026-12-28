@@ -1,6 +1,7 @@
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import type { TaskInput, TaskRow } from '../../packages/contracts/task-tools.ts'
 import { amount, calculate, decimal, quantityPattern } from './task-data-decimal.ts'
+import { duplicates, selectRows, taskOptions } from './task-data-rows.ts'
 import { inheritControls, type Controls } from './task-input-controls.ts'
 import { maxTaskRows, parseScalar, readRows, validLabel } from './task-input-rows.ts'
 
@@ -14,6 +15,9 @@ export interface TaskContext {
   /** 仅含仍适用的上轮规范条件。当前消息自行处理，不能用上轮原话拼接。 */
   directives:string
   clarify?:string
+  /** 仅从核实过的本人清单和去重要求复原，序号指该组内的原始顺序。 */
+  awaitingDuplicate?:ReturnType<typeof duplicates>[number]
+  resolvedDuplicate?:true
 }
 
 interface State {task:TaskContext; controls:Controls; before?:TaskRow[]}
@@ -27,6 +31,8 @@ const reset=/^(?:请|帮我|先)?(?:清空|取消|结束|停止|忘记|删除|�
 const follow=/^(?:继续|接着)(?:吧|执行|处理|做)?$|按.{0,8}(?:习惯|偏好|惯例)(?:整理|统计|处理|汇总|来$|$)|[做制]表|表格|排序|升序|降序|筛选|过滤|分组|从小到大|从大到小|从高到低|从低到高|明细|合计|总计|总数|总量|汇总|查重|重复|去重|平均|均值|占比|百分比|保留.{0,10}(?:前|数量)|分开统计|合并统计|(?:最小|最大|前)\d+(?:名|条|行|项|个|笔)|数量\s*[<>=≥≤]|(?:整理|处理|统计|计算|核对|列出|汇总|排列).{0,14}(?:订单|数据|清单|数量|上面|上文|前文|刚才|这几|这些|前面|之前)|(?:订单|数据|清单|数量|上面|上文|前文|刚才|这几|这些|前面|之前).{0,14}(?:整理|处理|统计|合计|数量|算|核对|多少|几盒|几件)|^(?:再|重新|请|帮我|给我|一共|总共|继续){0,4}(?:整理|统计|相加|求和|核对|校验|验证|多少|几盒|几件|算算)(?:一次|一下|呢|吗|盒|件|个)?$/u
 const compare=/对比|比较|差异|变化|相差|差了?多少|相比/u
 const resumeOnly=/^(?:请|帮我)?(?:继续|接着)(?:吧|执行|处理|做)?$/u
+const chooseDuplicate=/^(?:请|帮我)?(?:只|仅)?(?:保留|留下|选择?|取)?第\s*([零一二三四五六七八九十百两\d]+)\s*(?:条|项|笔|个|行)$/u
+const mergeDuplicate=/^(?:请|帮我)?合并(?:求和|相加)?$/u
 const prose=/(?:排序|分组|查重|去重|筛选|过滤)(?:算法|原理|实现)|解释一下|教程|怎么写|如何实现|(?:写|编|开发).{0,16}(?:算法|程序|脚本|文章|报告|工作汇总)/u
 
 // 去掉常见请求语气、任务指代和量词，保留未识别的具体对象，如“苹果和安卓”或“本周工作”。
@@ -131,10 +137,34 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
   if(policy.inquiry || !policy.ignore && /^我的(?:习惯|偏好)/u.test(text)) return
   if(reset.test(text)) return notice(index,'clear','已停止沿用当前任务数据。')
   const previous=policy.discardHistory || fresh.test(text) || prior?.task.clarify ? undefined : prior
-  function success(intent:TaskContext['intent'],input:TaskInput,base?:State) {
+  function success(intent:TaskContext['intent'],input:TaskInput,base?:State):State {
     const {controls,directives}=inheritControls(base?.controls??{},text)
     const before=intent==='update' ? base?.task.input.compare??base?.task.input.rows : base?.before
-    return {task:{intent,input,start:base?.task.start??index,directives},controls,before}
+    const task:TaskContext={intent,input,start:base?.task.start??index,directives}
+    const options=taskOptions(directives+'，'+text)
+    if(options.dedup && !input.compare && !options.filter.length && !options.filterAsked) {
+      const conflicts=duplicates(input.rows).filter(row=>new Set(row.quantities).size>1)
+      if(conflicts.length===1) task.awaitingDuplicate=conflicts[0]
+    }
+    return {task,controls,before}
+  }
+  // 先识别独立的澄清答复，防止“保留第2条”被当作一行新的数量数据。
+  const pick=chooseDuplicate.exec(text)
+  if(pick || mergeDuplicate.test(text)) {
+    const pending=previous?.task.awaitingDuplicate
+    if(!previous || !pending) return notice(index,'continue',missing)
+    const {positions,quantities}=pending
+    const choice=pick ? Number(parseScalar(pick[1])?.quantity)-1 : 0
+    if(!Number.isInteger(choice) || choice<0 || choice>=positions.length) return previous
+    const quantity=pick ? quantities[choice] : decimal(quantities.reduce((sum,n)=>sum+amount(n),0n))
+    if(!quantityPattern.test(quantity)) return notice(index,'update','合并后的数量超出范围，请重新提供清单。')
+    const rows=previous.task.input.rows.flatMap((row,i)=>{
+      if(!positions.includes(i+1)) return [row]
+      return i+1===positions[choice] ? [{...row,quantity}] : []
+    })
+    const result=success('update',{rows:selectRows(rows,taskOptions('去重'))},previous)
+    result.task.resolvedDuplicate=true
+    return result
   }
   if(resumeOnly.test(text)) return previous?.task.input.rows.length ? success('continue',previous.task.input,previous) : undefined
   const formula=expression(text)

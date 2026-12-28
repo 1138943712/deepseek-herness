@@ -10,6 +10,7 @@ import { proposedCalls, definitions, validateBatch, checkedCalls, readBatch, typ
 import { preferenceRegistry, type PreferenceCall } from './preference-tools.ts'
 import { taskPlan, taskPolicies, taskRegistry, runTaskTool } from './task-tools.ts'
 import { taskOptions } from './task-data-rows.ts'
+import { name } from './task-data-report.ts'
 import { validateTaskAnswer } from './task-validation.ts'
 import { blockedChat, modelStep, type Usage } from './deepseek-chat.ts'
 import type { TaskContext } from './task-context.ts'
@@ -42,9 +43,15 @@ export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,
   const check=(answer='')=>validateTaskAnswer(text,input,answer,order())
   function prepare() {
     if(task.clarify) return {answer:task.clarify,kind:'missing_context' as const}
-    if(!required.length || required.some(tool=>!policy.tools[tool]))
+    if(!required.length || required.some(tool=>!policy.tools[tool]) || task.resolvedDuplicate && !policy.tools.find_duplicates)
       return {answer:'完成这项任务所需的工具暂未开放。请联系管理员。',kind:'forbidden' as const}
     if(blockedChat(JSON.stringify(input),key)) return {answer:'请去除清单中的敏感信息后再试。',kind:'forbidden' as const}
+    if(task.awaitingDuplicate) {
+      const item=task.awaitingDuplicate
+      const values=item.quantities.map(q=>q+item.unit).join('、')
+      const answer=name(item)+' 的数量不一致，按原顺序为'+values+'。请回复“保留第一条”“保留第二条”等序号，或“合并求和”。'
+      return {answer,kind:'invalid_arguments' as const,resume:true}
+    }
     const result=check()
     if(!result.verified) return {answer:result.answer,kind:'invalid_arguments' as const}
   }

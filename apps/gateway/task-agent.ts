@@ -28,7 +28,7 @@ export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agen
   const current=async(db:PoolClient)=>lease.revision===await activeRevision(db,employeeId) && await policyCurrent(db,turn)
   const notice=planner.prepare()
   if(notice) {
-    turn.task=undefined
+    if(!('resume' in notice && notice.resume)) turn.task=undefined
     await store.transaction(binding,async db=>{
       await lock(db)
       if(!await current(db)) throw new UnverifiedTask()
