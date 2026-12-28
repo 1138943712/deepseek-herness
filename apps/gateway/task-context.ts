@@ -126,9 +126,9 @@ function comparison(text:string):TaskInput|undefined {
 function evaluate(raw:string,index:number,prior?:State):State|undefined {
   if(raw.length>4000 || Array.from(raw).length>2000) return
   const text=raw.normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim()
-  if(!text || excluded.test(text) || prose.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯|的习惯|的偏好)|请记住)/u.test(text)) return
+  if(!text || excluded.test(text) || prose.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯)|请记住)/u.test(text)) return
   const policy=memoryDirectives(raw)
-  if(policy.inquiry) return
+  if(policy.inquiry || !policy.ignore && /^我的(?:习惯|偏好)/u.test(text)) return
   if(reset.test(text)) return notice(index,'clear','已停止沿用当前任务数据。')
   const previous=policy.discardHistory || fresh.test(text) || prior?.task.clarify ? undefined : prior
   function success(intent:TaskContext['intent'],input:TaskInput,base?:State) {
