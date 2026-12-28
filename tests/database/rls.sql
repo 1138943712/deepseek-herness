@@ -51,7 +51,7 @@ BEGIN
         IF col.attname LIKE '%\_code' ESCAPE '\' THEN
             IF col.atttypid NOT IN ('smallint'::regtype,'integer'::regtype)
                 OR col.attnotnull <> (col.attname NOT IN ('reason_code','result_code','failure_code','request_scope_code')
-                    AND (col.relname,col.attname)<>('agent_step_event','tool_code'))
+                    AND (col.relname,col.attname) NOT IN (('agent_step_event','tool_code'),('agent_step_event','delivery_reason_code')))
                 OR col.default_expr IS DISTINCT FROM (CASE WHEN (col.relname,col.attname) IN
                     (('image_task','aspect_ratio_code'),('image_task','engine_code'),('image_quality','status_code'))
                     THEN '10' ELSE NULL END)

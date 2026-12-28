@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19].find(n=>
+  const version=[13,14,15,16,17,18,19,20].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -119,6 +119,20 @@ export function databaseVersion(prefix:string[]) {
       OR has_column_privilege(actor,'app.chat_usage','cost','UPDATE')
       OR has_column_privilege(actor,'app.chat_usage','provider_request_id','SELECT'))`)==='t',
     '计费字段、价格版本或对账权限不匹配')
+  if(version>=20)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_attribute
+      WHERE attrelid='app.agent_step_event'::regclass AND attname='delivery_reason_code'
+      AND atttypid='smallint'::regtype AND NOT attnotnull AND NOT atthasdef
+      AND col_description(attrelid,attnum) LIKE '%10=模型请求澄清%70=结构化结果不完整%')
+    AND (SELECT count(*) FROM pg_constraint WHERE conrelid='app.agent_step_event'::regclass
+      AND contype='c' AND convalidated AND conenforced AND (
+         (conname='ck_agent_delivery_reason' AND pg_get_expr(conbin,conrelid)='(delivery_reason_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70]))')
+      OR (conname='ck_agent_delivery_kind' AND pg_get_expr(conbin,conrelid)='((delivery_reason_code IS NULL) OR (kind_code = 290))')))=2
+    AND has_column_privilege('pilot_app','app.agent_step_event','delivery_reason_code','INSERT')
+    AND has_function_privilege('pilot_agent_admin','app.agent_delivery_summary()','EXECUTE')
+    AND NOT has_function_privilege('pilot_app','app.agent_delivery_summary()','EXECUTE')
+    AND NOT has_function_privilege('pilot_worker','app.agent_delivery_summary()','EXECUTE')
+    AND NOT has_any_column_privilege('pilot_agent_admin','app.agent_step_event','SELECT,INSERT,UPDATE')`)==='t',
+    '文字协作交付原因、事件约束或汇总权限不匹配')
   return version
 }
 
@@ -129,6 +143,9 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   check(Number.isInteger(target)&&target>=5&&target<=version,'恢复点版本不兼容')
   const emptyCost='cache_hit_tokens IS NULL AND cache_miss_tokens IS NULL AND price_version IS NULL AND '+
     'estimated_cost IS NULL AND provider_request_id IS NULL AND billing_request_id IS NULL'
+  if(target<20 && version>=20)check(sql(prefix,
+    'SELECT NOT EXISTS(SELECT FROM app.agent_step_event WHERE delivery_reason_code IS NOT NULL)')==='t',
+    '已有文字协作未交付原因，请使用 v20 或更新的恢复点')
   if(target<19 && version>=19)check(sql(prefix,'SELECT NOT EXISTS(SELECT FROM app.chat_usage WHERE NOT ('+emptyCost+'))')==='t',
     '已有计费明细或对账编号，请使用 v19 或更新的恢复点')
   if(target<18 && version>=18)check(sql(prefix,`SELECT
@@ -146,6 +163,8 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   // 与旧恢复点比较时，仅省略旧数据升级后补入的默认值，保留新增步骤和自助请求。
   const statements=tables.map(table=>{
     let row='to_jsonb(t)'
+    if(table==='agent_step_event' && version>=20 && target<20)
+      row="CASE WHEN t.delivery_reason_code IS NULL THEN to_jsonb(t)-'delivery_reason_code' ELSE to_jsonb(t) END"
     if(table==='agent_run' && version>=15 && target<15)
       row="CASE WHEN t.task_sources IS NULL THEN to_jsonb(t)-'task_sources' ELSE to_jsonb(t) END"
     if(table==='chat_usage' && version>=10 && target<10)

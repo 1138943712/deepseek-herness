@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=18))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=18)
@@ -414,7 +416,8 @@ DO $$ BEGIN
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
            AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>
-           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=19) THEN 7
+           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=20) THEN 8
+                 WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=19) THEN 7
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15) THEN 6 ELSE 3 END)
     THEN RAISE EXCEPTION 'Agent 配置、审计或独立管理角色权限不匹配'; END IF;
 END $$;
@@ -470,7 +473,8 @@ DO $$ BEGIN
             OR has_any_column_privilege('pilot_agent_admin',c.oid,'SELECT,INSERT,UPDATE')))
        OR EXISTS (SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attnum>0 AND NOT attisdropped
           AND has_column_privilege('pilot_app',attrelid,attnum,'INSERT') <>
-             (attname IN ('event_key','step_no','kind_code','tool_code','elapsed_ms')))
+             (attname IN ('event_key','step_no','kind_code','tool_code','elapsed_ms')
+                OR (attname='delivery_reason_code' AND EXISTS(SELECT FROM app.schema_migration WHERE version_no=20))))
        OR NOT EXISTS(SELECT FROM pg_policy WHERE polrelid='app.agent_step_event'::regclass
           AND polname='agent_step_append' AND polwithcheck IS NOT NULL AND polcmd='a')
        OR (SELECT count(*) FROM pg_proc WHERE oid IN ('app.agent_policy_snapshot()'::regprocedure,
@@ -584,6 +588,37 @@ BEGIN
               OR has_column_privilege(actor,'app.chat_usage','provider_request_id','SELECT')
               OR has_column_privilege(actor,'app.chat_usage','billing_request_id','SELECT,UPDATE'))
     THEN RAISE EXCEPTION '费用汇总或账单核对权限不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20) AS add_agent_delivery \gset
+\if :add_agent_delivery
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/020-agent-delivery.sql
+    RESET ROLE;
+\endif
+DO $$ DECLARE
+    summary regprocedure:='app.agent_delivery_summary()'::regprocedure;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20)
+       OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass
+           AND attname='delivery_reason_code' AND atttypid='smallint'::regtype AND NOT attnotnull AND NOT atthasdef
+           AND col_description(attrelid,attnum)='未交付原因。10=模型请求澄清，20=预算不符，30=排班不符，40=篇幅不符，50=名称不符，60=格式或其他约束，70=结构化结果不完整。默认 NULL 表示非澄清事件或旧版未细分。')
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.agent_step_event'::regclass
+           AND contype='c' AND convalidated AND conenforced AND (
+              (conname='ck_agent_delivery_reason' AND pg_get_expr(conbin,conrelid)='(delivery_reason_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70]))')
+           OR (conname='ck_agent_delivery_kind' AND pg_get_expr(conbin,conrelid)='((delivery_reason_code IS NULL) OR (kind_code = 290))')))<>2
+       OR NOT EXISTS(SELECT FROM pg_index WHERE indexrelid='app.idx_agent_step_turn'::regclass
+           AND indrelid='app.agent_step_event'::regclass AND indisvalid AND indisready AND indpred IS NULL
+           AND NOT indisunique AND indnatts=2 AND pg_get_indexdef(indexrelid,1,true)='employee_id'
+           AND pg_get_indexdef(indexrelid,2,true)='event_key')
+    THEN RAISE EXCEPTION '文字协作交付原因、关联约束或事件索引不匹配'; END IF;
+    IF NOT EXISTS(SELECT FROM pg_proc WHERE oid=summary AND proowner='pilot_owner'::regrole
+           AND proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND prosecdef AND provolatile='s'
+           AND prorettype='jsonb'::regtype AND NOT proretset)
+       OR NOT has_function_privilege('pilot_agent_admin',summary,'EXECUTE')
+       OR has_function_privilege('pilot_app',summary,'EXECUTE') OR has_function_privilege('pilot_worker',summary,'EXECUTE')
+       OR NOT has_column_privilege('pilot_app','app.agent_step_event','delivery_reason_code','INSERT')
+    THEN RAISE EXCEPTION '文字协作交付汇总或原因记录权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`
