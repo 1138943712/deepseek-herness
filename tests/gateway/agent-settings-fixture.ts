@@ -8,3 +8,20 @@ export const sampleOverview:AgentDay[]=Array.from({length:7},(_,i)=>({
   events:i?[]:[{kind:70,tool:null,count:1,avgMs:null},{kind:10,tool:50,count:4,avgMs:19},
     {kind:160,tool:null,count:5,avgMs:240},{kind:30,tool:null,count:2,avgMs:null}],
 }))
+
+/** 三组匿名计量。区分空闲、高峰、未定价旧账和确认零实扣。 */
+export const sampleCosts={
+  currency:'CNY',windowHours:24,groups:[
+    {modelId:'deepseek-flash',templateVersion:30,priceVersion:10,calls:2,completed:1,failed:1,pending:0,
+      inputTokens:100,outputTokens:25,cacheHitTokens:80,cacheMissTokens:20,usageCount:2,cacheCount:2,
+      estimateCount:2,estimatedCost:'0.0001216000',failedEstimateCount:1,failedEstimatedCost:'0.0000050000',
+      billedCount:1,cost:'0.0000000000'},
+    {modelId:'deepseek-flash',templateVersion:26,priceVersion:20,calls:1,completed:1,failed:0,pending:0,
+      inputTokens:2,outputTokens:0,cacheHitTokens:2,cacheMissTokens:0,usageCount:1,cacheCount:1,
+      estimateCount:1,estimatedCost:'0.0000000800',failedEstimateCount:0,failedEstimatedCost:null,
+      billedCount:1,cost:'0.0000000001'},
+    {modelId:'deepseek-flash',templateVersion:19,priceVersion:null,calls:2,completed:0,failed:1,pending:1,
+      inputTokens:null,outputTokens:null,cacheHitTokens:null,cacheMissTokens:null,usageCount:0,cacheCount:0,
+      estimateCount:0,estimatedCost:null,failedEstimateCount:0,failedEstimatedCost:null,billedCount:0,cost:null},
+  ],
+} as const

@@ -1,12 +1,8 @@
-import type { agentStepCodes, AgentDay } from '../../packages/contracts/agent-settings.ts'
+import type { agentStepCodes, AgentDay, AgentCosts, AgentCostGroup } from '../../packages/contracts/agent-settings.ts'
 
-/** 页内只使用受限汇总。固定天数和字段，不查询员工维度的记录。 */
-export function renderDashboard(
-  root:HTMLElement,days:AgentDay[],steps:typeof agentStepCodes,labels:Record<number,string>,tools:Record<number,string>,
-) {
-  const number=(n:number|null)=>n===null?'—':n.toLocaleString('zh-CN')
-  const ratio=(n:number,total:number)=>total?(100*n/total).toFixed(1)+'%':'—'
-  const duration=(ms:number|null)=>ms===null?'—':ms<1000?ms+' ms':(ms/1000).toFixed(1)+' 秒'
+/** 两个独立的管理汇总共用 DOM 构造，所有内容只渲染为文本。 */
+export function dashboardElements(root:HTMLElement) {
+  const number=(n:number|bigint|null)=>n===null?'—':n.toLocaleString('zh-CN')
   function element<K extends keyof HTMLElementTagNameMap>(name:K,parent:HTMLElement,text='') {
     const child=document.createElement(name)
     child.textContent=text
@@ -36,6 +32,16 @@ export function renderDashboard(
     element('strong',cell,value)
     element('p',cell,note)
   }
+  return {number,element,table,metric}
+}
+
+export function renderDashboard(
+  root:HTMLElement,days:AgentDay[],steps:typeof agentStepCodes,labels:Record<number,string>,tools:Record<number,string>,
+  create:typeof dashboardElements,
+) {
+  const {number,element,table,metric}=create(root)
+  const ratio=(n:number,total:number)=>total?(100*n/total).toFixed(1)+'%':'—'
+  const duration=(ms:number|null)=>ms===null?'—':ms<1000?ms+' ms':(ms/1000).toFixed(1)+' 秒'
   const today=days[0]
   metric('今日任务',number(today.tasks),number(today.pending)+' 进行中 · '+number(today.unconfirmed)+' 待核实')
   metric('交付率',ratio(today.delivered,today.tasks),number(today.delivered)+' 已交付 · 平均 '+duration(today.avgMs))
@@ -84,4 +90,64 @@ export function renderDashboard(
   }
   select.onchange=()=>render(days[select.selectedIndex])
   render(today)
+}
+
+/** 估价和实扣各自汇总已知记录，金额统一放大 10^10 后用整数加总，保留确认的零。 */
+export function renderCosts(
+  root:HTMLElement,data:AgentCosts,roles:Record<number,string>,prices:Record<number,string>,create:typeof dashboardElements,
+) {
+  const {number,element,table,metric}=create(root)
+  const groups=data.groups
+  function units(value:string|null) {
+    if (value===null) return null
+    const [whole,fraction='']=value.split('.')
+    return BigInt(whole+fraction.padEnd(10,'0'))
+  }
+  function yuan(value:bigint|null) {
+    if (value===null) return '—'
+    const digits=value.toString().padStart(11,'0')
+    const fraction=digits.slice(-10).replace(/0+$/u,'')
+    return '¥'+digits.slice(0,-10)+(fraction?'.'+fraction:'')
+  }
+  function amount(key:'estimatedCost'|'failedEstimatedCost'|'cost') {
+    let total:bigint|null=null
+    for (const r of groups) {
+      const value=units(r[key])
+      if (value!==null) total=(total??0n)+value
+    }
+    return yuan(total)
+  }
+  function count(read:(r:AgentCostGroup)=>number) {
+    return number(groups.reduce((total,r)=>total+BigInt(read(r)),0n))
+  }
+  metric('登记调用',count(r=>r.calls),count(r=>r.completed)+' 成功 · '+count(r=>r.failed)+' 异常 · '+count(r=>r.pending)+' 待核实')
+  metric('已知估价',amount('estimatedCost'),count(r=>r.calls-r.estimateCount)+' 笔未估价')
+  metric('其中异常估价',amount('failedEstimatedCost'),count(r=>r.failed-r.failedEstimateCount)+' 笔异常未估价')
+  metric('已对账实扣',amount('cost'),count(r=>r.calls-r.billedCount)+' 笔未对账')
+  const fees=element('button',root,'费用明细')
+  const tokens=element('button',root,'Token 用量')
+  fees.type=tokens.type='button'
+  const output=element('div',root)
+  function show(usage:boolean) {
+    fees.setAttribute('aria-pressed',String(!usage))
+    tokens.setAttribute('aria-pressed',String(usage))
+    output.replaceChildren()
+    const columns=usage?['输入','输出','缓存命中','未命中','用量不全 / 缓存未知']:
+      ['调用','成功 / 异常 / 待核实','已知估价','异常估价','已对账实扣','未估价 / 未对账']
+    const rows=groups.map(r=>{
+      const role=(roles[r.templateVersion]??'其他角色')+' · '+r.templateVersion
+      const price=r.priceVersion===null?'未定价':(prices[r.priceVersion]??'其他')+' · '+r.priceVersion
+      if (usage) return [role,price,number(r.inputTokens),number(r.outputTokens),number(r.cacheHitTokens),
+        number(r.cacheMissTokens),number(r.calls-r.usageCount)+' / '+number(r.calls-r.cacheCount)]
+      return [role,price,number(r.calls),[r.completed,r.failed,r.pending].map(number).join(' / '),
+        yuan(units(r.estimatedCost)),yuan(units(r.failedEstimatedCost)),yuan(units(r.cost)),
+        number(r.calls-r.estimateCount)+' / '+number(r.calls-r.billedCount)]
+    })
+    table(output,usage?'按角色查看用量':'按角色查看费用',['角色 / 模板','价格版本',...columns],rows)
+    element('p',output,usage?'Token 仅累计已知值。用量不全和缓存未知按调用笔数统计，两者可能重叠。':
+      '按调用登记时间统计，仅累计已知金额。异常估价已包含在已知估价内。横线表示暂无数据，实际费用以对账结果为准。')
+  }
+  fees.onclick=()=>show(false)
+  tokens.onclick=()=>show(true)
+  show(false)
 }

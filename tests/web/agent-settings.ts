@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { portal } from '../../apps/gateway/portal.ts'
 import { adminPanel } from '../../apps/gateway/agent-settings-panel.ts'
-import { agentPolicyPath, agentOverviewPath, defaultAgentPolicy, isAgentPolicy } from '../../packages/contracts/agent-settings.ts'
-import { sampleOverview } from '../gateway/agent-settings-fixture.ts'
+import { agentCostsPath, agentPolicyPath, agentOverviewPath, defaultAgentPolicy, isAgentPolicy } from '../../packages/contracts/agent-settings.ts'
+import { sampleOverview, sampleCosts } from '../gateway/agent-settings-fixture.ts'
 import { authPaths } from '../../packages/contracts/session.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 
@@ -24,6 +24,9 @@ try {
   overview[1].events.push({kind:250,tool:null,count:2,avgMs:null})
   overview[2].events.push({kind:230,tool:null,count:1,avgMs:null})
   let badOverview=false
+  let costs:unknown=sampleCosts
+  let reads=0
+  let denyCosts=false
   let writes=0
   let dropReply=false
   await page.route('**/*', async route=>{
@@ -46,6 +49,14 @@ try {
         if (pathname===authPaths.logout && method==='POST') {
           signedIn=false
           return success(null)
+        }
+        if (pathname===agentCostsPath && method==='GET') {
+          reads++
+          if (denyCosts) {
+            signedIn=false
+            return route.fulfill({status:403,body:'拒绝'})
+          }
+          return success(costs)
         }
         if (pathname===agentOverviewPath && method==='GET') return success(badOverview?{}:overview)
         if (pathname===agentPolicyPath && method==='GET') return success(saved)
@@ -78,6 +89,43 @@ try {
   assert.match(await page.locator('#dashboard').innerText(),/75.0%/)
   assert.match(await page.locator('#dashboard').innerText(),/83.3%/)
   assert.match(await page.locator('#dashboard').innerText(),/340 \/ 0/)
+  const costPanel=page.locator('#cost-dashboard')
+  const refresh=page.getByRole('button',{name:'刷新费用'})
+  const fees=page.getByRole('table',{name:'按角色查看费用'})
+  const tokens=page.getByRole('table',{name:'按角色查看用量'})
+  await fees.waitFor()
+  assert.equal(reads,1)
+  const summary=await costPanel.locator('.metrics').innerText()
+  assert.match(summary,/0\.00012168/u)
+  assert.match(summary,/0\.000005/u)
+  assert.match(summary,/0\.0000000001/u)
+  assert.match(summary,/3 笔未对账/u)
+  assert.match(await fees.innerText(),/答案校验.*空闲.*0\.0001216.*0\.000005.*¥0/u)
+  assert.match(await fees.innerText(),/普通对话.*未定价.*—/u)
+  await page.getByRole('button',{name:'Token 用量'}).click()
+  await tokens.waitFor()
+  assert.match(await tokens.innerText(),/答案校验.*100.*25.*80.*20/u)
+  assert.match(await tokens.innerText(),/普通对话.*—/u)
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390)
+  await page.getByRole('button',{name:'费用明细'}).click()
+  await fees.waitFor()
+  costs={...sampleCosts,employeeId:'不可见'}
+  await refresh.click()
+  await page.getByText(/费用暂不可用/u).waitFor()
+  assert.equal(await costPanel.innerText(),'')
+  assert.ok(await input.isEnabled())
+  assert.match(await page.locator('#dashboard').innerText(),/75.0%/)
+  costs={...sampleCosts,groups:[]}
+  await refresh.click()
+  await page.getByText(/暂无模型调用/u).waitFor()
+  costs={...sampleCosts,groups:[sampleCosts.groups[2]]}
+  await refresh.click()
+  await fees.waitFor()
+  assert.deepEqual(await costPanel.locator('.metrics strong').allTextContents(),['2','—','—','—'])
+  costs=sampleCosts
+  await refresh.click()
+  await fees.getByText(/答案校验/u).waitFor()
+  assert.equal(writes,0)
   const details=page.getByRole('table',{name:'协作异常明细'})
   assert.match(await details.innerText(),/工具回执结构异常\s+查找重复\s+3/u)
   assert.match(await details.innerText(),/非空参数\s+—\s+2/u)
@@ -96,6 +144,7 @@ try {
   await page.locator('#refresh').click()
   await page.getByText(/统计暂不可用/).waitFor()
   assert.equal(await page.locator('#dashboard').innerText(),'')
+  assert.ok(await fees.isVisible())
   assert.ok(await input.isEnabled())
   badOverview=false
   await page.locator('#refresh').click()
@@ -142,8 +191,17 @@ try {
   await page.locator('#username').waitFor()
   assert.equal(await input.count(),0)
   assert.equal(signedIn,false)
+  assert.equal(await costPanel.count(),0)
+  signedIn=true
+  await page.goto('http://workspace.test/portal')
+  await fees.waitFor()
+  denyCosts=true
+  await refresh.click()
+  // 费用请求被撤权后整页清屏，不能保留刚才的汇总或设置。
+  await page.locator('#username').waitFor()
+  assert.equal(await costPanel.count(),0)
   assert.deepEqual(unexpected,[])
-  console.log('独立管理页通过合成会话测试，已核对登录、双视口、运行统计、异常汇总、工具和记忆开关、预算、冲突、回执丢失和退出。')
+  console.log('独立管理页通过合成会话测试，已核对登录、双视口、运行统计、费用与用量、未知及零实付、撤权清屏、异常汇总、工具和记忆开关、预算、冲突、回执丢失和退出。')
 } finally {
   await browser.close()
 }

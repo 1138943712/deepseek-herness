@@ -142,3 +142,87 @@ export function isAgentOverview(data:unknown):data is AgentDay[] {
   }
   return true
 }
+
+/** 回环管理员凭独立会话和 CSRF 只读，固定近 24 小时全部工作区匿名分组，无查询参数。 */
+export const agentCostsPath=agentSettingsPath+'/costs'
+export const agentRoleLabels:Record<number,string>={
+  8:'生图提示优化',19:'普通对话',20:'任务规划',21:'任务调度',22:'数据分析',23:'清单核查',24:'报表整理',
+  25:'独立复核',26:'方案起草',27:'风险评估',28:'综合答复',29:'任务研判',30:'答案校验',101:'视觉理解',103:'图片质检',
+}
+export const agentPriceLabels:Record<number,string>={10:'空闲',20:'高峰'}
+
+export interface AgentCostGroup {
+  modelId:'deepseek-flash'
+  templateVersion:number
+  priceVersion:number|null
+  calls:number
+  completed:number
+  failed:number
+  pending:number
+  inputTokens:number|null
+  outputTokens:number|null
+  cacheHitTokens:number|null
+  cacheMissTokens:number|null
+  usageCount:number
+  cacheCount:number
+  estimateCount:number
+  estimatedCost:string|null
+  failedEstimateCount:number
+  failedEstimatedCost:string|null
+  billedCount:number
+  cost:string|null
+}
+export interface AgentCosts {
+  currency:'CNY'
+  windowHours:24
+  groups:readonly AgentCostGroup[]
+}
+
+/** 网关和浏览器共用。仅接收匿名汇总字段；金额是元的十进制字符串，未知必须为 null。 */
+export function isAgentCosts(value:unknown):value is AgentCosts {
+  function record(row:unknown,n:number):row is Record<string,unknown> {
+    return !!row && typeof row==='object' && !Array.isArray(row) && Object.keys(row).length===n
+  }
+  function count(n:unknown):n is number {return typeof n==='number' && Number.isSafeInteger(n) && n>=0}
+  function money(s:unknown,n:number) {
+    return n===0 ? s===null : typeof s==='string' && /^(?:0|[1-9]\d{0,25})(?:\.\d{1,10})?$/u.test(s)
+  }
+  function units(s:string) {
+    const [whole,fraction='']=s.split('.')
+    return BigInt(whole+fraction.padEnd(10,'0'))
+  }
+  if (!record(value,3) || value.currency!=='CNY' || value.windowHours!==24 ||
+      !Array.isArray(value.groups) || value.groups.length>512) return false
+  const keys=new Set<string>()
+  for(const r of value.groups) {
+    if(!record(r,19) || r.modelId!=='deepseek-flash' ||
+      !count(r.templateVersion) || !r.templateVersion || r.templateVersion>2147483647 ||
+      r.priceVersion!==null && (!count(r.priceVersion) || !r.priceVersion || r.priceVersion>32767) ||
+      !count(r.calls) || !r.calls || !count(r.completed) || !count(r.failed) || !count(r.pending) ||
+      r.completed+r.failed+r.pending!==r.calls ||
+      !count(r.usageCount) || !count(r.cacheCount) || !count(r.estimateCount) ||
+      !count(r.failedEstimateCount) || !count(r.billedCount)) return false
+    const group=[r.modelId,r.templateVersion,r.priceVersion].join('/')
+    if(keys.has(group)) return false
+    keys.add(group)
+    const closed=r.completed+r.failed
+    if(r.usageCount>closed || r.cacheCount>closed || r.billedCount>closed ||
+      r.estimateCount>Math.min(r.cacheCount,r.usageCount) || r.estimateCount!==(r.priceVersion===null?0:r.calls) ||
+      r.failedEstimateCount!==(r.priceVersion===null?0:r.failed) ||
+      !money(r.estimatedCost,r.estimateCount) || !money(r.failedEstimatedCost,r.failedEstimateCount) ||
+      !money(r.cost,r.billedCount) || typeof r.failedEstimatedCost==='string' &&
+        typeof r.estimatedCost==='string' && units(r.failedEstimatedCost)>units(r.estimatedCost)) return false
+    // 未定价的旧记录可能只返回了输入或输出，不能用零补齐另一项。
+    if(r.inputTokens!==null && !count(r.inputTokens) || r.outputTokens!==null && !count(r.outputTokens) ||
+      !closed && (r.inputTokens!==null || r.outputTokens!==null) ||
+      r.usageCount>0 && (r.inputTokens===null || r.outputTokens===null)) return false
+    if(r.cacheCount===0) {
+      if(r.cacheHitTokens!==null || r.cacheMissTokens!==null) return false
+    } else {
+      if(!count(r.cacheHitTokens) || !count(r.cacheMissTokens) || r.inputTokens===null) return false
+      const known=r.cacheHitTokens+r.cacheMissTokens
+      if(known>r.inputTokens || r.cacheCount===closed && known!==r.inputTokens) return false
+    }
+  }
+  return true
+}

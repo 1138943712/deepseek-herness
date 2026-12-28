@@ -1,12 +1,13 @@
 import {
-  agentOverviewPath, agentPolicyPath, agentStepCodes, agentStepLabels, agentToolCodes, agentToolLabels,
-  isAgentOverview, isAgentPolicy, type AgentPolicy,
+  agentCostsPath, agentPriceLabels, agentRoleLabels, agentOverviewPath, agentPolicyPath, agentStepCodes, agentStepLabels, agentToolCodes, agentToolLabels,
+  isAgentCosts, isAgentOverview, isAgentPolicy, type AgentPolicy,
 } from '../../packages/contracts/agent-settings.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
-import { renderDashboard } from './agent-settings-dashboard.ts'
+import { dashboardElements, renderDashboard, renderCosts } from './agent-settings-dashboard.ts'
 
 type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
 const params={
+  costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
   path:agentPolicyPath,overview:agentOverviewPath,stale:Reason.StaleVersion,
   steps:agentStepCodes,labels:agentStepLabels,codes:agentToolCodes,tools:agentToolLabels,
 }
@@ -71,6 +72,10 @@ caption{text-align:left;font-weight:600;font-size:14px;padding-bottom:6px}
 th,td{text-align:right;padding:7px;border-bottom:1px solid var(--line)}
 th{font-weight:500;color:var(--muted);background:#f5f7fb}
 td:first-child,th:first-child{text-align:left}
+#cost-dashboard .metrics strong{font-size:17px}
+#cost-dashboard th:first-child,#cost-dashboard td:first-child{position:sticky;left:0;background:white;box-shadow:1px 0 var(--line)}
+#cost-dashboard button+button{margin-left:6px}
+#cost-dashboard button[aria-pressed=true]{color:var(--blue);border-color:var(--blue);background:#f1f4ff}
 footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #17295008;border-radius:0 0 14px 14px}
 #feedback{flex:1}
 #feedback[data-mode=error],#validation{color:#ac2631}
@@ -94,13 +99,19 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </header>
 <main>
   <div class="row"><h1>Agent 管理</h1>
-    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#recovery">断点恢复</a></nav>
+    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#costs">调用费用</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#recovery">断点恢复</a></nav>
   </div>
   <article id="overview">
     <div class="row"><div><h2>运行概览</h2><p>最近七天 · 上海时间 · 全部工作区汇总</p></div>
       <button id="refresh" type="button" disabled>刷新统计</button></div>
     <p id="loading" role="status">正在加载统计…</p>
     <div id="dashboard"></div>
+  </article>
+  <article id="costs">
+    <div class="row"><div><h2>调用费用</h2><p>近 24 小时 · deepseek-flash · 全部工作区 · 人民币元（CNY）</p></div>
+      <button id="cost-refresh" type="button" disabled>刷新费用</button></div>
+    <p id="cost-loading" role="status">正在加载费用…</p>
+    <div id="cost-dashboard"></div>
   </article>
   <form id="settings" method="post">
     <section id="execution">
@@ -138,12 +149,14 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
     </footer>
   </form>
 </main>
-<script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},${renderDashboard.toString()})</script>
+<script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},
+  ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()})</script>
 </body></html>`
 }
 
 function mountAdmin(
   config:typeof params,valid:typeof isAgentPolicy,validOverview:typeof isAgentOverview,render:typeof renderDashboard,
+  validCosts:typeof isAgentCosts,renderFees:typeof renderCosts,create:typeof dashboardElements,
 ) {
   function get<T extends HTMLElement>(id:string, type:new()=>T) {
     const el = document.getElementById(id)
@@ -161,6 +174,9 @@ function mountAdmin(
   const refresh=get('refresh',HTMLButtonElement)
   const dashboard=get('dashboard',HTMLElement)
   const loading=get('loading',HTMLElement)
+  const costRefresh=get('cost-refresh',HTMLButtonElement)
+  const costDashboard=get('cost-dashboard',HTMLElement)
+  const costLoading=get('cost-loading',HTMLElement)
   const memory=get('memoryEnabled',HTMLInputElement)
   const numbers:NumericField[]=['maxSteps','budgetMs','requestTimeoutMs','maxTokens','maxCorrections','maxReplans','readRetries','recoveryHours']
   const tools=Object.keys(config.codes)
@@ -208,6 +224,9 @@ function mountAdmin(
     feedback.textContent=''
     dashboard.replaceChildren()
     refresh.disabled=true
+    costDashboard.replaceChildren()
+    costRefresh.disabled=true
+    costLoading.textContent=''
     loading.textContent=''
     update()
   }
@@ -223,12 +242,15 @@ function mountAdmin(
     const signal=AbortSignal.any([session.signal,AbortSignal.timeout(12_000)])
     const response=await fetch(url,{method:closing?'POST':change?'PATCH':'GET',headers,signal,
       body:change?JSON.stringify(change):undefined,credentials:'same-origin',redirect:'error',cache:'no-store'})
+    if (response.status===401 || response.status===403) {
+      leave()
+      throw Error()
+    }
     const result:unknown=await response.json()
     signal.throwIfAborted()
     if (!record(result) || Object.keys(result).length!==3 || !('data' in result) ||
       typeof result.message!=='string' || !result.message.trim() || typeof result.code!=='number') throw Error()
     if (!response.ok || result.code!==200) {
-      if (response.status===401 || response.status===403) leave()
       throw Object.assign(new Error('请求失败'),{code:result.code})
     }
     return result.data
@@ -240,7 +262,7 @@ function mountAdmin(
     try {
       const data=await request(config.overview)
       if (!validOverview(data)) throw Error()
-      render(dashboard,data,config.steps,config.labels,config.tools)
+      render(dashboard,data,config.steps,config.labels,config.tools,create)
       loading.textContent=''
     } catch {
       if (!session.signal.aborted) {
@@ -248,6 +270,23 @@ function mountAdmin(
         loading.textContent='统计暂不可用，请稍后刷新。'
       }
     } finally {refresh.disabled=session.signal.aborted}
+  }
+  async function costs() {
+    if (!csrf || session.signal.aborted) return
+    costRefresh.disabled=true
+    costLoading.textContent='正在加载费用…'
+    try {
+      const data=await request(config.costs)
+      if (!validCosts(data)) throw Error()
+      costDashboard.replaceChildren()
+      if (data.groups.length) renderFees(costDashboard,data,config.roles,config.prices,create)
+      costLoading.textContent=data.groups.length?'':'近 24 小时暂无模型调用。'
+    } catch {
+      if (!session.signal.aborted) {
+        costDashboard.replaceChildren()
+        costLoading.textContent='费用暂不可用，请稍后刷新。'
+      }
+    } finally {costRefresh.disabled=session.signal.aborted}
   }
   function display(value:unknown,keepDraft=false) {
     if (!valid(value,config.codes)) throw Error()
@@ -303,7 +342,7 @@ function mountAdmin(
           typeof data.csrf!=='string' || !data.csrf || csrf && csrf!==data.csrf) return leave()
       if (!csrf) {
         csrf=data.csrf
-        await Promise.all([change(false),overview()])
+        await Promise.all([change(false),overview(),costs()])
       }
     } catch {
       if (!session.signal.aborted) {
@@ -314,6 +353,7 @@ function mountAdmin(
   }
   form.oninput=()=>{update();if(saved && !busy)note(edits()?'有未保存的修改。':'设置适用于全部员工工作区。')}
   refresh.onclick=()=>void overview()
+  costRefresh.onclick=()=>void costs()
   reload.onclick=()=>void change(false)
   form.onsubmit=event=>{event.preventDefault();if(!save.disabled)void change(true)}
   logout.onclick=async()=>{

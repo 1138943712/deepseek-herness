@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Pool } from 'pg'
 import {
-  agentOverviewPath, agentPolicyPath, agentSettingsPath, agentToolCodes,
-  isAgentOverview, isAgentPolicy, isAgentSettings, type AgentPolicy, type AgentSettings,
+  agentCostsPath, agentOverviewPath, agentPolicyPath, agentSettingsPath, agentToolCodes,
+  isAgentCosts, isAgentOverview, isAgentPolicy, isAgentSettings, type AgentPolicy, type AgentSettings,
 } from '../../packages/contracts/agent-settings.ts'
 import { parseAgentPolicy } from './agent-settings-runtime.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
@@ -14,7 +14,7 @@ import { reply } from './http.ts'
 import { readInput } from './memory-api.ts'
 import { Rejected } from './store.ts'
 
-/** 该数据库角色无表权限，无员工绑定。仅能读策略、保存并审计、追加认证审计。 */
+/** 该数据库角色无表权限，无员工绑定。仅读匿名统计和策略、保存并审计、追加认证审计。 */
 export function adminStore() {
   const record = readFileSync('/run/secrets/login_admin','utf8').trim()
   if (record === 'disabled') return
@@ -55,6 +55,12 @@ export function adminStore() {
         [id,value.recoveryHours,value.configVersion,value.maxSteps,value.budgetMs,value.requestTimeoutMs,
           value.maxTokens,value.maxCorrections,value.maxReplans,value.readRetries,value.memoryEnabled,disabled])
       return result.rows[0]?.policy===null ? undefined : parseAgentPolicy(result.rows[0]?.policy)
+    },
+    async costs() {
+      const result=await pool.query<{costs:unknown}>('SELECT app.agent_cost_summary() AS costs')
+      const data={currency:'CNY',windowHours:24,groups:result.rows[0]?.costs}
+      if (!isAgentCosts(data)) throw Error('费用汇总格式异常')
+      return data
     },
     async overview() {
       const result=await pool.query<{days:unknown}>('SELECT app.agent_overview() AS days')
@@ -118,8 +124,9 @@ export function adminSessions(store:AdminStore) {
     const closing = url.pathname===authPaths.logout && req.method==='POST'
     try {
       const policy=url.pathname===agentPolicyPath
+      const costs=url.pathname===agentCostsPath
       const overview=url.pathname===agentOverviewPath
-      if (url.pathname!==agentSettingsPath && !policy && !overview && !closing) throw new Rejected(Reason.Forbidden)
+      if (url.pathname!==agentSettingsPath && !policy && !overview && !costs && !closing) throw new Rejected(Reason.Forbidden)
       if (req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
       if (url.search) throw new Rejected(Reason.InvalidField)
       if (closing) {
@@ -129,14 +136,15 @@ export function adminSessions(store:AdminStore) {
         await store.audit(id,AuditAction.Logout,AuditOutcome.Success,null)
         return reply(res,null,'已退出登录')
       }
-      if (req.method!=='GET' && (req.method!=='PATCH' || overview)) throw new Rejected(Reason.InvalidField)
+      if (req.method!=='GET' && (req.method!=='PATCH' || overview || costs)) throw new Rejected(Reason.InvalidField)
       if (req.method==='GET' && (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)))
         throw new Rejected(Reason.InvalidField)
       const change = req.method==='PATCH' ? await readInput(req) : undefined
       if (req.method==='PATCH' && !(policy?isAgentPolicy(change):isAgentSettings(change))) throw new Rejected(Reason.InvalidField)
       if (!valid(session)) throw new Rejected()
       session.lastUsed = Date.now()
-      const result = overview ? await store.overview()
+      const result = costs ? await store.costs()
+        : overview ? await store.overview()
         : policy ? (isAgentPolicy(change) ? await store.savePolicy(id,change) : await store.policy())
           : isAgentSettings(change) ? await store.save(id,change) : await store.read()
       if (!valid(session)) throw new Rejected()
