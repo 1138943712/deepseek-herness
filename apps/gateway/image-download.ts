@@ -100,10 +100,11 @@ function record(value: unknown): value is Record<string, unknown> {
 // 不发送路径、查询参数、原单号或密钥。拒绝截断、混合来源、别名和非 A 记录。
 async function publicAnswers(hostname: string, transport: Transport, signal: AbortSignal) {
   const resolver = '1.1.1.1'
+  const servername = 'cloudflare-dns.com'
   const response = await transport({
-    hostname: resolver, family: 4, port: 443, method: 'GET', agent: false, signal, rejectUnauthorized: true,
+    hostname: resolver, servername, family: 4, port: 443, method: 'GET', agent: false, signal, rejectUnauthorized: true,
     path: '/dns-query?name=' + encodeURIComponent(hostname) + '&type=A',
-    headers: { Accept: 'application/dns-json', 'Accept-Encoding': 'identity' },
+    headers: { Host: servername, Accept: 'application/dns-json', 'Accept-Encoding': 'identity' },
   })
   const bytes = await read(response, resolver, 'dns')
   const doc: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
@@ -119,9 +120,25 @@ async function publicAnswers(hostname: string, transport: Transport, signal: Abo
   })
 }
 
+// 仅重连尚未返回任何响应头的只读请求，复用同一固定地址和总超时。
+// 证书、解析结果、响应体或图片校验失败均不重试。这里不能接收服务商鉴权或生图请求。
+function connectArchive(transport:Transport,signal:AbortSignal):Transport {
+  return async options=>{
+    for (let attempt=0; ; attempt++) {
+      signal.throwIfAborted()
+      try {
+        return await transport(options)
+      } catch (error) {
+        if (options.method!=='GET' || attempt>=3 || !record(error) || error.code!=='ECONNRESET') throw error
+      }
+    }
+  }
+}
+
 /** 仅用于已核过原单的单次归档。固定 TLS 主机与解析地址，无凭据，不跟随跳转，不发起生成。 */
 export async function downloadImage(source: string, addresses = resolve, transport: Transport = connect) {
   const controller = new AbortController()
+  const attempt = connectArchive(transport,controller.signal)
   const timeout = Promise.withResolvers<never>()
   const timer = setTimeout(() => {
     controller.abort()
@@ -134,11 +151,11 @@ export async function downloadImage(source: string, addresses = resolve, transpo
       || !publicName.test(url.hostname) || localName.test(url.hostname) || url.pathname.startsWith('//')) throw invalid
     let ips = await Promise.race([addresses(url.hostname), timeout.promise])
     if (ips.length && ips.every(ip => isIPv4(ip) && /^198\.(18|19)\./u.test(ip))) {
-      ips = await Promise.race([publicAnswers(url.hostname, transport, controller.signal), timeout.promise])
+      ips = await Promise.race([publicAnswers(url.hostname, attempt, controller.signal), timeout.promise])
     }
     if (!ips.length || ips.some(ip => !isIPv4(ip) || blocked.check(ip))) throw invalid
     // 直接使用已核验的 IP，仍用原主机名校验证书。避免第二次 DNS 解析替换连接地址。
-    const response = await Promise.race([transport({
+    const response = await Promise.race([attempt({
       hostname: ips[0], family: 4, port: 443, method: 'GET', path: url.pathname + url.search, agent: false,
       rejectUnauthorized: true, servername: url.hostname, signal: controller.signal,
       headers: { Host: url.hostname, Accept: 'image/png', 'Accept-Encoding': 'identity' },

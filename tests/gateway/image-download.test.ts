@@ -93,6 +93,8 @@ test('系统全为虚拟地址时仅将域名交给指定 DoH，校验证书和�
     if (options.hostname === '1.1.1.1') {
       assert.equal(options.method, 'GET')
       assert.equal(options.rejectUnauthorized, true)
+      assert.equal(options.servername, 'cloudflare-dns.com')
+      assert.equal(new Headers(options.headers as Record<string,string>).get('Host'),options.servername)
       assert.equal(options.path, '/dns-query?name=' + hostname + '&type=A')
       assert.doesNotMatch(JSON.stringify(options), /fixture-private/u)
       return dns(valid)
@@ -102,6 +104,23 @@ test('系统全为虚拟地址时仅将域名交给指定 DoH，校验证书和�
   })
   assert.deepEqual(result.bytes, png)
   assert.deepEqual(calls, ['1.1.1.1', publicIp])
+  let handshakes=0, files=0
+  const reset=Object.assign(new Error('连接重置'),{code:'ECONNRESET'})
+  await downloadImage(source,virtual,async options=>{
+    if(options.hostname==='1.1.1.1') {
+      if(++handshakes<4) throw reset
+      return dns(valid)
+    }
+    assert.equal(options.hostname,publicIp)
+    if(++files<2) throw reset
+    return response(png)
+  })
+  assert.deepEqual([handshakes,files],[4,2])
+  for(const [error,limit] of [[reset,4],[Object.assign(new Error(),{code:'CERT_HAS_EXPIRED'}),1]] as const) {
+    let attempts=0
+    await assert.rejects(downloadImage(source,virtual,async()=>{attempts++;throw error}),invalid)
+    assert.equal(attempts,limit)
+  }
   for (const change of [{ Status: 2 }, { TC: true }, { Question: [{ ...query, type: 28 }] },
     { Answer: [answer, { ...answer, data: '127.0.0.1' }] }, { Answer: [{ ...answer, data: '198.18.1.4' }] },
     { Answer: [{ ...answer, name: 'unexpected.invalid' }] }, { Answer: [] }]) {
