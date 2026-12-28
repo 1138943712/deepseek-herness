@@ -53,7 +53,7 @@ function report(data:TaskData,order?:Order) {
     other && (other.stats.count?totals(other.stats,onlyAverage):'没有符合条件的项目。'))
   const checksText=options.duplicates?combined(repeated(checks,options.dedup),
     other && repeated(other.checks,options.dedup)):''
-  if(options.summaryOnly && !stats.groups && !other && !options.average) {
+  if(options.summaryOnly && !stats.groups && !other && !options.average && !options.duplicates) {
     if(stats.totals.length===1 && /只(?:给我?|要|输出)?数字|不带单位/u.test(options.text)) return stats.totals[0].quantity
     const values=stats.totals.map(item=>item.quantity+item.unit)
     return values.join('，')
