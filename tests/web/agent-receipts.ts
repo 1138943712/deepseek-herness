@@ -1,10 +1,17 @@
 /** 模拟重载后的 Harness 视图，所有响应在浏览器中拦截，不连接现有实例或服务商。 */
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
+import { inlineReceipt } from '../../apps/gateway/agent-display.ts'
 import { portal } from '../../apps/gateway/portal.ts'
-import { interruptedChat } from '../../packages/contracts/chat-progress.ts'
+import { interruptedChat, progressText, type ChatProgress, type TaskOperation } from '../../packages/contracts/chat-progress.ts'
+import { RecoveryStatus } from '../../packages/contracts/agent-recovery.ts'
 import { agentReceiptsPath } from '../../packages/contracts/agent-source.ts'
 
+const task=(operationCode:TaskOperation,phaseCode:10|20|30):ChatProgress=>({kindCode:50,operationCode,phaseCode})
+const planning=[task(190,10),task(200,10)]
+const analysis=[task(140,10),task(140,20),task(150,10),task(160,10),task(170,10),task(150,10),
+  task(160,20),task(150,20),task(170,20),task(150,20),task(180,10),task(180,20)]
+const ref={eventId:'event',turn:2,marker:'private'}
 const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
   const page=await browser.newPage({viewport:{width:1280,height:800}})
@@ -13,10 +20,12 @@ try {
     <button onclick="area.dataset.conversationSession='different'">其他会话</button>
     <button onclick="area.dataset.conversationSession='original'">原会话</button>
     <button onclick="row.replaceWith(document.getElementById('template').content.cloneNode(true))">重新渲染</button>
+    <button onclick="team.querySelector('blockquote').textContent='执行记录 汇总数据 · 已完成 执行记录结束'">替换执行记录</button>
     <button onclick="tip.textContent='${interruptedChat}'">断流</button>
     <main id="area" data-conversation-session="original">
       <div id="row" data-chat-flow-kind="user" data-chat-node-key="13:input-messageevent" data-chat-turn="2">问题</div>
       <div data-chat-flow-kind="assistant-step"><blockquote>执行记录<br>汇总数据 · 已完成<br>执行记录结束</blockquote><p>合计52盒</p><blockquote>普通引文</blockquote></div>
+      <div data-chat-flow-kind="assistant-step" id="team"><blockquote>执行记录<br>${analysis.map(progressText).join('<br>')}<br>执行记录结束</blockquote><p>清单整理完毕</p></div>
       <div data-chat-flow-kind="assistant-step" id="tip"></div>
       <div data-chat-flow-kind="user" data-chat-node-key="13:input-messagewrong" data-chat-turn="2">其他问题</div>
       <div data-chat-flow-kind="user" data-chat-node-key="13:input-messageevent" data-chat-turn="3">其他轮次</div>
@@ -35,7 +44,7 @@ try {
   let stopped=false
   let readFault:503|403|401|undefined
   let failedReads=0
-  let loggedIn=true,ready=false,finishing=false,archived=false
+  let loggedIn=true,ready=false,finishing=false,archived=false,collaboration=false
   await page.route('**/*',async route=>{
     const req=route.request()
     const {origin,pathname,searchParams}=new URL(req.url())
@@ -77,6 +86,10 @@ try {
           if(id && searchParams.size===1) {
             calls.push(id)
             if(id==='different') return json([])
+            if(id==='original' && collaboration) return json([inlineReceipt(ref,ready?
+              {statusCode:RecoveryStatus.Completed,reply:'方案已整理，引用【数据分析】。',
+                progress:[...planning,task(200,20),task(190,20),task(210,10),task(210,20)]}:
+              {statusCode:RecoveryStatus.Working,reply:'',progress:planning})])
             if(id==='original' && stopped) return json([{eventId:'event',turn:2,waiting:false,text:'任务已停止\n\n本轮已取消。'}])
             if(id==='original' && finishing) { finishing=false;return json([]) }
             if(id==='original') return json([{eventId:'event',turn:2,waiting:!ready,text:ready?answer:'恢复中'}])
@@ -103,7 +116,7 @@ try {
   assert.equal(await view.textContent(),answer)
   assert.equal(await frame.locator('img').count(),0)
   await page.setViewportSize({width:390,height:844})
-  await frame.getByRole('button',{name:'查看执行记录'}).click()
+  await frame.getByRole('button',{name:'查看执行记录',exact:true}).click()
   assert.equal(await frame.getByText(/汇总数据/u).isVisible(),true)
   await frame.getByRole('button',{name:'收起执行记录'}).click()
   assert.equal(await frame.getByText(/汇总数据/u).isVisible(),false)
@@ -140,8 +153,46 @@ try {
   assert.deepEqual(calls,['original','original','original','different','original','original','original'])
   assert.deepEqual(stops,[])
 
-  // 丢包后只读核对，不自动重复写。用户再次点击后即使宿主替换行，按钮仍应保持禁用。
+  // 同一角色参与多个任务时只在摘要中去重。恢复记录的角色只来自进度，答复中的引文不参与。
   archived=false
+  collaboration=true
+  ready=false
+  await page.setViewportSize({width:1280,height:800})
+  await page.reload()
+  await stop.waitFor()
+  assert.match(await view.innerText(),/【方案起草】.*进行中.*【风险评估】.*进行中/su)
+  ready=true
+  const summary=view.locator('summary')
+  await summary.waitFor()
+  assert.equal(await summary.innerText(),'已恢复原任务 · 执行记录 · 方案起草、风险评估、综合答复')
+  assert.equal(await stop.count(),0)
+  assert.doesNotMatch(await view.textContent()??'',/private/u)
+  const team=frame.locator('#team')
+  const toggle=team.getByRole('button',{name:'查看执行记录 · 协作调度、数据分析、清单核查、报表整理、独立复核',exact:true})
+  for(const viewport of [{width:1280,height:800},{width:390,height:844}]) {
+    await page.setViewportSize(viewport)
+    await toggle.waitFor()
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false')
+    assert.equal(await team.locator('blockquote').isVisible(),false)
+    assert.match(await view.innerText(),/方案已整理/u)
+    assert.doesNotMatch(await view.innerText(),/【风险评估】/u)
+    for(const item of [view,team,toggle]) assert.ok(await item.evaluate(el=>el.scrollWidth<=el.clientWidth))
+    await toggle.press('Enter')
+    assert.equal((await team.innerText()).match(/【数据分析】.*进行中/gu)?.length,2)
+    assert.match(await team.innerText(),/【独立复核】核对各项结果 · 已完成/u)
+    await summary.press('Enter')
+    assert.match(await view.innerText(),/【风险评估】.*已完成.*【综合答复】.*已完成/su)
+    for(const item of [view,team]) assert.ok(await item.evaluate(el=>el.scrollWidth<=el.clientWidth))
+    await team.getByRole('button',{name:'收起执行记录'}).click()
+    await summary.click()
+  }
+  // 宿主复用同一元素显示另一组记录后清除旧角色。
+  await frame.getByRole('button',{name:'替换执行记录'}).click()
+  await team.getByRole('button',{name:'查看执行记录',exact:true}).waitFor()
+  assert.equal(await toggle.count(),0)
+  collaboration=false
+
+  // 丢包后只读核对，不自动重复写。用户再次点击后即使宿主替换行，按钮仍应保持禁用。
   ready=false
   await page.reload()
   await stop.waitFor()
@@ -231,7 +282,7 @@ try {
   await page.locator('#gate').waitFor()
   assert.equal(await page.locator('#workspace').count(),0)
   assert.deepEqual(unexpected,[])
-  console.log('原会话恢复视图通过桌面和移动端、历史翻页、连续断网保留核实时间、手动只读重查、401/403 清屏、停止任务与迟到回执、切换与退出测试')
+  console.log('原会话恢复视图通过桌面和移动端、协作分工与进度回放、历史翻页、连续断网保留核实时间、手动只读重查、401/403 清屏、停止任务与迟到回执、切换与退出测试')
 } finally {
   await browser.close()
 }

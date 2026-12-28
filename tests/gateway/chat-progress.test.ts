@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { inlineReceipt } from '../../apps/gateway/agent-display.ts'
+import { reconnectChat } from '../../apps/pilot/chat-reconnect.ts'
+import { isRecoveryData, RecoveryStatus } from '../../packages/contracts/agent-recovery.ts'
 import { chatData, ChatStep, progressText, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { readChatStream } from '../../plugins/harness/gateway.ts'
 
@@ -71,4 +74,57 @@ test('任务进度仅允许固定标签，和个人偏好查询可交错，禁�
   for(const row of [{...task,raw:'private'},{...task,phaseCode:40},{...task,operationCode:'40'},{...task,operationCode:41}])
     assert.throws(()=>chatData(envelope(row)))
   await assert.rejects(readChatStream(chunks(frame(task).repeat(65)+frame(reply)),()=>{}))
+})
+
+test('协作只展示固定分工和阶段，私有流及原消息恢复都拒绝越界码、外部角色和任务原文',async()=>{
+  const roles=[
+    [140,'协作调度'],[150,'数据分析'],[160,'清单核查'],[170,'报表整理'],
+    [180,'独立复核'],[190,'方案起草'],[200,'风险评估'],[210,'综合答复'],
+  ] as const
+  for(const [operationCode,role] of roles) {
+    for(const [phaseCode,status] of [[10,'进行中'],[20,'已完成'],[30,'已停止']] as const) {
+      const event={kindCode:ChatStep.Task,operationCode,phaseCode}
+      assert.deepEqual(chatData(envelope(event)),event)
+      const text=progressText(event)
+      assert.ok(text.startsWith('【'+role+'】') && text.endsWith(' · '+status))
+      assert.ok(text.slice(role.length+2).split(' · ')[0].length>0)
+      assert.ok(isRecoveryData({statusCode:RecoveryStatus.Working,reply:'',progress:[event]}))
+    }
+  }
+  const start={kindCode:50,operationCode:150,phaseCode:10}
+  for(const row of [{...start,operationCode:'150'},{...start,operationCode:220},{...start,phaseCode:'10'},
+    {...start,role:'private'},{...start,instruction:'private'},{...start,answer:'private'}]) {
+    const seen:ChatProgress[]=[]
+    await assert.rejects(readChatStream(chunks(frame(row)+frame(reply)),event=>seen.push(event)))
+    assert.deepEqual(seen,[])
+    assert.equal(isRecoveryData({statusCode:RecoveryStatus.Working,reply:'',progress:[row]}),false)
+  }
+})
+
+test('并行协作断流后只读补齐未播进度，保留同角色多次分工、乱序完成和停止记录',async()=>{
+  const progress:ChatProgress[]=([
+    [140,10],[140,20],[150,10],[160,10],[150,10],[160,20],[60,20],[150,20],[40,20],
+    [150,20],[70,20],[180,10],[180,30],
+  ] as const).map(([operationCode,phaseCode])=>({kindCode:ChatStep.Task,operationCode,phaseCode}))
+  const stopped={statusCode:RecoveryStatus.Stopped,reply:'复核已停止。',progress}
+  const ref={marker:'private',eventId:'question',turn:2}
+  const seen:ChatProgress[]=[]
+  let starts=0,reads=0
+  const run=reconnectChat(async(_marker,_signal,emit)=>{
+    starts++
+    await readChatStream(chunks(progress.slice(0,5).map(frame).join(''),true),event=>emit?.(event))
+    return {reply:'未收到终帧就交付',local:false}
+  },async(path,body)=>{
+    reads++
+    assert.deepEqual(seen,progress.slice(0,5))
+    assert.equal(path,'/api/v1/agent/recover')
+    assert.deepEqual(body,{marker:ref.marker})
+    return {status:200,body:JSON.stringify(envelope(stopped))}
+  },async()=>{})
+  assert.deepEqual(await run(ref.marker,new AbortController().signal,event=>seen.push(event)),{reply:stopped.reply,local:false})
+  assert.equal(starts,1)
+  assert.equal(reads,1)
+  assert.deepEqual(seen,progress)
+  assert.deepEqual(inlineReceipt(ref,stopped),{eventId:'question',turn:2,waiting:false,
+    text:['任务已停止',...progress.map(progressText),'',stopped.reply].join('\n')})
 })

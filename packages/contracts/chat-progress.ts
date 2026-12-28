@@ -2,11 +2,15 @@ import { fields } from './memory.ts'
 
 export const interruptedChat = '无法核实本轮对话结果，系统不会自动重发。'
 
-/** 只传已完成的查询，10/20 为生图列表/详情，30/40 为个人偏好列表/详情。 */
+/** 10/20 为已完成的生图列表/详情，30/40 为个人偏好列表/详情。50 的阶段 10/20/30 表示开始、完成、停止。 */
 export const ChatStep = { List: 10, Detail: 20, MemoryList: 30, MemoryDetail: 40, Task:50 } as const
 export const taskLabels = {
   10:'规划步骤',20:'核对任务上下文',30:'计算数值',40:'汇总数据',50:'对比数据',60:'查找重复',
   70:'筛选和排序',80:'校验结果',90:'生成表格',100:'调整计划',110:'修正结果',120:'重试只读查询',130:'整理答复',
+  // 协作仅传操作码。实时展示与断线回放共用固定分工，不展示子任务原文或模型推理。
+  140:'【协作调度】分派只读任务',150:'【数据分析】计算、汇总或排序',160:'【清单核查】查重或比较差异',
+  170:'【报表整理】生成清单表格',180:'【独立复核】核对各项结果',
+  190:'【方案起草】拟定实施步骤',200:'【风险评估】查找风险和限制',210:'【综合答复】整合方案与风险建议',
 } as const
 export type TaskOperation=keyof typeof taskLabels
 export type ChatProgress =
@@ -32,7 +36,7 @@ export function isChatProgress(event: unknown): event is ChatProgress {
     && Number.isInteger(event.index) && event.index >= 1 && event.index <= 6
 }
 
-/** 仅呈现本轮序号和数量，消息记录中不展示工具内部编号与偏好原文。 */
+/** 仅呈现固定操作、本轮序号和数量，消息记录中不展示工具内部编号与偏好原文。 */
 export function progressText(event: ChatProgress): string {
   if(event.kindCode===ChatStep.Task) return taskLabels[event.operationCode]+' · '+
     (event.phaseCode===10?'进行中':event.phaseCode===20?'已完成':'已停止')

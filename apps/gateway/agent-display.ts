@@ -118,7 +118,7 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
   const answers=new Map<string,InlineReceipt>()
   const views=new Map<HTMLElement,HTMLElement>()
   const snapshots=new WeakMap<HTMLElement,string>()
-  const toggles=new Map<HTMLElement,HTMLButtonElement>()
+  const toggles=new Map<HTMLElement,{button:HTMLButtonElement;text:string}>()
   const stopping=new Set<string>()
   const uncertain=new Set<string>()
   const notice=doc.createElement('aside')
@@ -163,29 +163,40 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     return ('status' in error && (error.status===401 || error.status===403)) ||
       ('code' in error && (error.code===40101 || error.code===40301))
   }
+  // 宿主只保留渲染后的文本。仅从执行记录识别固定角色，同一角色多次参与也只列一次。
+  function participants(text:string) {
+    const roles=new Set<string>()
+    for(const match of text.matchAll(/【(协作调度|数据分析|清单核查|报表整理|独立复核|方案起草|风险评估|综合答复)】/gu))
+      roles.add(match[1])
+    return roles.size?' · '+[...roles].join('、'):''
+  }
   // 不移动宿主元素，避免破坏上游的流式渲染和选区。
   function fold(area?:HTMLElement) {
-    for(const [log,button] of toggles) {
-      if(area?.contains(log) && button.previousElementSibling===log && log.textContent?.includes('执行记录结束')) continue
+    for(const [log,{button,text}] of toggles) {
+      if(area?.contains(log) && button.previousElementSibling===log && log.textContent===text) continue
       log.hidden=false
       button.remove()
       toggles.delete(log)
     }
     if(!area) return
     for(const log of area.querySelectorAll<HTMLElement>('[data-chat-flow-kind="assistant-step"] blockquote')) {
-      if(toggles.has(log) || !/^执行记录[\s\S]*执行记录结束$/u.test(log.textContent?.trim()??'')) continue
+      if(toggles.has(log)) continue
+      const text=log.textContent??''
+      if(!/^执行记录[\s\S]*执行记录结束$/u.test(text.trim())) continue
+      const roles=participants(text)
       const button=doc.createElement('button')
       button.type='button'
       button.style.cssText='cursor:pointer;font:inherit;color:inherit;padding:6px 10px;border:1px solid currentColor;border-radius:8px;background:none'
+      if(roles) button.style.cssText+=';max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;min-height:40px'
       function toggle(expanded:boolean) {
         log.hidden=!expanded
         button.setAttribute('aria-expanded',String(expanded))
-        button.textContent=expanded?'收起执行记录':'查看执行记录'
+        button.textContent=expanded?'收起执行记录':'查看执行记录'+roles
       }
       button.onclick=()=>toggle(!!log.hidden)
       toggle(false)
       log.after(button)
-      toggles.set(log,button)
+      toggles.set(log,{button,text})
     }
   }
   function clearViews() {
@@ -263,7 +274,7 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
         if(!row.waiting && end>0 && lines.length>1 && lines[0]==='已恢复原任务') {
           const log=doc.createElement('details')
           const summary=doc.createElement('summary')
-          summary.textContent='已恢复原任务 · 执行记录'
+          summary.textContent='已恢复原任务 · 执行记录'+participants(lines.join('\n'))
           summary.style.cursor='pointer'
           log.append(summary,lines.slice(1).join('\n'))
           view.replaceChildren(log,row.text.slice(end+2))
