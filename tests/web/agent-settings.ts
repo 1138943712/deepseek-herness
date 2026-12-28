@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { portal } from '../../apps/gateway/portal.ts'
 import { adminPanel } from '../../apps/gateway/agent-settings-panel.ts'
-import { agentCostsPath, agentPolicyPath, agentOverviewPath, defaultAgentPolicy, isAgentPolicy } from '../../packages/contracts/agent-settings.ts'
-import { sampleOverview, sampleCosts } from '../gateway/agent-settings-fixture.ts'
+import { agentCostsPath, agentDeliveriesPath, agentPolicyPath, agentOverviewPath, defaultAgentPolicy, isAgentPolicy } from '../../packages/contracts/agent-settings.ts'
+import { sampleOverview, sampleCosts, sampleDeliveries } from '../gateway/agent-settings-fixture.ts'
 import { authPaths } from '../../packages/contracts/session.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 
@@ -25,6 +25,8 @@ try {
   overview[2].events.push({kind:230,tool:null,count:1,avgMs:null})
   let badOverview=false
   let costs:unknown=sampleCosts
+  let deliveries:unknown=sampleDeliveries
+  let denyDeliveries=false
   let reads=0
   let denyCosts=false
   let writes=0
@@ -57,6 +59,14 @@ try {
             return route.fulfill({status:403,body:'拒绝'})
           }
           return success(costs)
+        }
+        if (pathname===agentDeliveriesPath && method==='GET') {
+          assert.equal(new URL(req.url()).search,'')
+          if (denyDeliveries) {
+            signedIn=false
+            return route.fulfill({status:403,body:'拒绝'})
+          }
+          return success(deliveries)
         }
         if (pathname===agentOverviewPath && method==='GET') return success(badOverview?{}:overview)
         if (pathname===agentPolicyPath && method==='GET') return success(saved)
@@ -94,6 +104,42 @@ try {
   const fees=page.getByRole('table',{name:'按角色查看费用'})
   const tokens=page.getByRole('table',{name:'按角色查看用量'})
   await fees.waitFor()
+  const deliveryPanel=page.locator('#delivery-dashboard')
+  const refreshDelivery=page.getByRole('button',{name:'刷新交付'})
+  const deliveryTable=page.getByRole('table',{name:'交付结果与未交付原因'})
+  const deliveryMetrics=deliveryPanel.locator('.metrics')
+  await deliveryTable.waitFor()
+  assert.deepEqual(await deliveryMetrics.locator('strong').allTextContents(),['2','3','¥0.1000000001','¥0'])
+  assert.match(await deliveryMetrics.innerText(),/7 笔调用 · 1 笔模型异常/u)
+  assert.match(await deliveryMetrics.innerText(),/6 \/ 7 笔 · 1 轮缺估价/u)
+  assert.match(await deliveryMetrics.innerText(),/2 \/ 7 笔 · 3 轮未对账/u)
+  assert.match(await deliveryTable.innerText(),/排班不符\s+2\s+5 \/ 0\s+¥0.1\s+4 \/ 5\s+¥0\s+2 \/ 5/u)
+  assert.match(await deliveryTable.innerText(),/超时\s+1\s+2 \/ 1\s+¥0.0000000001\s+2 \/ 2\s+—/u)
+  assert.match(await deliveryTable.innerText(),/待交付\s+1\s+0 \/ 0\s+—/u)
+  assert.match(await deliveryTable.innerText(),/结果未知/u)
+  deliveries={...sampleDeliveries,groups:[{...sampleDeliveries.groups[2],employeeId:'越权'}]}
+  await refreshDelivery.click()
+  await page.getByText(/交付数据暂不可用/u).waitFor()
+  assert.equal(await deliveryPanel.innerText(),'')
+  assert.ok(await fees.isVisible())
+  assert.ok(await input.isEnabled())
+  deliveries={...sampleDeliveries,groups:[]}
+  await refreshDelivery.click()
+  await page.getByText(/暂无文字协作/u).waitFor()
+  deliveries={...sampleDeliveries,groups:[{...sampleDeliveries.groups[4],outcomeCode:999}]}
+  await refreshDelivery.click()
+  await deliveryTable.getByText(/未知状态 999/u).waitFor()
+  assert.deepEqual(await deliveryMetrics.locator('strong').allTextContents(),['0','0','—','—'])
+  assert.match(await deliveryMetrics.innerText(),/无相关调用/u)
+  deliveries={...sampleDeliveries,groups:[{...sampleDeliveries.groups[4],outcomeCode:20,reasonCode:999,
+    estimateCount:0,estimatedCost:null,unestimatedRuns:1}]}
+  await refreshDelivery.click()
+  await deliveryTable.getByText(/未交付 · 未知状态 999/u).waitFor()
+  assert.deepEqual(await deliveryMetrics.locator('strong').allTextContents(),['0','1','—','—'])
+  assert.match(await deliveryMetrics.innerText(),/0 \/ 1 笔 · 1 轮缺估价/u)
+  deliveries=sampleDeliveries
+  await refreshDelivery.click()
+  await deliveryTable.getByText(/排班不符/u).waitFor()
   assert.equal(reads,1)
   const summary=await costPanel.locator('.metrics').innerText()
   assert.match(summary,/0\.00012168/u)
@@ -200,8 +246,18 @@ try {
   // 费用请求被撤权后整页清屏，不能保留刚才的汇总或设置。
   await page.locator('#username').waitFor()
   assert.equal(await costPanel.count(),0)
+  assert.equal(await deliveryPanel.count(),0)
+  signedIn=true
+  denyCosts=false
+  await page.goto('http://workspace.test/portal')
+  await deliveryTable.waitFor()
+  denyDeliveries=true
+  await refreshDelivery.click()
+  await page.locator('#username').waitFor()
+  assert.equal(await deliveryPanel.count(),0)
+  assert.equal(await input.count(),0)
   assert.deepEqual(unexpected,[])
-  console.log('独立管理页通过合成会话测试，已核对登录、双视口、运行统计、费用与用量、未知及零实付、撤权清屏、异常汇总、工具和记忆开关、预算、冲突、回执丢失和退出。')
+  console.log('独立管理页通过合成会话测试，已核对登录、双视口、运行统计、费用与用量、未交付原因与成本覆盖、未知及零实付、撤权清屏、异常汇总、工具和记忆开关、预算、冲突、回执丢失和退出。')
 } finally {
   await browser.close()
 }

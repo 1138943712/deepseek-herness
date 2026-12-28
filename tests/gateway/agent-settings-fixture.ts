@@ -25,3 +25,19 @@ export const sampleCosts={
       estimateCount:0,estimatedCost:null,failedEstimateCount:0,failedEstimatedCost:null,billedCount:0,cost:null},
   ],
 } as const
+
+/** 已交付轮次含异常调用，未交付轮次也可能每次调用都成功。待交付和未知各自计量。 */
+export const sampleDeliveries={
+  currency:'CNY',windowHours:24,groups:[
+    {outcomeCode:10,reasonCode:null,runs:2,calls:3,failedCalls:1,estimateCount:3,estimatedCost:'0.3000000000',
+      unestimatedRuns:0,billedCount:3,cost:'0.2000000000',unbilledRuns:0},
+    {outcomeCode:20,reasonCode:30,runs:2,calls:5,failedCalls:0,estimateCount:4,estimatedCost:'0.1000000000',
+      unestimatedRuns:1,billedCount:2,cost:'0.0000000000',unbilledRuns:2},
+    {outcomeCode:20,reasonCode:120,runs:1,calls:2,failedCalls:1,estimateCount:2,estimatedCost:'0.0000000001',
+      unestimatedRuns:0,billedCount:0,cost:null,unbilledRuns:1},
+    {outcomeCode:30,reasonCode:null,runs:1,calls:0,failedCalls:0,estimateCount:0,estimatedCost:null,
+      unestimatedRuns:0,billedCount:0,cost:null,unbilledRuns:0},
+    {outcomeCode:40,reasonCode:null,runs:1,calls:1,failedCalls:0,estimateCount:1,estimatedCost:'0.4000000000',
+      unestimatedRuns:0,billedCount:0,cost:null,unbilledRuns:1},
+  ],
+} as const

@@ -3,10 +3,11 @@ import { once } from 'node:events'
 import { request } from 'node:http'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { agentCostsPath, isAgentCosts, agentPolicyPath, agentOverviewPath, agentSettingsPath, defaultAgentPolicy, isAgentSettings,
+import { agentCostsPath, isAgentCosts, agentDeliveriesPath, isAgentDeliveries, deliveryReasonCodes, deliveryReasonLabels,
+  agentPolicyPath, agentOverviewPath, agentSettingsPath, defaultAgentPolicy, isAgentSettings, deliveryOutcomeCodes, deliveryOutcomeLabels,
   isAgentPolicy, isAgentOverview, agentPolicyRegistry } from '../../packages/contracts/agent-settings.ts'
 import { parseAgentPolicy } from '../../apps/gateway/agent-settings-runtime.ts'
-import { sampleCosts, sampleOverview } from './agent-settings-fixture.ts'
+import { sampleCosts, sampleDeliveries, sampleOverview } from './agent-settings-fixture.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths, pilotOrigin } from '../../packages/contracts/session.ts'
 import { createPortalServer } from '../../apps/gateway/entry.ts'
@@ -103,12 +104,45 @@ test('匿名费用契约区分实扣零和未知，拒绝重复汇总、金额�
     assert.ok(!isAgentCosts({...sampleCosts,...extra}))
 })
 
+test('v20 未交付原因、交付结果与 SQL 约束及中文注释逐码一致',()=>{
+  const sql=readFileSync('db/migrations/020-agent-delivery.sql','utf8')
+  const reasons=Object.values(deliveryReasonCodes)
+  const outcomes=Object.values(deliveryOutcomeCodes)
+  assert.deepEqual(sql.match(/CHECK\s*\(delivery_reason_code IN \(([\d,]+)\)\)/u)?.[1].split(',').map(Number),reasons)
+  const notes=sql.match(/COMMENT ON (?:COLUMN app\.agent_step_event\.delivery_reason_code|FUNCTION app\.agent_delivery_summary) [^;]+;/gu)
+  assert.ok(notes)
+  const rows=[...notes.join('').matchAll(/(\d+)=([^，。]+)/gu)].map(([,code,label])=>[Number(code),label])
+  const labels=Object.entries(deliveryReasonLabels).map(([code,label])=>[Number(code),label])
+  assert.deepEqual(rows,[...labels.slice(0,reasons.length),...outcomes.map(code=>[code,deliveryOutcomeLabels[code]]),...labels.slice(reasons.length)])
+})
+
+test('按整轮区分未交付和调用异常，校验主因、估价与实扣覆盖，禁止重复分组和身份字段',()=>{
+  assert.ok(isAgentDeliveries(sampleDeliveries))
+  assert.ok(isAgentDeliveries({...sampleDeliveries,groups:[]}))
+  const [delivered,failed,,,unknown]=sampleDeliveries.groups
+  const one=(fields:object)=>({...sampleDeliveries,groups:[{...failed,...fields}]})
+  for(const code of Object.values(deliveryReasonCodes)) assert.ok(deliveryReasonLabels[code])
+  for(const reasonCode of [...Object.keys(deliveryReasonLabels).map(Number),999]) assert.ok(isAgentDeliveries(one({reasonCode})))
+  assert.ok(isAgentDeliveries(one({outcomeCode:999,reasonCode:null})))
+  assert.ok(isAgentDeliveries(one({cost:'9007199254740993.1234567890'})))
+  for(const fields of [{employeeId:'101'},{prompt:'不可见'},{runId:42},{reasonCode:null},{reasonCode:'30'},
+    {reasonCode:0},{reasonCode:-10},{outcomeCode:0},{outcomeCode:'20'},{outcomeCode:10},{outcomeCode:30},
+    {outcomeCode:40},{runs:0},{runs:1.5},{runs:Number.MAX_SAFE_INTEGER+1},{calls:-1},{failedCalls:6},
+    {estimateCount:6},{estimateCount:0},{unestimatedRuns:2},{unestimatedRuns:0},{estimatedCost:null},
+    {estimatedCost:'1e-10'},{estimatedCost:'0.00000000001'},{billedCount:6},{billedCount:0},{cost:0},
+    {cost:'-0.01'},{cost:null},{unbilledRuns:3},{unbilledRuns:0}]) assert.ok(!isAgentDeliveries(one(fields)),JSON.stringify(fields))
+  for(const extra of [{employeeId:101},{windowHours:1},{currency:'USD'},{groups:null},{groups:[delivered,delivered]},
+    {groups:[failed,{...failed,runs:3}]},{groups:[{...unknown,cost:'0'}]}])
+    assert.ok(!isAgentDeliveries({...sampleDeliveries,...extra}))
+})
+
 test('仅回环入口识别独立 admin，回环登录不授予员工权限或局域网访问',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()})
   const audit:number[][]=[]
   const state={recoveryHours:24,configVersion:1}
   let policy=structuredClone(defaultAgentPolicy)
   let attempts=0
+  let deliveryReads=0
   const db:AdminStore={
     async verify(password){attempts++;return password==='test-fixture'},
     async audit(_id,action,outcome,reason){audit.push([action,outcome,reason??0])},
@@ -122,6 +156,10 @@ test('仅回环入口识别独立 admin，回环登录不授予员工权限或�
     async policy(){return {...policy,...state}},
     async overview(){return sampleOverview},
     async costs(){return sampleCosts},
+    async deliveries(){
+      deliveryReads++
+      return deliveryReads===1?sampleDeliveries:{...sampleDeliveries,employeeId:101}
+    },
     async savePolicy(_id,value) {
       if (state.configVersion!==value.configVersion) return
       state.configVersion++
@@ -195,7 +233,7 @@ test('仅回环入口识别独立 admin，回环登录不授予员工权限或�
   assert.deepEqual(next.data,{recoveryHours:48,configVersion:2})
   await local(agentSettingsPath,Reason.StaleVersion,cookie,user.csrf,{...change,recoveryHours:12},'PATCH')
   assert.deepEqual(state,next.data)
-  for (const path of [agentPolicyPath,agentOverviewPath,agentCostsPath]) {
+  for (const path of [agentPolicyPath,agentOverviewPath,agentCostsPath,agentDeliveriesPath]) {
     await remote(path,Reason.Unauthenticated,cookie,user.csrf)
     await local(path,Reason.Forbidden,cookie)
     await local(path+'?employeeId=101',Reason.InvalidField,cookie,user.csrf)
@@ -205,6 +243,12 @@ test('仅回环入口识别独立 admin，回环登录不授予员工权限或�
   assert.deepEqual((await local(agentCostsPath,200,cookie,user.csrf)).data,sampleCosts)
   await local(agentCostsPath,Reason.InvalidField,cookie,user.csrf,{},'POST')
   await local(agentCostsPath,Reason.InvalidField,cookie,user.csrf,undefined,'DELETE')
+  await local(agentDeliveriesPath,Reason.InvalidField,cookie,user.csrf,{},'POST')
+  await local(agentDeliveriesPath,Reason.InvalidField,cookie,user.csrf,undefined,'DELETE')
+  assert.equal(deliveryReads,0)
+  assert.deepEqual((await local(agentDeliveriesPath,200,cookie,user.csrf)).data,sampleDeliveries)
+  await local(agentDeliveriesPath,Reason.Unavailable,cookie,user.csrf)
+  assert.deepEqual(audit.at(-1),[AuditAction.Operations,AuditOutcome.Error,Reason.Unavailable])
   const latest={...policy,...state}
   assert.deepEqual((await local(agentPolicyPath,200,cookie,user.csrf)).data,latest)
   await local(agentPolicyPath,Reason.InvalidField,cookie,user.csrf,{...latest,model:'forged'},'PATCH')
@@ -216,6 +260,8 @@ test('仅回环入口识别独立 admin，回环登录不授予员工权限或�
   await local(authPaths.logout,200,cookie,user.csrf,undefined,'POST')
   await local(agentSettingsPath,Reason.Unauthenticated,cookie,user.csrf)
   await local(agentCostsPath,Reason.Unauthenticated,cookie,user.csrf)
+  await local(agentDeliveriesPath,Reason.Unauthenticated,cookie,user.csrf)
+  assert.equal(deliveryReads,2)
   assert.deepEqual(audit[0],[AuditAction.Login,AuditOutcome.Denied,Reason.Unauthenticated])
   assert.deepEqual(audit.at(-1),[AuditAction.Logout,AuditOutcome.Success,0])
 

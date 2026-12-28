@@ -1,13 +1,15 @@
 import {
   agentCostsPath, agentPriceLabels, agentRoleLabels, agentOverviewPath, agentPolicyPath, agentStepCodes, agentStepLabels, agentToolCodes, agentToolLabels,
-  isAgentCosts, isAgentOverview, isAgentPolicy, type AgentPolicy,
+  agentDeliveriesPath, deliveryOutcomeCodes, deliveryOutcomeLabels, deliveryReasonLabels,
+  isAgentCosts, isAgentDeliveries, isAgentOverview, isAgentPolicy, type AgentPolicy,
 } from '../../packages/contracts/agent-settings.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
-import { dashboardElements, renderDashboard, renderCosts } from './agent-settings-dashboard.ts'
+import { dashboardElements, renderDashboard, renderCosts, renderDeliveries } from './agent-settings-dashboard.ts'
 
 type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
 const params={
   costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
+  deliveries:agentDeliveriesPath,outcomes:deliveryOutcomeCodes,outcomeLabels:deliveryOutcomeLabels,reasons:deliveryReasonLabels,
   path:agentPolicyPath,overview:agentOverviewPath,stale:Reason.StaleVersion,
   steps:agentStepCodes,labels:agentStepLabels,codes:agentToolCodes,tools:agentToolLabels,
 }
@@ -72,8 +74,8 @@ caption{text-align:left;font-weight:600;font-size:14px;padding-bottom:6px}
 th,td{text-align:right;padding:7px;border-bottom:1px solid var(--line)}
 th{font-weight:500;color:var(--muted);background:#f5f7fb}
 td:first-child,th:first-child{text-align:left}
-#cost-dashboard .metrics strong{font-size:17px}
-#cost-dashboard th:first-child,#cost-dashboard td:first-child{position:sticky;left:0;background:white;box-shadow:1px 0 var(--line)}
+:is(#cost-dashboard,#delivery-dashboard) .metrics strong{font-size:17px}
+:is(#cost-dashboard,#delivery-dashboard) :is(th,td):first-child{position:sticky;left:0;background:white;box-shadow:1px 0 var(--line)}
 #cost-dashboard button+button{margin-left:6px}
 #cost-dashboard button[aria-pressed=true]{color:var(--blue);border-color:var(--blue);background:#f1f4ff}
 footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #17295008;border-radius:0 0 14px 14px}
@@ -99,13 +101,19 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </header>
 <main>
   <div class="row"><h1>Agent 管理</h1>
-    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#costs">调用费用</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#recovery">断点恢复</a></nav>
+    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#recovery">断点恢复</a></nav>
   </div>
   <article id="overview">
     <div class="row"><div><h2>运行概览</h2><p>最近七天 · 上海时间 · 全部工作区汇总</p></div>
       <button id="refresh" type="button" disabled>刷新统计</button></div>
     <p id="loading" role="status">正在加载统计…</p>
     <div id="dashboard"></div>
+  </article>
+  <article id="deliveries">
+    <div class="row"><div><h2>交付分析</h2><p>近 24 小时 · 文字协作 · 全部工作区 · 人民币元（CNY）</p></div>
+      <button id="delivery-refresh" type="button" disabled>刷新交付</button></div>
+    <p id="delivery-loading" role="status">正在加载交付数据…</p>
+    <div id="delivery-dashboard"></div>
   </article>
   <article id="costs">
     <div class="row"><div><h2>调用费用</h2><p>近 24 小时 · deepseek-flash · 全部工作区 · 人民币元（CNY）</p></div>
@@ -150,13 +158,15 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
   </form>
 </main>
 <script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},
-  ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()})</script>
+  ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()},
+  ${isAgentDeliveries.toString()},${renderDeliveries.toString()})</script>
 </body></html>`
 }
 
 function mountAdmin(
   config:typeof params,valid:typeof isAgentPolicy,validOverview:typeof isAgentOverview,render:typeof renderDashboard,
   validCosts:typeof isAgentCosts,renderFees:typeof renderCosts,create:typeof dashboardElements,
+  validDeliveries:typeof isAgentDeliveries,renderResults:typeof renderDeliveries,
 ) {
   function get<T extends HTMLElement>(id:string, type:new()=>T) {
     const el = document.getElementById(id)
@@ -174,14 +184,21 @@ function mountAdmin(
   const refresh=get('refresh',HTMLButtonElement)
   const dashboard=get('dashboard',HTMLElement)
   const loading=get('loading',HTMLElement)
-  const costRefresh=get('cost-refresh',HTMLButtonElement)
-  const costDashboard=get('cost-dashboard',HTMLElement)
-  const costLoading=get('cost-loading',HTMLElement)
   const memory=get('memoryEnabled',HTMLInputElement)
   const numbers:NumericField[]=['maxSteps','budgetMs','requestTimeoutMs','maxTokens','maxCorrections','maxReplans','readRetries','recoveryHours']
   const tools=Object.keys(config.codes)
   const input=(name:string)=>get(name,HTMLInputElement)
   const session = new AbortController()
+  const costs=summary('cost',config.costs,'费用','近 24 小时暂无模型调用。',(root,data)=>{
+    if (!validCosts(data)) throw Error()
+    if (data.groups.length) renderFees(root,data,config.roles,config.prices,create)
+    return data.groups.length
+  })
+  const deliveries=summary('delivery',config.deliveries,'交付数据','近 24 小时暂无文字协作。',(root,data)=>{
+    if (!validDeliveries(data,config.outcomes)) throw Error()
+    if (data.groups.length) renderResults(root,data,config.outcomes,config.outcomeLabels,config.reasons,create)
+    return data.groups.length
+  })
   const channel = new BroadcastChannel('dsh-portal')
   let csrf=''
   let saved:AgentPolicy|undefined
@@ -224,9 +241,6 @@ function mountAdmin(
     feedback.textContent=''
     dashboard.replaceChildren()
     refresh.disabled=true
-    costDashboard.replaceChildren()
-    costRefresh.disabled=true
-    costLoading.textContent=''
     loading.textContent=''
     update()
   }
@@ -271,22 +285,34 @@ function mountAdmin(
       }
     } finally {refresh.disabled=session.signal.aborted}
   }
-  async function costs() {
-    if (!csrf || session.signal.aborted) return
-    costRefresh.disabled=true
-    costLoading.textContent='正在加载费用…'
-    try {
-      const data=await request(config.costs)
-      if (!validCosts(data)) throw Error()
-      costDashboard.replaceChildren()
-      if (data.groups.length) renderFees(costDashboard,data,config.roles,config.prices,create)
-      costLoading.textContent=data.groups.length?'':'近 24 小时暂无模型调用。'
-    } catch {
-      if (!session.signal.aborted) {
-        costDashboard.replaceChildren()
-        costLoading.textContent='费用暂不可用，请稍后刷新。'
-      }
-    } finally {costRefresh.disabled=session.signal.aborted}
+  function summary(id:string,url:string,label:string,empty:string,show:(root:HTMLElement,data:unknown)=>number) {
+    const button=get(id+'-refresh',HTMLButtonElement)
+    const root=get(id+'-dashboard',HTMLElement)
+    const status=get(id+'-loading',HTMLElement)
+    function reset() {
+      root.replaceChildren()
+      button.disabled=true
+      status.textContent=''
+    }
+    session.signal.addEventListener('abort',reset,{once:true})
+    async function load() {
+      if (!csrf || session.signal.aborted) return
+      button.disabled=true
+      status.textContent='正在加载'+label+'…'
+      try {
+        const data=await request(url)
+        if (session.signal.aborted) return
+        root.replaceChildren()
+        status.textContent=show(root,data)?'':empty
+      } catch {
+        if (!session.signal.aborted) {
+          reset()
+          status.textContent=label+'暂不可用，请稍后刷新。'
+        }
+      } finally {button.disabled=session.signal.aborted}
+    }
+    button.onclick=()=>void load()
+    return load
   }
   function display(value:unknown,keepDraft=false) {
     if (!valid(value,config.codes)) throw Error()
@@ -342,7 +368,7 @@ function mountAdmin(
           typeof data.csrf!=='string' || !data.csrf || csrf && csrf!==data.csrf) return leave()
       if (!csrf) {
         csrf=data.csrf
-        await Promise.all([change(false),overview(),costs()])
+        await Promise.all([change(false),overview(),costs(),deliveries()])
       }
     } catch {
       if (!session.signal.aborted) {
@@ -353,7 +379,6 @@ function mountAdmin(
   }
   form.oninput=()=>{update();if(saved && !busy)note(edits()?'有未保存的修改。':'设置适用于全部员工工作区。')}
   refresh.onclick=()=>void overview()
-  costRefresh.onclick=()=>void costs()
   reload.onclick=()=>void change(false)
   form.onsubmit=event=>{event.preventDefault();if(!save.disabled)void change(true)}
   logout.onclick=async()=>{

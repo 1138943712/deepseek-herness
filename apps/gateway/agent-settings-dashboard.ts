@@ -1,6 +1,7 @@
-import type { agentStepCodes, AgentDay, AgentCosts, AgentCostGroup } from '../../packages/contracts/agent-settings.ts'
+import type { agentStepCodes, AgentDay, AgentCosts, AgentCostGroup, AgentDeliveries, AgentDeliveryGroup,
+  deliveryOutcomeCodes } from '../../packages/contracts/agent-settings.ts'
 
-/** 两个独立的管理汇总共用 DOM 构造，所有内容只渲染为文本。 */
+/** 独立管理汇总共用 DOM 构造，所有内容只渲染为文本。 */
 export function dashboardElements(root:HTMLElement) {
   const number=(n:number|bigint|null)=>n===null?'—':n.toLocaleString('zh-CN')
   function element<K extends keyof HTMLElementTagNameMap>(name:K,parent:HTMLElement,text='') {
@@ -32,7 +33,20 @@ export function dashboardElements(root:HTMLElement) {
     element('strong',cell,value)
     element('p',cell,note)
   }
-  return {number,element,table,metric}
+  // 单笔与整轮费用统一放大 10^10 后用整数加总。保留实扣零，全未知时显示横线。
+  function units(value:string) {
+    const [whole,fraction='']=value.split('.')
+    return BigInt(whole+fraction.padEnd(10,'0'))
+  }
+  function money(values:(string|null)[]) {
+    let total:bigint|null=null
+    for (const value of values) if (value!==null) total=(total??0n)+units(value)
+    if (total===null) return '—'
+    const digits=total.toString().padStart(11,'0')
+    const fraction=digits.slice(-10).replace(/0+$/u,'')
+    return '¥'+digits.slice(0,-10)+(fraction?'.'+fraction:'')
+  }
+  return {number,element,table,metric,money}
 }
 
 export function renderDashboard(
@@ -92,30 +106,14 @@ export function renderDashboard(
   render(today)
 }
 
-/** 估价和实扣各自汇总已知记录，金额统一放大 10^10 后用整数加总，保留确认的零。 */
+/** 估价和实扣各自汇总已知记录。 */
 export function renderCosts(
   root:HTMLElement,data:AgentCosts,roles:Record<number,string>,prices:Record<number,string>,create:typeof dashboardElements,
 ) {
-  const {number,element,table,metric}=create(root)
+  const {number,element,table,metric,money}=create(root)
   const groups=data.groups
-  function units(value:string|null) {
-    if (value===null) return null
-    const [whole,fraction='']=value.split('.')
-    return BigInt(whole+fraction.padEnd(10,'0'))
-  }
-  function yuan(value:bigint|null) {
-    if (value===null) return '—'
-    const digits=value.toString().padStart(11,'0')
-    const fraction=digits.slice(-10).replace(/0+$/u,'')
-    return '¥'+digits.slice(0,-10)+(fraction?'.'+fraction:'')
-  }
   function amount(key:'estimatedCost'|'failedEstimatedCost'|'cost') {
-    let total:bigint|null=null
-    for (const r of groups) {
-      const value=units(r[key])
-      if (value!==null) total=(total??0n)+value
-    }
-    return yuan(total)
+    return money(groups.map(r=>r[key]))
   }
   function count(read:(r:AgentCostGroup)=>number) {
     return number(groups.reduce((total,r)=>total+BigInt(read(r)),0n))
@@ -140,7 +138,7 @@ export function renderCosts(
       if (usage) return [role,price,number(r.inputTokens),number(r.outputTokens),number(r.cacheHitTokens),
         number(r.cacheMissTokens),number(r.calls-r.usageCount)+' / '+number(r.calls-r.cacheCount)]
       return [role,price,number(r.calls),[r.completed,r.failed,r.pending].map(number).join(' / '),
-        yuan(units(r.estimatedCost)),yuan(units(r.failedEstimatedCost)),yuan(units(r.cost)),
+        money([r.estimatedCost]),money([r.failedEstimatedCost]),money([r.cost]),
         number(r.calls-r.estimateCount)+' / '+number(r.calls-r.billedCount)]
     })
     table(output,usage?'按角色查看用量':'按角色查看费用',['角色 / 模板','价格版本',...columns],rows)
@@ -150,4 +148,37 @@ export function renderCosts(
   fees.onclick=()=>show(false)
   tokens.onclick=()=>show(true)
   show(false)
+}
+
+/** 按轮次主因汇总。已交付中也可能有失败调用，不能把调用异常数等同于未交付轮数。 */
+export function renderDeliveries(
+  root:HTMLElement,data:AgentDeliveries,codes:typeof deliveryOutcomeCodes,
+  outcomes:Record<number,string>,reasons:Record<number,string>,create:typeof dashboardElements,
+) {
+  const {number,element,table,metric,money}=create(root)
+  const groups=data.groups
+  const undelivered=groups.filter(group=>group.outcomeCode===codes.undelivered)
+  function count(rows:readonly AgentDeliveryGroup[],field:'runs'|'calls'|'failedCalls'|'estimateCount'|'billedCount'|'unestimatedRuns'|'unbilledRuns') {
+    return number(rows.reduce((total,row)=>total+BigInt(row[field]),0n))
+  }
+  const runs=(code:number)=>count(groups.filter(group=>group.outcomeCode===code),'runs')
+  const calls=count(undelivered,'calls')
+  const hasCalls=undelivered.some(row=>row.calls>0)
+  metric('成稿交付（轮）',runs(codes.delivered),'共 '+count(groups,'runs')+' 轮 · 待交付 '+runs(codes.pending)+' · 结果未知 '+runs(codes.unknown))
+  metric('未交付（轮）',count(undelivered,'runs'),calls+' 笔调用 · '+count(undelivered,'failedCalls')+' 笔模型异常')
+  metric('未交付已知估价',money(undelivered.map(row=>row.estimatedCost)),
+    hasCalls?count(undelivered,'estimateCount')+' / '+calls+' 笔 · '+count(undelivered,'unestimatedRuns')+' 轮缺估价':'无相关调用')
+  metric('未交付已对账实扣',money(undelivered.map(row=>row.cost)),
+    hasCalls?count(undelivered,'billedCount')+' / '+calls+' 笔 · '+count(undelivered,'unbilledRuns')+' 轮未对账':'无相关调用')
+  const rows=groups.map(row=>{
+    const result=outcomes[row.outcomeCode]??'未知状态 '+row.outcomeCode
+    const reason=row.reasonCode===null?'':(reasons[row.reasonCode]??'未知状态 '+row.reasonCode)
+    const coverage=(n:number)=>row.calls?number(n)+' / '+number(row.calls):'—'
+    return [reason?result+' · '+reason:result,number(row.runs),number(row.calls)+' / '+number(row.failedCalls),
+      money([row.estimatedCost]),coverage(row.estimateCount),money([row.cost]),coverage(row.billedCount),
+      number(row.unestimatedRuns)+' / '+number(row.unbilledRuns)]
+  })
+  table(root,'交付结果与未交付原因',['结果 / 主因','轮数','调用 / 异常','已知估价','估价覆盖','已对账实扣','对账覆盖','缺估价 / 未对账轮数'],rows)
+  element('p',root,'每轮按首次登记时间统计，未交付只记一个主因，含需要澄清的任务。费用包含整轮调用，模型异常计在对应轮次内。')
+  element('p',root,'覆盖按已知笔数 / 全部调用计算。任一笔金额未知即记为该轮不全。横线表示无已知金额或无调用。')
 }

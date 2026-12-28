@@ -33,6 +33,10 @@ export const agentStepCodes = {
   constraints_saved:260, quality_pass:270, quality_repair:280, quality_clarify:290,
 } as const
 export type AgentStepKind = keyof typeof agentStepCodes
+/** 答案校验以澄清结束时，记录一个主因，不存原文。 */
+export const deliveryReasonCodes = {
+  clarify:10,budget:20,schedule:30,length:40,name:50,other:60,structure:70,
+} as const
 export const agentToolLabels:Record<number,string> = {
   10:'列出个人偏好',20:'查看偏好详情',30:'列出最近图片',40:'查看图片状态',50:'数值计算',60:'数据汇总',
   70:'数据对比',80:'查找重复',90:'排序筛选',100:'读取任务上下文',110:'核验结果',120:'生成表格',
@@ -223,6 +227,70 @@ export function isAgentCosts(value:unknown):value is AgentCosts {
       const known=r.cacheHitTokens+r.cacheMissTokens
       if(known>r.inputTokens || r.cacheCount===closed && known!==r.inputTokens) return false
     }
+  }
+  return true
+}
+
+/** 仅回环管理员会话及 CSRF 可 GET，无参数、无副作用，可重试。按文字协作每轮首次登记统计近 24 小时。 */
+export const agentDeliveriesPath=agentSettingsPath+'/deliveries'
+export const deliveryOutcomeCodes={delivered:10,undelivered:20,pending:30,unknown:40} as const
+export const deliveryOutcomeLabels:Record<number,string>={
+  10:'成稿交付',20:'未交付',30:'处理中或待交付',40:'结果未知',
+}
+/** 10 至 70 为校验澄清主因。其余仅在只读统计中按整轮结果归类，不写回步骤。 */
+export const deliveryReasonLabels:Record<number,string>={
+  10:'模型请求澄清',20:'预算不符',30:'排班不符',40:'篇幅不符',50:'名称不符',60:'格式或其他约束',
+  70:'结构化结果不完整',80:'取消',90:'过期',100:'版本失效',110:'模型输出异常',120:'超时',
+  130:'服务不可用',140:'预算耗尽',150:'其他失败或待核实',160:'旧版澄清或拦截',
+}
+export interface AgentDeliveryGroup {
+  outcomeCode:number
+  /** 仅未交付有一个主因。其余为 null。 */
+  reasonCode:number|null
+  runs:number
+  calls:number
+  failedCalls:number
+  /** 估价与实扣按调用分别累计，金额为人民币元。无已知调用金额时返回 null。 */
+  estimateCount:number
+  estimatedCost:string|null
+  billedCount:number
+  cost:string|null
+  /** 至少有一笔调用缺估价或实扣的轮数。无模型调用的轮次不算缺账。 */
+  unestimatedRuns:number
+  unbilledRuns:number
+}
+export interface AgentDeliveries {
+  currency:'CNY'
+  windowHours:24
+  groups:readonly AgentDeliveryGroup[]
+}
+
+/** 网关响应前与管理页展示前共用。未知读码保留原值，不能将结果未知的轮次计为未交付。 */
+export function isAgentDeliveries(value:unknown,outcomes:typeof deliveryOutcomeCodes=deliveryOutcomeCodes):value is AgentDeliveries {
+  function record(row:unknown,n:number):row is Record<string,unknown> {
+    return !!row && typeof row==='object' && !Array.isArray(row) && Object.keys(row).length===n
+  }
+  function count(n:unknown):n is number {return typeof n==='number' && Number.isSafeInteger(n) && n>=0}
+  function code(n:unknown):n is number {return count(n) && n>0 && n<=32767}
+  function amount(runs:number,calls:number,known:unknown,money:unknown,incomplete:unknown) {
+    if (!count(known) || known>calls || !count(incomplete) || incomplete>Math.min(runs,calls-known) ||
+        (incomplete===0)!==(known===calls)) return false
+    return known===0 ? money===null : typeof money==='string' && /^(?:0|[1-9]\d{0,25})(?:\.\d{1,10})?$/u.test(money)
+  }
+  if (!record(value,3) || value.currency!=='CNY' || value.windowHours!==24 ||
+      !Array.isArray(value.groups) || value.groups.length>512) return false
+  const seen=new Set<string>()
+  for(const r of value.groups) {
+    if (!record(r,11) || !code(r.outcomeCode) || r.reasonCode!==null && !code(r.reasonCode) ||
+        !count(r.runs) || !r.runs || !count(r.calls) || !count(r.failedCalls) || r.failedCalls>r.calls ||
+        !amount(r.runs,r.calls,r.estimateCount,r.estimatedCost,r.unestimatedRuns) ||
+        !amount(r.runs,r.calls,r.billedCount,r.cost,r.unbilledRuns)) return false
+    if (r.outcomeCode===outcomes.undelivered && r.reasonCode===null ||
+        (r.outcomeCode===outcomes.delivered || r.outcomeCode===outcomes.pending || r.outcomeCode===outcomes.unknown) &&
+        r.reasonCode!==null) return false
+    const key=r.outcomeCode+'/'+r.reasonCode
+    if (seen.has(key)) return false
+    seen.add(key)
   }
   return true
 }

@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Pool } from 'pg'
 import {
-  agentCostsPath, agentOverviewPath, agentPolicyPath, agentSettingsPath, agentToolCodes,
-  isAgentCosts, isAgentOverview, isAgentPolicy, isAgentSettings, type AgentPolicy, type AgentSettings,
+  agentCostsPath, agentDeliveriesPath, agentOverviewPath, agentPolicyPath, agentSettingsPath, agentToolCodes,
+  isAgentCosts, isAgentDeliveries, isAgentOverview, isAgentPolicy, isAgentSettings, type AgentPolicy, type AgentSettings,
 } from '../../packages/contracts/agent-settings.ts'
 import { parseAgentPolicy } from './agent-settings-runtime.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
@@ -61,6 +61,10 @@ export function adminStore() {
       const data={currency:'CNY',windowHours:24,groups:result.rows[0]?.costs}
       if (!isAgentCosts(data)) throw Error('费用汇总格式异常')
       return data
+    },
+    async deliveries() {
+      const result=await pool.query<{groups:unknown}>('SELECT app.agent_delivery_summary() AS groups')
+      return {currency:'CNY',windowHours:24,groups:result.rows[0]?.groups}
     },
     async overview() {
       const result=await pool.query<{days:unknown}>('SELECT app.agent_overview() AS days')
@@ -125,8 +129,10 @@ export function adminSessions(store:AdminStore) {
     try {
       const policy=url.pathname===agentPolicyPath
       const costs=url.pathname===agentCostsPath
+      const deliveries=url.pathname===agentDeliveriesPath
       const overview=url.pathname===agentOverviewPath
-      if (url.pathname!==agentSettingsPath && !policy && !overview && !costs && !closing) throw new Rejected(Reason.Forbidden)
+      const readOnly=overview || costs || deliveries
+      if (url.pathname!==agentSettingsPath && !policy && !readOnly && !closing) throw new Rejected(Reason.Forbidden)
       if (req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
       if (url.search) throw new Rejected(Reason.InvalidField)
       if (closing) {
@@ -136,18 +142,20 @@ export function adminSessions(store:AdminStore) {
         await store.audit(id,AuditAction.Logout,AuditOutcome.Success,null)
         return reply(res,null,'已退出登录')
       }
-      if (req.method!=='GET' && (req.method!=='PATCH' || overview || costs)) throw new Rejected(Reason.InvalidField)
+      if (req.method!=='GET' && (req.method!=='PATCH' || readOnly)) throw new Rejected(Reason.InvalidField)
       if (req.method==='GET' && (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)))
         throw new Rejected(Reason.InvalidField)
       const change = req.method==='PATCH' ? await readInput(req) : undefined
       if (req.method==='PATCH' && !(policy?isAgentPolicy(change):isAgentSettings(change))) throw new Rejected(Reason.InvalidField)
       if (!valid(session)) throw new Rejected()
       session.lastUsed = Date.now()
-      const result = costs ? await store.costs()
+      const result = deliveries ? await store.deliveries()
+        : costs ? await store.costs()
         : overview ? await store.overview()
         : policy ? (isAgentPolicy(change) ? await store.savePolicy(id,change) : await store.policy())
           : isAgentSettings(change) ? await store.save(id,change) : await store.read()
       if (!valid(session)) throw new Rejected()
+      if (deliveries && !isAgentDeliveries(result)) throw Error('交付汇总格式异常')
       if (!result) return reply(res,null,'配置已更新，请核对最新设置',Reason.StaleVersion)
       reply(res,result,change?'设置已保存':'查询成功')
     } catch (error) {
