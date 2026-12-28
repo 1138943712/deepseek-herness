@@ -84,6 +84,9 @@ test('普通任务关键词未命中，DeepSeek 看本轮列表后选择详情�
       } else {
         assert.equal(body.tools,undefined)
         assert.equal(JSON.parse(last.content).rule,order.ruleText)
+        assert.match(body.messages[0].content,/已核实的偏好 index 为 \[1\]/u)
+        assert.ok(body.messages[0].content.includes('"applied":[1]'))
+        assert.doesNotMatch(body.messages[0].content,/已核实的偏好 index 为 \[1,2\]/u)
       }
     }
     const next=step===1?call('list',preferenceList,'{"topic":"order"}')

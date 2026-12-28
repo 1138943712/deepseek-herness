@@ -6,7 +6,7 @@ import { chatTools, maxChatSteps, proposedCalls, toolRequest, type ToolContext, 
 import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
-export const chatTemplateVersion = 15
+export const chatTemplateVersion = 16
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
 type Context = ToolContext & { imageTools?:readonly ImageTool[]; references?:number }
@@ -57,7 +57,14 @@ export async function completeChat(key: string, question: string, rules: string[
   const messages = [{ role: 'system', content: system + '\n本轮适用偏好 ' + JSON.stringify(rules) }]
   const trace = context?.messages
   if (context?.memory) {
+    const {supplied,inquiry}=context.memory
     messages[0].content += '\n' + preferences
+    if (!inquiry && supplied.length) {
+      const indexes=JSON.stringify(supplied)
+      messages[0].content += '\n已核实的偏好 index 为 '+indexes+
+        '。若采用了全部这些偏好，输出示例 '+JSON.stringify({action:'chat',answer:'给用户的完整文字回答',applied:supplied})+
+        '。只允许 action、answer、applied 三个字段。answer 是一个字符串，applied 是数字数组，仅填实际采用的 index，不得使用主题名、版本号、对象或字符串序号。'
+    }
   } else if (trace?.length) {
     messages[0].content = followUp
   } else if (context?.follow) {
