@@ -7,7 +7,7 @@ import {sha256} from './image-builder.ts'
 
 export interface Job {
   employee_id:string; task_id:string; execution_id:string; auth_version:number; version_no:number
-  request_scope_code: number|null; aspect_ratio_code?:number
+  request_scope_code: number|null; aspect_ratio_code?:number; recovery?:boolean
   stage_code:10|20|30|40; execution_mode_code:10|20; input_type_code:10|20
   reference_asset_id:string|null; reference_sha256:string|null; request_text:string|null
   event_key:string; session_key:string; fingerprint:string; poll_count:number; archive_count:number
@@ -20,19 +20,29 @@ export const identity=(job:Job)=>[job.employee_id,job.task_id,job.execution_id]
 const held='employee_id=$1 AND task_id=$2 AND execution_id=$3 AND lease_until>clock_timestamp()'
 
 /** 只有数据库时钟决定领取权。20 的过期执行只能核对，不能再次获得提交权。 */
-export function claim(store:Store) {
+export function claim(store:Store,immediateMockRecovery=false) {
   return store.reconcile(async(db,who,active)=>{
     const leased=await db.query<Job>(`WITH candidate AS (
-      SELECT task_id,version_no FROM app.image_task t WHERE employee_id=$1 AND frozen_at IS NULL
+      SELECT task_id,version_no,(stage_code=40 AND next_at IS NULL) AS recovery FROM app.image_task t WHERE employee_id=$1 AND frozen_at IS NULL
         AND ((stage_code=10 AND $2 AND auth_version=$3) OR stage_code IN(20,30,40))
         AND (lease_until IS NULL OR lease_until<=clock_timestamp())
-        AND (next_at<=clock_timestamp() OR (stage_code=30 AND result_code=30 AND next_at IS NULL
+        AND (next_at<=clock_timestamp() OR
+          (stage_code=40 AND next_at IS NULL AND $2 AND auth_version=$3 AND archive_count>=6
+            AND archive_recovery_count<3 AND created_at>clock_timestamp()-interval '90 minutes'
+            AND (($5 AND execution_mode_code=10) OR updated_at<=clock_timestamp()-
+              CASE archive_recovery_count WHEN 0 THEN interval '30 seconds'
+                WHEN 1 THEN interval '2 minutes' ELSE interval '5 minutes' END)
+            AND EXISTS (SELECT 1 FROM app.image_attempt a JOIN app.image_evidence e USING(employee_id,attempt_id)
+              WHERE a.employee_id=$1 AND a.task_id=t.task_id GROUP BY a.provider_task_id
+              HAVING count(*)=1 AND min(e.provider_task_id)=a.provider_task_id))
+          OR (stage_code=30 AND result_code=30 AND next_at IS NULL
           AND EXISTS (SELECT 1 FROM app.image_attempt a JOIN app.image_evidence e USING(employee_id,attempt_id)
             WHERE a.employee_id=$1 AND a.task_id=t.task_id AND a.provider_task_id IS NULL AND e.created_at>t.updated_at)))
       ORDER BY next_at,task_id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      UPDATE app.image_task t SET execution_id=$4,lease_until=clock_timestamp()+interval '90 seconds'
-      FROM candidate c WHERE t.employee_id=$1 AND t.task_id=c.task_id AND t.version_no=c.version_no RETURNING t.*`,
-    [who.employeeId,active,who.version,randomUUID()])
+      UPDATE app.image_task t SET execution_id=$4,
+        archive_recovery_count=t.archive_recovery_count+c.recovery::int,lease_until=clock_timestamp()+interval '90 seconds'
+      FROM candidate c WHERE t.employee_id=$1 AND t.task_id=c.task_id AND t.version_no=c.version_no RETURNING t.*,c.recovery`,
+    [who.employeeId,active,who.version,randomUUID(),immediateMockRecovery])
     return leased.rows[0]
   })
 }

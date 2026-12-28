@@ -359,13 +359,26 @@ async function referenceFlow(a: Account,b: Account) {
     [b.binding.employeeId,id]))
   assert.deepEqual(await status(),{status:'模拟生图 · 归档暂停',reason:'图片已生成，下载中断，等待补归档'})
   assert.equal(await resumeArchive(a.store,id,recovery),false)
+  assert.equal(await runNext(b.store,recovery),false)
+  mock.script.download=async()=>{throw Error('合成原单仍然中断')}
+  const auto={...recovery,immediateMockRecovery:true}
+  for(let i=1;i<=3;i++) {
+    assert.equal(await runNext(b.store,auto),true)
+    const state=await b.store.transaction(b.binding,db=>db.query(
+      'SELECT stage_code,archive_recovery_count FROM app.image_task WHERE employee_id=$1 AND task_id=$2',
+      [b.binding.employeeId,id]))
+    assert.deepEqual(state.rows,[{stage_code:40,archive_recovery_count:i}])
+    assert.equal(mock.submitted.length,1)
+  }
+  assert.equal(await runNext(b.store,auto),false)
+  mock.script.download=async()=>mock.file
   const attempts=await Promise.all([resumeArchive(b.store,id,recovery),resumeArchive(b.store,id,recovery)])
   assert.equal(attempts.filter(Boolean).length,1)
   assert.equal(await resumeArchive(b.store,id,recovery),false)
   assert.equal(mock.submitted.length,1)
   const asset = await success(b,id,mock)
   assert.deepEqual(await status(),{status:'模拟生图 · 已生成并归档'})
-  assert.equal(mock.downloaded.length,3)
+  assert.equal(mock.downloaded.length,6)
   await assert.rejects(a.store.transaction(a.binding,db=>find(db,a.binding.employeeId,'asset_id',asset.assetId)),
     {code:Reason.NotFound})
   stage = '普通对话经网关连续查询本人图片'

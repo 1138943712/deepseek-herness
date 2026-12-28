@@ -21,7 +21,10 @@ import {originalRatio,type Selection} from './image-selection.ts'
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
   ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
   ' CASE WHEN t.stage_code=40 AND t.next_at IS NULL AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())'+
-  ' THEN true END AS "archivePaused",'+
+  ' AND NOT (t.execution_mode_code=20 AND t.archive_count>=6 AND t.archive_recovery_count<3 AND t.frozen_at IS NULL'+
+  " AND t.created_at>clock_timestamp()-interval '90 minutes' AND a.provider_task_id IS NOT NULL"+
+  ' AND (SELECT count(*)=1 AND min(e.provider_task_id)=a.provider_task_id FROM app.image_evidence e'+
+  ' WHERE e.employee_id=t.employee_id AND e.attempt_id=a.attempt_id)) THEN true END AS "archivePaused",'+
   ' CASE WHEN a.provider_task_id IS NULL AND NOT EXISTS (SELECT 1 FROM app.image_evidence e'+
   ' WHERE e.employee_id=a.employee_id AND e.attempt_id=a.attempt_id) THEN t.reviewed_at END AS "reviewedAt",'+
   ' t.failure_code AS "failureCode", t.output_asset_id::text AS "assetId", f.public_id AS "publicId",'+

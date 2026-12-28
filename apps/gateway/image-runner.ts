@@ -29,6 +29,8 @@ interface Provider {
 }
 interface Options {
   root:string; policy:()=>ImagePolicy; mock:Provider; chatKey?:string
+  /** 只用于无外网模拟演练，数据库额外校验执行模式。 */
+  immediateMockRecovery?:boolean
   optimize?:typeof optimizePrompt; analyze?:typeof analyzeImage
 }
 const stub:Provider={
@@ -305,10 +307,10 @@ export async function resumeArchive(store:Store,taskId:string,options:Options=de
   return true
 }
 export async function runNext(store:Store,options:Options=defaults) {
-  const job=await claim(store)
+  const job=await claim(store,options.immediateMockRecovery)
   if(!job) return false
   if(job.stage_code===10) await submit(store,job,options)
-  else await recover(store,job,options)
+  else await recover(store,job,options,job.recovery)
   return true
 }
 export function startImages(store:Store) {
