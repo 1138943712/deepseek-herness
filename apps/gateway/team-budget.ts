@@ -1,5 +1,6 @@
 import { amount } from './task-data-decimal.ts'
-import { parseScalar } from './task-input-rows.ts'
+import { parseScalar, validLabel } from './task-input-rows.ts'
+import { budgetScope, scopeConflict } from './team-budget-scope.ts'
 
 const integer=String.raw`(?:\d{1,18}|[零一二三四五六七八九十百千两]{1,8})`
 const numeral=String.raw`(?:\d{1,18}(?:\.\d{1,8})?|[零一二三四五六七八九十百千两]{1,8})`
@@ -92,6 +93,40 @@ export function requirements(source:string) {
   return {ceiling,expected,requireTotal}
 }
 
+type Item={label:string;value:bigint}
+
+// 仅接收独立分项，不能把未识别的单价、旧报价、条件金额等从预算中悄悄丢掉。
+export function fixedItems(source:string,ceiling:bigint) {
+  const items:Item[]=[]
+  let caps=0
+  for(const part of source.split(/[,;。!?、\n+]|(?<=元)[及与和]/u)) {
+    const matches=[...part.matchAll(currency)]
+    if(!matches.length) {
+      if(!part.includes(':') && /(?:\d+(?:\.\d+)?|[零一二三四五六七八九十百千两]+)$/u.test(part) ||
+        /(?:费用?|价格|成本|金额)(?:待定|不明|未知)|[¥元角]/u.test(part) && /[-\d¥]/u.test(part)) return
+      continue
+    }
+    if(matches.length!==1) return
+    const [match]=matches
+    const value=yuan(match)
+    if(value===undefined) return
+    if(requirements(part).ceiling!==undefined) {
+      if(++caps>1 || value!==ceiling) return
+      continue
+    }
+    const label=part.slice(0,match.index).replace(/:$/u,'').split(':').at(-1)
+      ?.replace(/^(?:已知|其中|固定|已定|另有|另|含|包括|已确定|已给定|分别为)/u,'')
+      .replace(/^(?:[一二三四五六七八1-8]项)?(?:开支|支出|费用|明细)(?:为|含|有|包括)/u,'')
+      .replace(/(?:人民币|为|是|需|计|花费)$/u,'')
+    if(!label || !validLabel(label) || !/^[\p{Script=Han}a-zA-Z]{1,16}$/u.test(label) ||
+      /合计|总计|共计|预算|经费|总额|上限|结余|余款|备选|原价|去年|每|或者|若|如果|至少|最多|另计|不超|约为?|定金/u.test(label) ||
+      !/^(?:整|不变|固定|不可调整|不得调整|不得更改)?$/u.test(part.slice(match.index+match[0].length)) ||
+      items.some(item=>item.label===label)) return
+    items.push({label,value})
+  }
+  if(caps===1) return items
+}
+
 // 金额列标题明确“元”时才为裸数字补单位，数量和单价不作为独立开支。
 function budgetLines(text:string) {
   let column=-1
@@ -113,6 +148,7 @@ const exclude=/原价|余额|剩|余款|结余|尚余|节省|节约|差额|不�
 
 function charges(answer:string) {
   const items:bigint[]=[],totals:bigint[]=[],budgets:bigint[]=[]
+  const labels:string[]=[]
   let alternate=false
   for(const line of budgetLines(answer)) {
     for(const sentence of line.split(/[。;!?]/u)) {
@@ -135,12 +171,16 @@ function charges(answer:string) {
           const total=totalLabel.test(label.replace(/[0-9.+*=×]{1,128}=$/u,'='))
           if(total || label==='=' && clause.includes('+')) totals.push(value)
           else if(/^(?:计划|本次|活动|本次活动|总|整体)?(?:预算|经费)(?:为|是|:)?$/u.test(label)) budgets.push(value)
-          else items.push(value)
+          else {
+            items.push(value)
+            labels.push(label.replace(/^(?:建议|已列|实际|计划|预算|[一二三四五六七八两1-8][项笔])?(?:开支|支出|费用|明细|预算):/u,'')
+              .replace(/(?:费用为|人民币|为|计|是|:|=)$/u,'').replace(/^\+/u,''))
+          }
         }
       }
     }
   }
-  return {items,totals,budgets}
+  return {items,totals,budgets,labels}
 }
 
 /** 仅核对本轮原话和待交付稿，不读取历史或调用工具。问题码不携带原文或金额。 */
@@ -148,14 +188,20 @@ export function budgetIssues(question:string,answer:string):string[] {
   const source=unquoted(question)
   const issues:string[]=[]
   const {ceiling,expected,requireTotal}=requirements(source)
-  if(ceiling!==undefined || expected) {
-    const {items,totals,budgets}=charges(compact(visible(answer)))
+  const scope=budgetScope(source)
+  const restricted=/预算|费用|开支|支出|经费|禁购|购买|采购/u.test(source) && (scope.labels || scope.forbidden.length || scope.uncertain)
+  if(ceiling!==undefined || expected || restricted) {
+    const text=compact(visible(answer))
+    const {items,totals,budgets,labels}=charges(text)
+    const fixed=ceiling===undefined?undefined:fixedItems(source,ceiling)
+    const changed=fixed?.some(({label,value})=>!labels.some((item,i)=>item===label && items[i]===value))
     const sum=items.reduce((acc,v)=>acc+v,0n)
     if(items.length && (!expected || items.length===expected) && totals.some(value=>value!==sum))
       issues.push('budget_mismatch')
     if(ceiling!==undefined && (sum>ceiling || [...totals,...budgets].some(value=>value>ceiling)))
       issues.push('budget_limit')
-    if(expected && (items.length!==expected || requireTotal && !totals.length)) issues.push('budget_items')
+    if(changed || expected && (items.length!==expected || requireTotal && !totals.length) || scopeConflict(scope,labels,text))
+      issues.push('budget_items')
   }
   const rule=lengthRule(question)
   if(rule) {
