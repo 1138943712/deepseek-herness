@@ -56,6 +56,35 @@ test('仅明确的策划委托将独立预算条款视为业务条件，完整�
   assert.deepEqual(parseTask(['总预算500元，备用金100元，合计'])?.input.rows.map(r=>r.quantity),['500','100'])
 })
 
+test('受托策划中独立的活动费明细和预算共同作为约束，普通金额、商品或隐私资料仍拦截',()=>{
+  const q='为云台书店制定一份阅读活动方案并分析风险。预算上限为390元，材料费70元、场地费180元、茶点费90元。请列出三项开支和合计，计算剩余金额。'
+  for(const text of [q,'请为市集拟定活动方案和风险应对。经费最多500元，印刷费：３７.７０元，茶歇费用98元，交通费100元。请列出三项开支和合计。',
+    '请给长青书社写读书活动方案和风险应对。预算不超过七百元。材料费三十元、场地费二百元、茶点费八十元，列出三项开支和合计。']) {
+    assert.equal(intentRoute(text),'chat',text)
+    assert.equal(intentRoute('协作处理：'+text),'chat',text)
+    assert.equal(autoBriefRoute(text),'parallel',text)
+    assert.equal(unparsedTeamList(text),false)
+    assert.equal(needsTaskHistory(text),false)
+    assert.equal(parseTask(['茶点费600元，印刷费40元',text]),undefined)
+    assert.deepEqual(allowedImages(text,2),[])
+  }
+  for(const extra of ['甲3盒，乙2盒','商品A80元','商品费80元','备用金50元','场地费80元甲2盒','材料费50件','PJ-234:30盒']) {
+    assert.ok(parseTask([q+extra])?.clarify,extra)
+    assert.equal(autoBriefRoute(q+extra),undefined,extra)
+  }
+  for(const text of [q.replace('预算上限为390元，',''),q.replace('三项开支和',''),
+    q.replace('为云台书店制定一份阅读活动方案并分析风险','请核对已有方案')]) {
+    assert.ok(unparsedTeamList(text),text)
+    assert.equal(autoBriefRoute(text),undefined,text)
+  }
+  const raw='材料费70元，场地费180元，茶点费90元，合计'
+  assert.deepEqual(parseTask([raw])?.input.rows.map(row=>row.quantity),['70','180','90'])
+  const sensitive='客户花名册：合成甲、合成乙。'+q
+  assert.match(localNotice(sensitive,true,'mock-only')??'',/没有外发/u)
+  assert.equal(autoBriefRoute(sensitive),undefined)
+  assert.equal(parseTask([sensitive]),undefined)
+})
+
 test('策划委托中的星期与交付份数不构成清单，其他数量及敏感资料仍保留拦截',()=>{
   const event='为松石书局的周六散文读书会做一份方案并列出风险应对，需包含松石书局全名，约两百字，预算上限为460元，列出三项开支和合计，禁止使用表格。'
   for(const day of ['周六','周末','本周五','星期三','礼拜二','周6']) {
