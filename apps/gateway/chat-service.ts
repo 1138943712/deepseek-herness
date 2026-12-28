@@ -1,6 +1,6 @@
 import { runTask } from './task-agent.ts'
 import { recordAgentStep } from './agent-settings-runtime.ts'
-import { UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, type AgentLease } from './agent-recovery.ts'
+import { UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, settleRunStop, type AgentLease } from './agent-recovery.ts'
 import { RunStage } from '../../packages/contracts/agent-recovery.ts'
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
@@ -261,12 +261,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         await settleUsage(db,employee,eventKey,result,accepted(result),step)
         if(policy && lease) await recordAgentStep(db,eventKey,step,'model',performance.now()-started)
         if (revision!==await activeRevision(db,employee) || !await policyCurrent(db,turn)) {
-          if(lease) await closeRun(db,binding,lease.marker,RunStage.Invalidated,lease.owner)
+          await settleRunStop(db,turn,step,signal,'stale')
           return {invalid:true}
         }
         if (signal.aborted || !accepted(result)) {
-          if(lease && policy) await recordAgentStep(db,eventKey,step,signal.aborted?'timeout':'unconfirmed')
-          if (lease) await closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
+          await settleRunStop(db,turn,step,signal,signal.aborted?'timeout':'unconfirmed')
           return {}
         }
         if (tools && step<limit) {
@@ -299,7 +298,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
             AND step_no=$3 AND status_code=10 FOR UPDATE`,[employee,eventKey,step])
           if(pending.rowCount===1) {
             await settleUsage(db,employee,eventKey,result,accepted(result),step)
-            if(lease) await closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
+            await settleRunStop(db,turn,step,signal,'unconfirmed')
           }
         })
         throw error

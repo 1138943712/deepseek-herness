@@ -1,12 +1,11 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { RunStage } from '../../packages/contracts/agent-recovery.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import type { AgentStepKind } from '../../packages/contracts/agent-settings.ts'
 import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import type { Store } from './store.ts'
 import { memoryStore } from './memory-store.ts'
-import { activeRevision, closeRun, dispatch, persistStep, policyCurrent, UnverifiedTask } from './agent-recovery.ts'
+import { activeRevision, dispatch, persistStep, policyCurrent, settleRunStop, UnverifiedTask } from './agent-recovery.ts'
 import { recordAgentStep } from './agent-settings-runtime.ts'
 import { agentTools } from './agent-tools.ts'
 import { taskEvent, taskPlanner, type Decision } from './task-planner.ts'
@@ -27,7 +26,6 @@ export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agen
   const planner=taskPlanner(turn.task!,turn.text,policy,query,key)
   const lock=(db:PoolClient)=>memoryStore(db,employeeId,randomUUID()).lock()
   const current=async(db:PoolClient)=>lease.revision===await activeRevision(db,employeeId) && await policyCurrent(db,turn)
-  const stop=(db:PoolClient)=>closeRun(db,binding,lease.marker,RunStage.Unconfirmed,lease.owner)
   const notice=planner.prepare()
   if(notice) {
     turn.task=undefined
@@ -76,8 +74,7 @@ export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agen
       await recordAgentStep(db,eventKey,step,'model',elapsed)
       if(!await current(db) || signal.aborted || result.failure) {
         const reason=result.failure??(signal.aborted?(remaining()?'cancelled':'budget'):'stale')
-        await recordAgentStep(db,eventKey,step,reason)
-        await stop(db)
+        await settleRunStop(db,turn,step,signal,reason)
         return
       }
       const events:ChatProgress[]=[begin]
@@ -135,7 +132,7 @@ export async function runTask(store:Store,turn:Turn,query:ReturnType<typeof agen
           AND step_no=$3 AND status_code=10 FOR UPDATE`,[employeeId,eventKey,step])
         if(pending.rowCount===1) {
           await settleUsage(db,employeeId,eventKey,result,!result.failure,step)
-          await stop(db)
+          await settleRunStop(db,turn,step,signal,'unconfirmed')
         }
       })
       throw error

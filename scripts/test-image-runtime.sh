@@ -79,6 +79,16 @@ SQL
 fi
 if [ "${1:-}" = "--agent-recovery" ]; then
   execute_tests "$1"
+  # 应用角色只追加运行事件。临时库所有者核对四个专用取消用例，每步各有一条取消与模型事件。
+  docker exec -i "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot <<'SQL'
+DO $$ BEGIN
+  IF (SELECT count(*) FROM (
+      SELECT r.event_key FROM app.agent_run r JOIN app.agent_step_event e USING(employee_id,event_key)
+      WHERE r.marker BETWEEN '00000000-0000-4000-af41-000000000001' AND '00000000-0000-4000-af41-000000000004'
+      GROUP BY r.event_key HAVING array_agg(e.kind_code ORDER BY e.kind_code)=ARRAY[140,160]::smallint[]
+    ) AS settled) <> 4 THEN RAISE EXCEPTION '取消、超时或模型事件计数不符'; END IF;
+END $$;
+SQL
   docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
     -c 'SET ROLE pilot_agent_admin; SELECT * FROM app.agent_setting_save(gen_random_uuid(),48,1)'
   execute_tests "$1" --policy-changed

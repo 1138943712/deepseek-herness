@@ -27,10 +27,11 @@ const images=imageApi(store,()=>assert.fail('禁止生图'))
 const receipt=(marker:string)=>store.transaction(binding,db=>readReceipt(db,binding,marker))
 const expire=(marker:string)=>store.transaction(binding,db=>db.query(
   "UPDATE app.agent_run SET lease_until=now()-interval '1 second' WHERE marker=$1",[marker]))
-async function prepare() {
-  const marker=randomUUID(), eventId=randomUUID()
-  const input={sessionId,eventId,text}
-  const turn:Turn={binding,eventKey:digest('chat',sessionId,eventId),sessionKey,refs:[],scope:analyze(text).scope,text,omitHistory:false}
+async function prepare(question=text,recoveryVersion?:2|3,marker:string=randomUUID()) {
+  const eventId=randomUUID()
+  const input={sessionId,eventId,text:question}
+  const turn:Turn={binding,eventKey:digest('chat',sessionId,eventId),sessionKey,refs:[],scope:analyze(question).scope,text:question,
+    omitHistory:false,recoveryVersion,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
   turn.lease=await store.transaction(binding,async db=>{
     const memory=memoryStore(db,binding.employeeId,randomUUID())
     await memory.lock()
@@ -39,6 +40,47 @@ async function prepare() {
   })
   return {marker,input,turn}
 }
+
+async function cancelledSettlements() {
+  let sequence=0
+  for(const question of ['用一句话介绍秋天','甲17盒，乙29盒']) {
+    for(const settleFirst of [false,true]) {
+      const {turn,input,marker}=await prepare(question,3,'00000000-0000-4000-af41-00000000000'+(++sequence))
+      const started=Promise.withResolvers<void>()
+      let external=0
+      const model:typeof fetch=async(_url,options)=>{
+        external++
+        const signal=options?.signal
+        assert.ok(signal)
+        started.resolve()
+        await new Promise<void>((resolve,reject)=>signal.addEventListener('abort',()=>{
+          if(settleFirst) resolve()
+          else reject(signal.reason)
+        },{once:true}))
+        return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({action:'chat',answer:'合成答复'})},
+          finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:3}})
+      }
+      const worker=recoveryWorker(store,chatService(store,'synthetic-only',images,model).respond,async()=>input)
+      worker.close()
+      const active=assert.rejects(worker.run(turn))
+      await Promise.race([started.promise,active.then(()=>assert.fail('未发送合成请求'))])
+      const cancel=()=>store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Cancelled))
+      if(!settleFirst) assert.equal(await cancel(),true)
+      worker.cancel(marker)
+      await active
+      assert.equal(await cancel(),false)
+      assert.equal(external,1)
+      assert.match((await receipt(marker))!.reply,/已取消/u)
+      await store.transaction(binding,async db=>{
+        const usage=await db.query('SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE event_key=$1',[turn.eventKey])
+        assert.deepEqual(usage.rows,[settleFirst?{status_code:20,input_tokens:12,output_tokens:3}
+          :{status_code:30,input_tokens:null,output_tokens:null}])
+      })
+    }
+  }
+  console.info('PASS 聊天和清单各覆盖取消先落库、结算先落库；原回执已取消、请求一次、已知和未知用量独立结算')
+}
+
 async function learn(phrase:string) {
   await store.transaction(binding,async db=>{
     const check=await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AND current_user='pilot_app' AS ok")
@@ -409,7 +451,7 @@ async function afterChange() {
 }
 try {
   if(process.argv.includes('--policy-changed')) await afterChange()
-  else {await beforeChange();await socketCases();await verifiedSocketCases()}
+  else {await beforeChange();await socketCases();await verifiedSocketCases();await cancelledSettlements()}
 } finally {
   await Promise.all([store.close(),other.close()])
 }

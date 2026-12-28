@@ -29,6 +29,22 @@ export interface AgentLease {
   focusKey?:string
 }
 export class UnverifiedTask extends Error {}
+class UserStopped extends Error {}
+
+/** 回执与请求账本分别结算。只有首次成功写入终态的执行者登记停止原因。 */
+export async function settleRunStop(db:PoolClient,turn:Turn,step:number,signal:AbortSignal,
+  reason:'timeout'|'unconfirmed'|'unavailable'|'cancelled'|'budget'|'stale') {
+  const lease=turn.lease
+  if(!lease) return
+  if(signal.aborted && signal.reason instanceof UserStopped) {
+    await closeRun(db,turn.binding,lease.marker,Stage.Cancelled,lease.owner)
+    return
+  }
+  const cause=reason==='cancelled' ? 'unconfirmed' : reason
+  const stage=cause==='stale' ? Stage.Invalidated : Stage.Unconfirmed
+  if(await closeRun(db,turn.binding,lease.marker,stage,lease.owner) && turn.policy)
+    await recordAgentStep(db,turn.eventKey,step,cause)
+}
 interface Data {
   recoveryVersion?:2|3
   policy?:AgentPolicy
@@ -413,5 +429,5 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
     busy=true
     void tick().catch(()=>console.error('待恢复任务暂未核实')).finally(()=>{busy=false})
   },2000).unref()
-  return {run,tick,cancel:(marker:string)=>running.get(marker)?.abort(),close:()=>clearInterval(timer)}
+  return {run,tick,cancel:(marker:string)=>running.get(marker)?.abort(new UserStopped()),close:()=>clearInterval(timer)}
 }
