@@ -28,7 +28,8 @@ try {
   page.on('pageerror',error=>unexpected.push(error.message))
   const answer='合成答复<img src="http://external.test">'+'a'.repeat(200)
   const calls:string[]=[]
-  let loggedIn=true,ready=false,finishing=false
+  const archiveCalls:string[]=[]
+  let loggedIn=true,ready=false,finishing=false,archived=false
   await page.route('**/*',async route=>{
     const req=route.request()
     const {origin,pathname,searchParams}=new URL(req.url())
@@ -44,6 +45,15 @@ try {
         if(pathname==='/api/v1/session') return json({username:loggedIn?'fixture':null,csrf:'fixture',liveChat:true})
         if(pathname===agentReceiptsPath && req.headers()['x-csrf-token']==='fixture' && loggedIn) {
           const id=searchParams.get('sessionId')
+          if(id==='original' && archived) {
+            archiveCalls.push(searchParams.toString())
+            if(searchParams.size===1) return json(Array.from({length:20},(_,i)=>({
+              eventId:'later-'+i,turn:22-i,waiting:false,text:'较新答复',
+            })))
+            if(searchParams.size===2 && searchParams.get('before')==='3') return json([
+              {eventId:'event',turn:2,waiting:false,text:'已保存的答复'},
+            ])
+          }
           if(id && searchParams.size===1) {
             calls.push(id)
             if(id==='different') return json([])
@@ -87,12 +97,21 @@ try {
   await view.waitFor({state:'detached'})
   await view.waitFor()
   assert.equal(await view.count(),1)
+  archived=true
+  for(let i=0;i<2;i++) {
+    await page.reload()
+    await frame.getByText('已保存的答复').waitFor()
+    assert.equal(await view.count(),1)
+    assert.equal(await frame.locator('#row [data-agent-receipt]').textContent(),'已保存的答复')
+  }
+  assert.deepEqual(archiveCalls,['sessionId=original','sessionId=original&before=3',
+    'sessionId=original','sessionId=original&before=3'])
   await page.locator('#logout').click()
   await page.locator('#gate').waitFor()
   assert.equal(await page.locator('#workspace').count(),0)
   assert.deepEqual(calls,['original','original','original','different','original','original','original'])
   assert.deepEqual(unexpected,[])
-  console.log('原会话恢复视图通过桌面和移动端、轮次归属、转义、断流重查、去重、切换与退出测试')
+  console.log('原会话恢复视图通过桌面和移动端、轮次归属、转义、断流重查、历史翻页、重开去重、切换与退出测试')
 } finally {
   await browser.close()
 }

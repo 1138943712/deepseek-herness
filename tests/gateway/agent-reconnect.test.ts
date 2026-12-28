@@ -135,3 +135,27 @@ test('只读回执严格绑定登录员工、授权版本、会话和消息，�
   await assert.rejects(originalReceipts(url,user,store,detached,async()=>{active=false;return done}),Rejected)
   await assert.rejects(originalReceipts(url,user,store,async()=>assert.fail('登录已失效'),receipt),Rejected)
 })
+
+test('正式交付的原答复可以脱离临时断点展示，撤销状态和其他员工不可复用，分页参数有界',async()=>{
+  const url=new URL('http://test.invalid/api/v1/agent-receipts?sessionId=original&before=4')
+  const user={employeeId:'1',version:2,valid:async()=>true}
+  const item={marker,eventId:'message',turn:2,inputHash:digest('original','message','问题'),saved:done}
+  const detached=async(sessionId:string,before?:number)=>{
+    assert.equal(sessionId,'original')
+    assert.equal(before,4)
+    return [item]
+  }
+  let stage=40,reads=0
+  const store:Pick<Store,'transaction'>={transaction:async(binding,run)=>run({
+    async query(){return {rowCount:binding.employeeId===user.employeeId?1:0,rows:[{stage_code:stage}]}}
+  } as unknown as PoolClient)}
+  const receipt=async()=>{reads++;return undefined}
+  assert.deepEqual(await originalReceipts(url,user,store,detached,receipt),[inlineReceipt(item,done)])
+  assert.equal(reads,0)
+  assert.deepEqual(await originalReceipts(url,{...user,employeeId:'2'},store,detached,receipt),[])
+  stage=50
+  assert.deepEqual(await originalReceipts(url,user,store,detached,receipt),[])
+  assert.equal(reads,1)
+  url.searchParams.set('before','-1')
+  await assert.rejects(originalReceipts(url,user,store,detached,receipt),Rejected)
+})

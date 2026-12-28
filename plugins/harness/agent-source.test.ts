@@ -10,6 +10,8 @@ import { finalMessage, messageIndex, sourceServer, userCancelled, type MessageRe
 import { interruptedChat } from '../../packages/contracts/chat-progress.ts'
 import { detachedPath, sourcePath } from '../../packages/contracts/agent-source.ts'
 import { bindMemory, ownerMessage } from './memory.ts'
+import { historyTable } from './agent-history.ts'
+import { RecoveryStatus } from '../../packages/contracts/agent-recovery.ts'
 import { digest } from '../../apps/gateway/memory-store.ts'
 
 const sessionId='fixture/session', eventId='user-8', text='仅此一次的合成提问'
@@ -90,7 +92,7 @@ test('本人的消息被替换、撤销、继承，或夹带附件、其他账�
   events.inheritedEventCount=seq+1
   await gone()
   events.inheritedEventCount=0
-  for(const event of [{...target,seq:seq-1},{...target,surfaceOp:'replace'}]) {
+  for(const event of [{...target,seq:seq-1},{...target,surfaceOp:'replace'},{...target,sourceEventSeqs:[1]}]) {
     events.target=event
     await gone()
   }
@@ -222,8 +224,156 @@ test('工作区回读接口拒绝错误实例凭据、额外字段及错误标�
   }
   assert.deepEqual(await get(sourcePath,{marker},randomUUID()),{status:403,data:null})
   assert.deepEqual(await get(sourcePath,{marker,sessionId}),{status:400,data:null})
+  assert.deepEqual(await get(sourcePath,{marker,priorEventId:''}),{status:400,data:null})
+  assert.deepEqual(await get(sourcePath,{marker,priorEventId:'prior',sessionId}),{status:400,data:null})
   assert.deepEqual(await get(sourcePath,{marker:'../x'}),{status:400,data:null})
   assert.deepEqual(await get(sourcePath,{marker}),{status:200,data:{sessionId,eventId,text}})
   assert.deepEqual(await get(detachedPath,{sessionId}),{status:200,data:[verified]})
+  assert.deepEqual(await get(detachedPath,{sessionId,before:turn}),{status:200,data:[]})
+  assert.deepEqual(await get(detachedPath,{sessionId,before:-1}),{status:400,data:null})
   assert.deepEqual(await get(detachedPath,{sessionId:'other'}),{status:200,data:[]})
+})
+
+const saved={statusCode:RecoveryStatus.Completed,reply:'仅写一次的合成答复',progress:[]}
+const ok=(data:unknown)=>({status:200,body:JSON.stringify({code:200,data,message:'成功'})})
+function historyFixture() {
+  type Value=Parameters<Parameters<typeof historyTable>[0]['put']>[1]
+  const rows=new Map<string,Value>()
+  let writes=0,fail=false
+  const table={
+    entries:()=>rows.entries(),get:(key:string)=>rows.get(key),
+    async put(key:string,item:Value) {if(fail) throw Error('模拟存储故障');writes++;rows.set(key,item)},
+    async delete(key:string) {return rows.delete(key)},
+  }
+  const open=(token='synthetic')=>historyTable(table,token)
+  return {open,rows,writes:()=>writes,fail:(enabled:boolean)=>{fail=enabled}}
+}
+
+test('无人打开网页时自动保存回执，丢失确认后重启仅补交确认，指针过期后仍能按原消息取回',async t=>{
+  const {reader,folder,events,replace}=fixture(t)
+  const history=historyFixture()
+  const calls:string[]=[]
+  let offline=true
+  let now=1800000000000
+  const boot=()=>messageIndex(folder,reader,ownerMessage,()=>now,async(path,body)=>{
+    calls.push(path)
+    if(path==='/api/v1/agent/recover') {
+      assert.deepEqual(body,{marker,eventId,sessionId,inputHash:verified.inputHash})
+      return ok(saved)
+    }
+    assert.equal(path,'/api/v1/agent/delivered')
+    assert.equal(history.writes(),1)
+    if(offline) throw Error('回执丢失')
+    return ok(null)
+  },history.open())
+  const first=boot()
+  await Promise.all([first.tick(),first.tick()])
+  assert.equal(history.writes(),1)
+  assert.doesNotMatch(JSON.stringify([...history.rows]),/合成提问|合成答复/u)
+  offline=false
+  const second=boot()
+  await second.tick()
+  assert.deepEqual(calls,['/api/v1/agent/recover','/api/v1/agent/delivered','/api/v1/agent/delivered'])
+  assert.deepEqual(readdirSync(folder),[])
+  now+=10*86400000
+  const cold=boot()
+  assert.deepEqual(await cold.detached(sessionId,signal),[{...verified,saved}])
+  assert.deepEqual(await cold.detached(sessionId,signal,turn),[])
+  assert.deepEqual(await cold.detached('other',signal),[])
+  assert.throws(()=>history.open('different').read({...verified,sessionId,seq}))
+  events.target={...target,data:{...input,content:[{type:'text',text:'已编辑'}]}}
+  assert.deepEqual(await cold.detached(sessionId,signal),[])
+  events.target=target
+  replace()
+  assert.deepEqual(await cold.detached(sessionId,signal),[])
+  reader.readEvent=async()=>{throw Object.assign(Error(),{code:'SESSION_QUERY_SESSION_NOT_FOUND'})}
+  assert.deepEqual(await cold.detached(sessionId,signal),[])
+})
+
+test('存储失败、原消息变化、取消和结果待核实均不能确认交付或重发对话',async t=>{
+  const {reader,folder,replace}=fixture(t)
+  const history=historyFixture()
+  const paths:string[]=[]
+  const boot=(action:'failed'|'changed'|'stopped')=>messageIndex(folder,reader,ownerMessage,()=>1800000000000,async path=>{
+    paths.push(path)
+    if(action==='changed') replace()
+    return ok(action==='stopped'?{...saved,statusCode:RecoveryStatus.Stopped}:saved)
+  },history.open())
+  history.fail(true)
+  await boot('failed').tick()
+  history.fail(false)
+  await boot('stopped').tick()
+  await boot('changed').tick()
+  assert.equal(history.writes(),0)
+  assert.deepEqual(paths,Array(3).fill('/api/v1/agent/recover'))
+})
+
+test('历史写入期间撤销或改写原消息，不留下答复，也不发送交付确认',async t=>{
+  const {reader,folder,replace}=fixture(t)
+  const history=historyFixture(),archive=history.open()
+  const paths:string[]=[]
+  const worker=messageIndex(folder,reader,ownerMessage,()=>1800000000000,async path=>{
+    paths.push(path)
+    return ok(saved)
+  },{...archive,async put(key,data){await archive.put(key,data);replace()}})
+  await worker.tick()
+  assert.equal(history.writes(),1)
+  assert.equal(history.rows.size,0)
+  assert.deepEqual(paths,['/api/v1/agent/recover'])
+})
+
+test('取消早于网关登记或传输失败，跨重启重试直到确认，不在后台领取答案',async t=>{
+  const {reader,folder}=fixture(t)
+  const paths:string[]=[]
+  const history=historyFixture()
+  const boot=()=>messageIndex(folder,reader,ownerMessage,()=>1800000000000,async path=>{
+    paths.push(path)
+    if(paths.length===1) return {status:404,body:''}
+    if(paths.length===2) throw Error('离线')
+    return ok(null)
+  },history.open())
+  await boot().finish(marker,true,async()=>false)
+  assert.equal((await boot().source(marker,signal)).status,410)
+  await boot().tick()
+  await boot().tick()
+  await boot().tick()
+  assert.equal(history.writes(),0)
+  assert.deepEqual(paths,Array(3).fill('/api/v1/agent/cancel'))
+  assert.deepEqual(readdirSync(folder),[])
+})
+
+test('当前活动轮次可按原消息标识读本人上一轮纯文本，拒绝改写、附件、继承、他人、取消及未来轮次',async t=>{
+  const {reader,index}=fixture(t)
+  const priorEventId='earlier'
+  const user={...target,seq:1,data:{...input,id:priorEventId}}
+  const recorded:Window['target'][]=Array.from({length:seq+1},(_,i)=>({seq:i,type:'step/start',data:{}}))
+  recorded[0]={type:'turn/start',seq:0,data:{turn:2}}
+  recorded[1]=user
+  recorded[2]={type:'turn/end',seq:2,data:{turn:2,reason:{kind:'completed'}}}
+  recorded[seq-1]={type:'turn/start',seq:seq-1,data:{turn}}
+  recorded[seq]=target
+  let inheritedEventCount=0
+  reader.readLog=async()=>({session:{id:sessionId},inheritedEventCount,events:recorded})
+  reader.traceEvent=async()=>({})
+  const earlier=()=>index.source(marker,signal,priorEventId)
+  assert.deepEqual(await earlier(),{status:200,data:{sessionId,eventId:priorEventId,text}})
+  assert.equal((await index.source(marker,signal,eventId)).status,410)
+  assert.equal((await index.source(marker,signal,'unknown')).status,410)
+  for(const data of [{...user.data,source:{...input.source,principal:'other'}},
+    {...user.data,content:[...input.content,{type:'file'}]}, {...user.data,source:{kind:'reminder'}}]) {
+    recorded[1]={...user,data}
+    assert.equal((await earlier()).status,410)
+  }
+  recorded[1]={...user,sourceEventSeqs:[0]}
+  assert.equal((await earlier()).status,410)
+  recorded[1]=user
+  inheritedEventCount=2
+  assert.equal((await earlier()).status,410)
+  inheritedEventCount=0
+  recorded[2].data={...cancel,turn:2}
+  assert.equal((await earlier()).status,410)
+  recorded[2].data=end
+  reader.traceEvent=async({seq})=>seq===1?{replacedBy:3}:{}
+  assert.equal((await earlier()).status,410)
+  assert.equal((await index.source(marker,signal)).status,200)
 })

@@ -1,5 +1,5 @@
 import { fields } from './memory.ts'
-import { isAgentMarker } from './agent-recovery.ts'
+import { isAgentMarker, isRecoveryData, RecoveryStatus, type RecoveryData } from './agent-recovery.ts'
 
 /** 只用于当前工作区的只读定位。浏览器永远不接收或提交内部 marker。 */
 export interface DetachedTurn {
@@ -9,6 +9,7 @@ export interface DetachedTurn {
 }
 export interface VerifiedTurn extends DetachedTurn {
   inputHash: string
+  saved?: RecoveryData
 }
 
 export const agentReceiptsPath = '/api/v1/agent-receipts'
@@ -26,7 +27,9 @@ export function isDetachedTurn(value: unknown): value is DetachedTurn {
 }
 
 export function isVerifiedTurn(value: unknown): value is VerifiedTurn {
-  if (!fields(value, ['marker','eventId','turn','inputHash'])) return false
+  if (!fields(value, ['marker','eventId','turn','inputHash']) &&
+    !(fields(value,['marker','eventId','turn','inputHash','saved']) &&
+      isRecoveryData(value.saved) && value.saved.statusCode===RecoveryStatus.Completed)) return false
   const {marker,eventId,turn,inputHash}=value
   return isDetachedTurn({marker,eventId,turn}) && typeof inputHash==='string' && /^[a-f0-9]{64}$/.test(inputHash)
 }

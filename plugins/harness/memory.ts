@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { finalMessage, startSourceBridge, userCancelled, type MessageReader } from './agent-source.ts'
+import { finalMessage, startSourceBridge, userCancelled, workspaceReader, type MessageReader, type SessionAccess } from './agent-source.ts'
+import type { StorageDomain } from './agent-history.ts'
 import { gateway } from './gateway.ts'
 import { imageTool, imageTurn, type ImageContext, type ImageTurn, type Session } from './image.ts'
 
 export const name='enterprise-memory'
-export const inject=['sessions','sessionQuery','systemPrompt','llm','agents','tools']
-interface Event { seq:number; type:string; data:unknown; surfaceOp?:string }
+export const inject=['sessions','sessionQuery','sessionData','storageDomain','systemPrompt','llm','agents','tools']
+interface Event { seq:number; type:string; data:unknown; surfaceOp?:string; sourceEventSeqs?:readonly number[] }
 interface Context extends ImageContext {
   on(event:'session/event', listener:(session:Session,event:Event)=>void):void
   on(event:'llm/stream', listener:(options:{sessionId?:string},next:()=>AsyncIterable<unknown>)=>AsyncIterable<unknown>):void
-  sessions:{get(id:string):Session|undefined;flush(session:Session):Promise<boolean>}
+  sessions:SessionAccess['sessions']
+  sessionData:SessionAccess['sessionData']
+  storageDomain:StorageDomain
   sessionQuery:MessageReader
   effect(install:()=>()=>void):unknown
   systemPrompt:{context(item:{name:string;order:number;interpolate:false;text(input:{session?:Session}):string}):void}
@@ -41,13 +44,13 @@ async function registerTurn(body:object):Promise<void> {
 }
 
 /** 持久动态上下文不含规则正文。每轮随机标识只供同一实例的模型适配层在交付前解析。 */
-export function apply(ctx:Context) {
-  const sources=startSourceBridge(ctx.sessionQuery,ownerMessage)
+export async function apply(ctx:Context) {
+  const sources=await startSourceBridge(workspaceReader(ctx.sessionQuery,ctx),ownerMessage,ctx.storageDomain)
   ctx.effect(()=>sources.close)
   bindMemory(ctx,sources)
 }
 
-export function bindMemory(ctx:Context,sources:Pick<ReturnType<typeof startSourceBridge>,'begin'|'finish'>,register=registerTurn) {
+export function bindMemory(ctx:Context,sources:Pick<Awaited<ReturnType<typeof startSourceBridge>>,'begin'|'finish'>,register=registerTurn) {
   const turns=new WeakMap<Session,Turn>()
   ctx.tools.register(imageTool(ctx.agents, session=>turns.get(session)?.image))
   ctx.on('session/event',(session,event)=>{
@@ -79,14 +82,14 @@ export function bindMemory(ctx:Context,sources:Pick<ReturnType<typeof startSourc
       turn.marker=randomUUID()
       turn.answered=false
     }
-    turn.input=ownerMessage(event.data)
+    turn.input=event.sourceEventSeqs===undefined ? ownerMessage(event.data) : undefined
     turn.ready=undefined
     turn.image=undefined
     if(turn.input) {
       // 以已落入实时会话的消息为提交点，不依赖特定模型适配器是否携带 sessionId。
       const pureText=object(event.data) && Array.isArray(event.data.content) &&
         event.data.content.every(x=>object(x) && x.type==='text')
-      const original={...turn.input,sessionId:session.id,marker:turn.marker,pureText}
+      const original={...turn.input,sessionId:session.id,marker:turn.marker,pureText,recoveryVersion:2}
       turn.ready=(async()=>{
         if(pureText && original.text.trim()) {
           // 先等宿主持久化本人消息，再登记坐标和后台任务。事件监听本身不重放。

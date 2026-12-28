@@ -8,6 +8,8 @@ docker run --pull never --rm --read-only --user 1000:1000 --security-opt no-new-
   --tmpfs /tmp:rw,noexec,nosuid,mode=1777,size=48m \
   --tmpfs /run/secrets:rw,noexec,nosuid,uid=1000,gid=1000,mode=0700,size=1m \
   --tmpfs /run/memory:rw,noexec,nosuid,uid=1000,gid=1000,mode=0700,size=1m \
+  --tmpfs /run/relay:rw,noexec,nosuid,uid=1000,gid=1000,mode=0700,size=1m \
+  --tmpfs /home/node/.dsh:rw,noexec,nosuid,uid=1000,gid=1000,mode=0700,size=8m \
   -v "$PWD/plugins/harness:/src/plugins/harness:ro" -v "$PWD/apps/pilot:/src/apps/pilot:ro" \
   -v "$PWD/packages/contracts:/src/packages/contracts:ro" -w /opt/dsh/apps/cli \
   -i dsh-enterprise-pilot-web:0.3.0 node --input-type=module <<'EOF'
@@ -20,11 +22,18 @@ import SessionData from '@deepseek-ai/dsh-session-data-persisted'
 import Projection from '@deepseek-ai/dsh-session-projection'
 import {createLiveSession} from '@deepseek-ai/dsh-agent-loop-testkit'
 import SqliteQuery from '/opt/dsh/packages/session-query/session-query-sqlite/lib/index.js'
-import {messageIndex} from '/src/plugins/harness/agent-source.ts'
+import Storage from '/opt/dsh/packages/storage/storage/lib/index.js'
+import * as StorageJson from '/opt/dsh/packages/storage/storage-json/lib/index.js'
+import * as Domain from '/opt/dsh/packages/storage/storage-domain/lib/index.js'
+import {messageIndex,startSourceBridge,workspaceReader} from '/src/plugins/harness/agent-source.ts'
+import {openHistory,sourceHash} from '/src/plugins/harness/agent-history.ts'
 import {bindMemory, ownerMessage} from '/src/plugins/harness/memory.ts'
 import {setTimeout as delay} from 'node:timers/promises'
 const ctxFactory=async()=>{
   const ctx=new Context()
+  await ctx.plugin(Storage)
+  await ctx.plugin(StorageJson,{root:'/tmp/kv'})
+  await ctx.plugin(Domain,{backend:'json'})
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionData)
   await ctx.plugin(Jsonl,{root:'/tmp/logs'})
@@ -39,7 +48,8 @@ const sender=async(path,input)=>{
   return {status:200,body:JSON.stringify({code:200,data:null,message:'已处理'})}
 }
 const live=await ctxFactory()
-const index=messageIndex('/tmp/recovery',live.sessionQuery,ownerMessage,Date.now,sender)
+const folder='/home/node/.dsh/enterprise-recovery'
+const index=messageIndex(folder,workspaceReader(live.sessionQuery,live),ownerMessage,Date.now,sender)
 bindMemory({
   on:live.on.bind(live),sessions:live.sessions,agents:{},tools:{register(){}},systemPrompt:{context(){}},
 },index,async data=>received.push(data))
@@ -55,6 +65,7 @@ async function openTurn(id) {
   const submitted=session.append('user/message',msg,{surfaceOp:'append'})
   await waitFor(()=>received.some(item=>item.sessionId===id))
   const {marker}=received.find(item=>item.sessionId===id)
+  assert.equal(received.find(item=>item.sessionId===id).recoveryVersion,2)
   const expected={status:200,data:{sessionId:id,eventId:msg.id,text:'合成提问'}}
   assert.deepEqual(await index.source(marker,AbortSignal.timeout(3000)),expected)
   assert.deepEqual(await index.detached(id,AbortSignal.timeout(3000)),[])
@@ -79,10 +90,20 @@ end(cancelled,{kind:'aborted',reason:{kind:'user'}})
 end(completed,{kind:'completed'},'模拟答复')
 await waitFor(()=>replies.length===2)
 assert.deepEqual(replies,[['/api/v1/agent/cancel',cancelled.marker],['/api/v1/agent/delivered',completed.marker]])
+const follow=createUserMessage({source:{kind:'user',rpcId:'follow-up'},content:[{type:'text',text:'继续'}]})
+completed.session.append('turn/start',{turn:2})
+completed.session.append('step/start',{turn:2,step:1})
+completed.session.append('user/message',follow,{surfaceOp:'append'})
+await waitFor(()=>received.some(row=>row.eventId===follow.id))
+const followMarker=received.find(row=>row.eventId===follow.id).marker
+assert.deepEqual(await index.source(followMarker,AbortSignal.timeout(3000),completed.msg.id),completed.expected)
+completed.session.append('step/end',{turn:2,step:1})
+completed.session.append('turn/end',{turn:2,reason:{kind:'aborted',reason:{kind:'user'}}})
+await waitFor(()=>replies.length===3)
 console.log('上游实时会话、原消息落盘、回读、用户停止与明确交付均通过')
 await live.fiber.dispose()
 const cold=await ctxFactory()
-const restored=messageIndex('/tmp/recovery',cold.sessionQuery,ownerMessage,Date.now,sender)
+const restored=messageIndex(folder,workspaceReader(cold.sessionQuery,cold),ownerMessage,Date.now,sender)
 const signal=AbortSignal.timeout(3000)
 for(const {session,msg,marker,expected,submitted} of [ongoing,disposed,failed,cancelled,completed]) {
   const event=await cold.sessionQuery.readEvent({sessionId:session.id,seq:submitted.seq,after:50},signal)
@@ -119,6 +140,55 @@ writeFileSync('/run/secrets/memory_token',token,{flag:'wx',mode:0o600})
 const list={kindCode:ChatStep.MemoryList,count:1}
 const detail={kindCode:ChatStep.MemoryDetail,index:1,found:true}
 const envelope=data=>JSON.stringify({code:200,data,message:'已处理'})
+// 无浏览器、无用户重发。按旧指针自动从网关取回结果，落盘后再发交付确认。
+const tasks=[ongoing,disposed,failed]
+const registrations=new Set(),delivered=new Set()
+const handoff=createServer(async(req,res)=>{
+  assert.equal(req.headers.authorization,'Bearer '+token)
+  let body=''
+  for await(const chunk of req) body+=chunk
+  const input=JSON.parse(body)
+  const item=tasks.find(row=>row.marker===input.marker)
+  assert.ok(item)
+  const {marker,session,msg}=item
+  const sessionId=session.id,eventId=msg.id
+  if(req.url==='/api/v1/agent/recover') {
+    assert.deepEqual(input,{marker,sessionId,eventId,inputHash:sourceHash(sessionId,eventId,'合成提问')})
+    assert.ok(!registrations.has(marker))
+    registrations.add(marker)
+    return res.writeHead(200).end(envelope({statusCode:20,reply:'恢复答复 '+sessionId,progress:[list,detail]}))
+  }
+  assert.equal(req.url,'/api/v1/agent/delivered')
+  assert.deepEqual(input,{marker})
+  assert.ok(registrations.has(marker) && !delivered.has(marker))
+  delivered.add(marker)
+  res.writeHead(200).end(envelope(null))
+})
+handoff.listen('/run/memory/gateway.sock')
+await once(handoff,'listening')
+const worker=await ctxFactory()
+const bridge=await startSourceBridge(workspaceReader(worker.sessionQuery,worker),ownerMessage,worker.storageDomain)
+await waitFor(()=>delivered.size===tasks.length)
+await bridge.close()
+await handoff[Symbol.asyncDispose]()
+await worker.fiber.dispose()
+const reopened=await ctxFactory()
+const history=await openHistory(reopened.storageDomain,token)
+const afterExpiry=messageIndex(folder,workspaceReader(reopened.sessionQuery,reopened),ownerMessage,
+  ()=>Date.now()+10*86400000,async()=>assert.fail('已交付任务不应再访问网关'),history)
+await afterExpiry.tick()
+for(const {session,msg,submitted} of tasks) {
+  const records=await afterExpiry.detached(session.id,AbortSignal.timeout(3000))
+  assert.equal(records.length,1)
+  assert.equal(records[0].saved.reply,'恢复答复 '+session.id)
+  assert.equal(records[0].eventId,msg.id)
+  const window=await reopened.sessionQuery.readEvent({sessionId:session.id,seq:submitted.seq,after:50})
+  assert.equal(window.events.some(e=>e.type==='turn/start'),false)
+}
+assert.deepEqual(await afterExpiry.detached(cancelled.session.id,AbortSignal.timeout(3000)),[])
+await history.close()
+await reopened.fiber.dispose()
+console.log('工作区伴随存储通过无人值守恢复、跨进程重开和过期后原消息唯一展示，未创建新轮次')
 const calls=[]
 const fake=createServer(async(req,res)=>{
   assert.equal(req.headers.authorization,'Bearer '+token)

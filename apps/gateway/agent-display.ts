@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { request as send, type ServerResponse } from 'node:http'
-import { RecoveryStatus, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
+import { RecoveryStatus, RunStage, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
 import { detachedPath, isVerifiedTurn, sourceIdentifier, type DetachedTurn, type VerifiedTurn, type InlineReceipt } from '../../packages/contracts/agent-source.ts'
 import { progressText } from '../../packages/contracts/chat-progress.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
@@ -10,10 +10,10 @@ import { reply } from './http.ts'
 import { digest } from './memory-store.ts'
 import { Rejected, type Binding, type Store } from './store.ts'
 
-/** 仅向本人工作区取回仍存在且未由宿主交付的原消息坐标，绝不接收浏览器指定的恢复票据。 */
-async function readDetached(sessionId:string):Promise<VerifiedTurn[]> {
+/** 仅向本人工作区读取经原消息校验的坐标及已保存答复，不接收浏览器指定的恢复票据。 */
+async function readDetached(sessionId:string,before?:number):Promise<VerifiedTurn[]> {
   const token=readFileSync('/run/secrets/memory_token','utf8').trim()
-  const body=JSON.stringify({sessionId})
+  const body=JSON.stringify({sessionId,before})
   const raw=await new Promise<string>((resolve,reject)=>{
     const req=send({socketPath:'/run/relay/agent.sock',method:'POST',path:detachedPath,
       agent:false,signal:AbortSignal.timeout(3000),headers:{Authorization:'Bearer '+token,
@@ -22,7 +22,7 @@ async function readDetached(sessionId:string):Promise<VerifiedTurn[]> {
       let bytes=0
       res.once('error',reject)
       res.on('data',(part:Buffer)=>{
-        if ((bytes+=part.length)>32768) res.destroy(new Error('恢复记录超限'))
+        if ((bytes+=part.length)>8*1024*1024) res.destroy(new Error('恢复记录超限'))
         else chunks.push(part)
       })
       res.once('end',()=>res.statusCode===200 ? resolve(Buffer.concat(chunks).toString()) : reject(new Rejected(Reason.Unavailable)))
@@ -52,17 +52,20 @@ export async function readAgentReceipts(res:ServerResponse,url:URL,session:Bindi
 export async function originalReceipts(url:URL,session:Binding & {valid():Promise<boolean>},store:Pick<Store,'transaction'>,
   detached=readDetached, receipt=readReceipt):Promise<InlineReceipt[]> {
   const sessionId=url.searchParams.get('sessionId')
-  if(url.searchParams.size!==1 || !sourceIdentifier(sessionId)) throw new Rejected(Reason.InvalidField)
+  const cursor=url.searchParams.get('before')
+  if(url.searchParams.size!==(cursor===null?1:2) || !sourceIdentifier(sessionId)
+    || cursor!==null && (!/^[1-9][0-9]*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) throw new Rejected(Reason.InvalidField)
   if(!await session.valid()) throw new Rejected()
-  const references=await detached(sessionId)
+  const references=await detached(sessionId,cursor===null?undefined:Number(cursor))
   if(!await session.valid()) throw new Rejected()
   const items:InlineReceipt[]=[]
   if(references.length) await store.transaction(session,async db=>{
     for (const item of references) {
-      const match=await db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2 AND marker=$3 AND event_key=$4
+      const match=await db.query<{stage_code:number}>(`SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2 AND marker=$3 AND event_key=$4
         AND input_hash=$5`,[session.employeeId,session.version,item.marker,digest('chat',sessionId,item.eventId),item.inputHash])
       if(match.rowCount!==1) continue
-      const data=await receipt(db,session,item.marker)
+      // 只有已由工作区落盘且网关确认交付的答复可以脱离临时断点长期展示。
+      const data=item.saved && match.rows[0].stage_code===RunStage.Delivered ? item.saved : await receipt(db,session,item.marker)
       if(data) items.push(inlineReceipt(item,data))
     }
   })
@@ -78,6 +81,7 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
   const local=new AbortController()
   const signal=AbortSignal.any([local.signal,session])
   let timer:number|undefined,queued=false,refresh=false,epoch=0,active='',failures=0,attempts=0,missing=0
+  let before:number|undefined,loading=false
   const answers=new Map<string,InlineReceipt>()
   const views=new Map<HTMLElement,HTMLElement>()
   function clearViews() {
@@ -107,24 +111,36 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     for(const [node,view] of views) if(!mounted.has(node)) { view.remove();views.delete(node) }
   }
 
-  async function update(version:number) {
+  async function update(version:number,older=false) {
     if(signal.aborted || version!==epoch || !active) return
+    loading=true
     try {
-      const value=await request('agent-receipts?sessionId='+encodeURIComponent(active),{signal})
+      const cursor=older && before ? '&before='+before : ''
+      const value=await request('agent-receipts?sessionId='+encodeURIComponent(active)+cursor,{signal})
       if(signal.aborted || version!==epoch) return
       if(!Array.isArray(value) || value.length>20 || !value.every(valid)) throw Error('原会话状态无效')
+      if(older && before && value.some(item=>item.turn>=before!)) throw Error('原会话分页无效')
       failures=0
-      answers.clear()
+      if(!older) answers.clear()
+      before=value.length===20?Math.min(...value.map(item=>item.turn)):undefined
       for(const row of value) answers.set(row.eventId,row)
       render()
+      if(before) window.requestAnimationFrame(()=>sync())
       // 断流提示可能略早于 turn/end，给宿主释放活动标记留出短暂时间。
-      if(!value.some(row=>row.waiting) && (value.length || missing--<=0)) return
+      if(!Array.from(answers.values()).some(row=>row.waiting)) {
+        if(missing<=0) return
+        missing--
+      }
     } catch {
       if (signal.aborted || version!==epoch) return
       answers.clear()
       clearViews()
+      before=undefined
       if(++failures>=3) return
+    } finally {
+      if(version===epoch) loading=false
     }
+    window.clearTimeout(timer)
     if (++attempts<90) timer=window.setTimeout(()=>void update(version),attempts<15?1800:10000)
   }
   function sync(force=false,justInterrupted=false) {
@@ -135,10 +151,15 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     if(selected!==active || force) {
       window.clearTimeout(timer)
       if(selected!==active) { active=selected;answers.clear();clearViews() }
+      before=undefined
+      loading=false
       attempts=failures=0
       missing=justInterrupted?2:0
       const version=++epoch
       if(active) timer=window.setTimeout(()=>void update(version),250)
+    } else if(before && !loading && area && Array.from(area.querySelectorAll<HTMLElement>('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]'))
+      .some(row=>Number(row.dataset.chatTurn)<before!)) {
+      void update(epoch,true)
     }
     if(answers.size) render()
   }
