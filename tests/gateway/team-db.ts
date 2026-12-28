@@ -61,7 +61,11 @@ function reply(answer:unknown) {
 }
 
 function checked(decision:string|undefined,count:number,first='ok',answer='') {
-  return envelope({...decision?{decision}:{},...Object.fromEntries(Array.from({length:count},(_,i)=>['c'+(i+1),i?'ok':first])),answer})
+  if(!decision) return envelope({
+    ok:Array.from({length:count},(_,i)=>i+1).filter(n=>n>1 || first==='ok'),
+    fixed:first==='fixed'?[1]:[],unknown:[],conflict:[],answer,
+  })
+  return envelope({decision,...Object.fromEntries(Array.from({length:count},(_,i)=>['c'+(i+1),i?'ok':first])),answer})
 }
 
 function envelope(payload:object) {

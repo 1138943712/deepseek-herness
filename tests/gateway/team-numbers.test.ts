@@ -30,7 +30,9 @@ test('只将可复核的本地问题交给第四步，不引入另一轮数据�
         assert.ok(!data.localCheck.join(' ').includes(q))
         assert.equal(data.question,q)
         const corrections=Object.fromEntries(constraints.clauses.map((_,i)=>['c'+(i+1),i?'ok':'fixed']))
-        const content=JSON.stringify({...data.facts?{}:{decision:'repair'},...corrections,answer:good})
+        const content=JSON.stringify(data.facts?
+          {ok:constraints.clauses.slice(1).map((_,i)=>i+2),fixed:[1],unknown:[],conflict:[],answer:good}:
+          {decision:'repair',...corrections,answer:good})
         return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]})
       }},q,constraints,bad)
     assert.equal(count,1)
@@ -67,7 +69,7 @@ test('复核成稿时单独给出正文范围，合计和数字结论不能被�
   const q=budget+'约两百字。'
   const terms=briefConstraints(q)
   const draft='小书屋活动安排。'
-  const statuses=Object.fromEntries(terms.clauses.map((_,i)=>['c'+(i+1),'ok']))
+  const statuses={ok:terms.clauses.map((_,i)=>i+1),fixed:[],unknown:[],conflict:[]}
   const response=await checkBrief({key:'only-for-tests',signal:AbortSignal.timeout(2000),maxTokens:1200,
     requestTimeoutMs:1000,request:async(_,init)=>{
       const {messages,tool_choice}=JSON.parse(String(init?.body))
@@ -87,7 +89,7 @@ test('复核成稿时单独给出正文范围，合计和数字结论不能被�
   assert.equal(finalizeBrief(q,terms,response.value!.answer).reason,'length')
 })
 
-test('核算任务仅用逐条状态推导动作，拒绝重名、乱序、状态矛盾及额外字段',async()=>{
+test('核算任务仅用逐条状态推导动作，拒绝重名、漏项、状态矛盾及额外字段',async()=>{
   const q='预算上限300元，列出三项开支和合计。'
   const terms=briefConstraints(q)
   assert.equal(terms.clauses.length,2)
@@ -96,16 +98,16 @@ test('核算任务仅用逐条状态推导动作，拒绝重名、乱序、状�
     signal:AbortSignal.timeout(2000),request:async()=>Response.json({choices:[{
       finish_reason:'stop',message:{role:'assistant',content},
     }]})},q,terms,draft)
-  for(const [c1,c2,answer,action] of [
-    ['ok','ok','','pass'],['fixed','ok','读者签到后轮流领读。','repair'],['unknown','conflict','','clarify'],
-  ])assert.equal((await check(JSON.stringify({c1,c2,answer}))).value?.action,action)
-  for(const content of [
-    '{"c1":"ok","c2":"ok","answer":"擅自替换"}',
-    '{"c1":"conflict","c2":"fixed","answer":"修改"}',
-    '{"c1":"ok","c2":"fixed","answer":""}',
-    '{"c2":"ok","c1":"ok","answer":""}',
-    '{"c1":"fixed","\\u00631":"ok","c2":"ok","answer":""}',
-    '{"decision":"pass","c1":"ok","c2":"ok","answer":""}',
-    '{"c1":"ok","answer":""}',
-  ])assert.equal((await check(content)).failure,'invalid_output')
+  const pass={ok:[1,2],fixed:[],unknown:[],conflict:[],answer:''}
+  const repair={...pass,ok:[2],fixed:[1],answer:'读者签到后轮流领读。'}
+  const ask={...pass,ok:[],unknown:[1],conflict:[2]}
+  for(const [value,action] of [[pass,'pass'],[repair,'repair'],[ask,'clarify']] as const)
+    assert.equal((await check(JSON.stringify(value))).value?.action,action)
+  for(const value of [
+    {...pass,answer:'擅自替换'},{...pass,ok:[1]},{...pass,ok:['1',2]},{...pass,ok:[1,1,2]},
+    {...pass,ok:[1,2,3]},{...pass,ok:[1.5,2]},{...pass,ok:[0,1]},{...pass,ok:[1],fixed:[2]},
+    {...repair,ok:[],unknown:[2]},{...ask,answer:'替换'},{...pass,decision:'pass'},
+    {c1:'ok',c2:'ok',answer:''},{...pass,unknown:null},
+  ])assert.equal((await check(JSON.stringify(value))).failure,'invalid_output')
+  assert.equal((await check('{"ok":[1],"\\u006fk":[1,2],"fixed":[],"unknown":[],"conflict":[],"answer":""}')).failure,'invalid_output')
 })
