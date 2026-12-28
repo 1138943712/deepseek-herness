@@ -11,6 +11,8 @@ import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Complet
 import { measureModel } from './monitor-model.ts'
 import { imageQueries, maxChatSteps, type ToolMessage } from './chat-tools.ts'
 import type { Binding, Store } from './store.ts'
+import { imageAgent } from './image-agent.ts'
+import { analyzeImage, visionTemplateVersion, type Observation } from './deepseek-vision.ts'
 import type { ImageApi } from './image-api.ts'
 import type { MessageKey } from '../../packages/contracts/image.ts'
 
@@ -94,7 +96,7 @@ export async function settleUsage(db:PoolClient,employee:string,event:string,usa
 const changed = '本轮对话期间记忆已变更，已隐藏旧回答。请重新提问。'
 const accepted = (result: Completion) => !!(result.answer || result.image || result.tools || result.report)
 
-export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch) {
+export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch, root='/opt/private-assets') {
   const history = recentChat()
   async function respond(turn: Turn, client: AbortSignal, progress?: (event: ChatProgress) => void): Promise<string> {
     const signal = AbortSignal.any([client, AbortSignal.timeout(50_000)])
@@ -133,7 +135,30 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const pairs = textOnly || focusKey ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
     const query = imageQueries(images,binding,turn.sessionKey,text,focusKey)
+    const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
+    // 视觉结果直接交给用户，不回流为工具指令、对话历史或长期记忆。
+    async function observe(read:(db:PoolClient,signal:AbortSignal)=>Promise<string|Buffer>) {
+      const bytes = await store.transaction(binding,async db=>{
+        await memoryStore(db,employee,randomUUID()).lock()
+        if (revision!==await activeRevision(db,employee)) return changed
+        const data=await read(db,signal)
+        if (typeof data==='string') return data
+        if (!await registerUsage(db,employee,eventKey,visionTemplateVersion,2)) throw Error('重复的识图请求')
+        signal.throwIfAborted()
+        return data
+      })
+      if(typeof bytes==='string') return bytes
+      const observation:Observation = await measureModel(chatModel,'vision',false,
+        ()=>analyzeImage(key,bytes,text,request,signal),result=>!!result.description)
+        .catch(()=>({inputTokens:null,outputTokens:null}))
+      return store.transaction(binding,async db=>{
+        await memoryStore(db,employee,randomUUID()).lock()
+        await settleUsage(db,employee,eventKey,observation,!!observation.description,2)
+        if (revision!==await activeRevision(db,employee)) return changed
+        return observation.description ?? '未能可靠识别原图，本次没有生图，也不会自动重发。'
+      })
+    }
     function finish(answer: string,target?:ReportTarget) {
       signal.throwIfAborted()
       history.add(turn,revision,answer,query.focus(target))
@@ -157,7 +182,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),follow:!!focusKey}),accepted)
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),follow:!!focusKey,imageTools:agent.names}),accepted)
       } catch {
         // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
         result = {inputTokens:null, outputTokens:null}
@@ -191,7 +216,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         return query.report()
       }
       if (!textOnly && result.image && turn.source && step === 1) {
-        const reply = await images.fromChat(binding,turn.source,text,result.image,candidates,signal,turn.selected)
+        const reply = await agent.execute(result.image,signal,observe)
+        if (result.image.name==='analyze_image') return reply
         history.add(turn,revision,'已处理图片请求，实际可用图片由当前会话决定。')
         return reply
       }

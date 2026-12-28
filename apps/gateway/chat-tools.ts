@@ -90,11 +90,10 @@ interface ToolReply { role: 'tool'; tool_call_id: string; content: string }
 export type ToolMessage = AssistantMessage | ToolReply
 
 /** 整批校验后才允许执行。只回传协议所需字段，丢弃服务商附带的其他内容。 */
-export function toolRequest(message: Record<string, unknown>, key: string, context: ToolContext): ToolRequest | undefined {
+export function proposedCalls(message: Record<string, unknown>, key: string) {
   const { content, tool_calls: calls } = message
   if (content != null && (typeof content !== 'string' || content.length > 2000 || content.includes(key))) return
   if (!Array.isArray(calls) || calls.length < 1 || calls.length > 2) return
-  const ids = new Set(context.messages.flatMap(item => item.role === 'tool' ? [item.tool_call_id] : []))
   const proposed: ProposedCall[] = []
   for (const call of calls) {
     // 非流式响应也可能带有批内序号，回传时只保留调用标识、类型和函数。
@@ -109,6 +108,13 @@ export function toolRequest(message: Record<string, unknown>, key: string, conte
     if (raw.indexOf(':') !== raw.lastIndexOf(':')) return
     proposed.push({id:call.id,name,args})
   }
+  return proposed
+}
+
+export function toolRequest(message: Record<string, unknown>, key: string, context: ToolContext): ToolRequest | undefined {
+  const proposed = proposedCalls(message,key)
+  if (!proposed) return
+  const ids = new Set(context.messages.flatMap(item => item.role === 'tool' ? [item.tool_call_id] : []))
   const checked = validateBatch(context.access,proposed,ids)
   if (checked) return { content: null, calls: checked }
 }

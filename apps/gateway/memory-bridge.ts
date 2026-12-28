@@ -8,6 +8,7 @@ import {isChatProgress,type ChatProgress} from '../../packages/contracts/chat-pr
 import {fields,type Input,type Reference} from '../../packages/contracts/memory.ts'
 import {imagePath} from '../../packages/contracts/image.ts'
 import {explicitReference,needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
+import {readPolicy} from './image-policy.ts'
 import type {ImageApi} from './image-api.ts'
 import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
 import type {DeepSeekKeys} from './deepseek.ts'
@@ -57,7 +58,9 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const previous=last && last.expires>Date.now() ? last : undefined
     const analysis=analyze(text,previous?.scope)
     const blocked=keys.chat && localNotice(text,pureText,keys.chat)
-    const items=analysis.candidates.filter(x=>text.includes(x.excerpt))
+    const direct=pureText && !!parseImageIntent(text)
+    const selected=pureText ? explicitReference(text) : undefined
+    const items=direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
     const command=text.trim().replace(/[。！!？?]$/u,'')
     const inspect=/^(?:你记住了什么|查看(?:我的)?记忆|我的记忆)$/u.test(command)
     const manage=/^(?:忘掉这条|删除这条|以后不用这条|停用这条|这条规则是错的|你没照做|你没有照做)(?:记忆)?$/u.test(command)
@@ -74,9 +77,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       }
       if(blocked) {
         ticket.notice=blocked
-      } else if(pureText && parseImageIntent(text)) {
+      } else if(!chat && direct) {
         // 请求在取得提交权之前才按本人最新有效版本召回，避免模拟对话提前记使用次数。
-        authorized=true
+        if(readPolicy().selfService) ticket.notice='对话模型未启用，本次未提交生图。'
+        else authorized=true
       } else if(pureText && !chat && needsImageDetails(text)) {
         ticket.notice='本次未提交生图。请在一条消息里描述一张图的内容，例如“帮我画一只橘猫”。'
       } else if(manage) {
@@ -107,11 +111,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
           ticket.notice='已保存 '+items.length+' 项记忆。'
         }
       } else {
-        ticket.refs=(await memory.recall(event,text,analysis)).map(ref)
+        ticket.refs=direct || selected ? [] : (await memory.recall(event,text,analysis)).map(ref)
         if(chat) {
           const omitHistory=(analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
-          const selected=explicitReference(text)
           ticket.chat={binding,...event,text:selected?.instruction??text,selected: selected?.assetId,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
         }

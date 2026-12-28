@@ -36,7 +36,7 @@ docker compose up -d --no-build --no-deps --force-recreate --wait portal
 docker compose ps
 ```
 
-内网设备访问 `http://10.0.0.42:18681/portal`，使用同一组账号登录。本机和内网地址分别校验来源，切换地址时需要重新登录。“生图”里的历史任务可以直接查看。对话中的本机生图回执在内网浏览器中会打开当前地址的任务详情。
+内网设备访问 `http://10.0.0.42:18681/portal`，使用同一组账号登录。本机和内网地址分别校验来源，切换地址时需要重新登录。“生图”里的历史任务可以直接查看。对话中的图片和版本均通过当前登录入口读取。
 
 当前为测试用 HTTP，账号密码和业务数据按明文传输。仅在可信测试网内使用。`portal` 单独监听配置的 IP 和本机回环。工作区、数据库和后台作业使用内部连接。启用或更新地址会重建入口，已有会话需要重新登录。
 
@@ -44,9 +44,21 @@ docker compose ps
 
 ## 本机真实生图
 
-A 和 B 均已启用 Grsai GPT Image 2.6。在对话里发送 `帮我画一只橘猫`、`生成一个橘猫` 或 `生成一张白色水杯主图`，本机识别后直接交给 Grsai，每条指令生成一张。可以在同一条消息里继续描述动作、背景和光线。普通画面按描述构造，商品主图使用商品摄影模板。对话中自动显示进度和归档后的图片。点击回执链接可查看任务详情，历史成品也可在“生图”中查看。
+A 和 B 共用工作区入口。DeepSeek 通过原生工具调用选择操作，独立的[生图 Agent](./apps/gateway/image-agent.ts)复核本人原话和选图权限。生成和改图使用 Grsai GPT Image 2.6，**明确要求出图就直接计费**，每次一张。新任务在对话中显示进度，完成后原位显示成品。回执不明时到“生图”面板核对原任务，避免重复发送。
 
-要使用参考图，展开“用我的素材作参考图”，选择本人已获准外发的 PNG（最大 2 MiB），复制例句后在对话里发送。**明确的生图指令直接计费。** 复制例句、打开面板和查看旧图不会发单。进度不明时在面板刷新原任务，避免重复发送。
+| 在对话中输入 | 工作区行为 |
+| --- | --- |
+| 画一张蓝色帆船的水彩插画，浅米色背景 | `generate_image` 创建新作品，按本轮要求和适用偏好构造请求 |
+| 识别上一张图的主体和颜色 | `analyze_image` 读取本人原图并用 DeepSeek 回答，独立计量，不向 Grsai 发单 |
+| 把上一张图的背景改成淡粉色，保留帆船的颜色和构图 | `edit_image` 使用原图和修改要求创建新版本，保留旧版 |
+| 把第一版改成夜景 | 从本会话最近作品的第一版另开分支。第几张按会话内成品顺序计算 |
+| 上一张图完成了吗 | 只查任务状态，不会生成、重试或读取图片内容 |
+
+点击对话中的成品或在“生图”面板选择“查看成品与版本”，可切换版本、查看父版本、下载或复制参考编号。跨会话续改时，把复制的 `【参考图 #编号】` 粘贴到新消息开头并补上要求。新上传的参考图可从“用我的素材作参考图”中选择。仅选用已获准外发的本人素材。
+
+识图和常规改图会把去除元数据的图片副本交给 DeepSeek，最长边 1024 像素。明确要求原样、不扩写时跳过视觉补充。改图会将原图和修改要求交给 Grsai。视觉结果不写入长期记忆。普通对话不转发附件。模型不能提供账号、路径或任意素材编号。生图与查单工具分开授权，任务列表和视觉回答均不能触发新订单。
+
+启用此流程需同时更新工作区与网关，并开启 DeepSeek 对话。可用 `sh scripts/test-image-runtime.sh --image-agent` 和 `sh scripts/test-image-runtime.sh --image-versions` 在独立的离线数据库回放双账号流程，不使用真实密钥。
 
 原来的两笔验收单各消耗 600 积分，保留原单与成品。自助生图按账号逐笔登记任务和服务商回执，本机对 A、B 均不设置每日、每月次数或金额上限。每条指令生成一张。Grsai 回执按积分记账，未提供的人民币实付金额留空，需以账单核对。
 
@@ -78,7 +90,7 @@ git -C upstream/deepseek-harness rev-parse HEAD
 | 企业插件 | [本人输入与附件检查](./plugins/harness/phase-one.ts) |
 | 普通对话 | [工作区路由](./apps/pilot/model.ts)、[对话授权与上下文](./apps/gateway/chat-service.ts)、[DeepSeek 适配器](./apps/gateway/deepseek-chat.ts)、[只读查询工具](./apps/gateway/chat-tools.ts) |
 | 个人与生图记忆 | [会话插件](./plugins/harness/memory.ts)、[提取与召回](./packages/contracts/memory-rules.ts)、[版本与依据](./apps/gateway/memory-store.ts)、[整理队列](./apps/gateway/memory-review.ts) |
-| 生图与归档 | [生图工具](./plugins/harness/image.ts)、[请求构造器](./apps/gateway/image-builder.ts)、[Grsai 适配器](./apps/gateway/grsai.ts)、[异步执行](./apps/gateway/image-runner.ts)、[私有归档](./apps/gateway/image-archive.ts) |
+| 生图与归档 | [视觉理解](./apps/gateway/deepseek-vision.ts)、[版本查询](./apps/gateway/image-versions.ts)、[请求构造器](./apps/gateway/image-builder.ts)、[Grsai 适配器](./apps/gateway/grsai.ts)、[异步执行](./apps/gateway/image-runner.ts)、[私有归档](./apps/gateway/image-archive.ts) |
 | 登录、素材和作业 | [统一入口](./apps/gateway/entry.ts)、[工作区服务](./apps/gateway/main.ts)、[文件授权](./apps/gateway/assets.ts)、[受限作业](./apps/worker/main.ts)、[数据库说明](./db/README.md) |
 | 部署和验收 | [实施计划](./DeepSeek-Harness-企业版本地部署计划.md)、[第一阶段记录](./第一阶段本机运行与验收.md) |
 

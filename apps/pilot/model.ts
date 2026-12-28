@@ -48,7 +48,7 @@ function probeResult(content: unknown) {
 }
 
 /** 仅依据本次对话历史判断是否已请求工具，两个工作区之间不共享状态。 */
-function reply(messages: Fields[], tools: Fields[]): Fields {
+function reply(messages: Fields[], tools: Fields[], localImages=true): Fields {
   if (!tools.some(isProbe)) return { content: plainReply }
   let hasRule = false
   let hasUser = false
@@ -94,7 +94,7 @@ function reply(messages: Fields[], tools: Fields[]): Fields {
   }
   if (!hasUser) return { content: plainReply }
   // rc.4 先构造快照、再追加本轮用户消息。插件核实原消息后，生图标记可能到探针返回时才出现。
-  const imageRequested = (canGenerate || hasRule && confirmedByProbe) && tools.some(isImageTool)
+  const imageRequested = localImages && (canGenerate || hasRule && confirmedByProbe) && tools.some(isImageTool)
   if (!callId || imageRequested && !imageCall) {
     const name = imageRequested ? imageToolName : probeName
     return { tool_calls: [{ index: 0, id: `call_${randomUUID()}`, type: 'function',
@@ -151,7 +151,9 @@ async function handle(request: IncomingMessage, response: ServerResponse, firstC
   const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   if (!isObject(body) || !Array.isArray(body.messages) || !body.messages.every(isObject)
     || body.stream === false) return fail(response, 400)
-  const delta = reply(body.messages, entries(body.tools))
+  const tools = entries(body.tools)
+  // 接入网关后，快捷标记也要走当轮的真实原生工具决策，不能先由本地模型直接出图。
+  const delta = reply(body.messages, tools, !resolve)
   const id = `chatcmpl-${randomUUID()}`
   const meta = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'local-chat' }
   // 每个增量归入同一条助手消息。只发可读文本，不触发宿主的工具执行或内部推理展示。
@@ -179,12 +181,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, firstC
       response.once('close', () => { if (!response.writableFinished) abort.abort() })
       let queries = 0
       try {
-        const {reply,local} = await resolve(marker,abort.signal,event=>{
+        const {reply:answer,local} = await resolve(marker,abort.signal,event=>{
           abort.signal.throwIfAborted()
           send({content:'> ' + progressText(event) + '  \n'})
           queries++
         })
-        delta.content = local ? delta.content + reply : reply
+        const fallback = local ? reply(body.messages,tools) : undefined
+        if (fallback?.tool_calls) {
+          delete delta.content
+          delta.tool_calls = fallback.tool_calls
+        } else delta.content = local ? delta.content + answer : answer
         if (queries) delta.content = '> 共调用 ' + queries + ' 次工具\n\n' + delta.content
       } catch {
         delta.content = (queries ? '> 已记录 ' + queries + ' 次工具调用\n\n' : '') + interrupted

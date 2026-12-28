@@ -101,7 +101,7 @@ test('自动选工具前后都可直接回答，损坏的协议和查询后的�
   assert.equal((await respond('{"action":"edit","description":"水杯图"}',false)).image,undefined)
 })
 
-test('单次 DeepSeek 对话同时判断生图意图和回答，不接受工具参数、越权素材或编造描述', async () => {
+test('普通对话仍可回答和澄清，旧 JSON 意图不再有生图执行权', async () => {
   const route = (text: string, value: object) => completeChat(key,text,[],[],signal,async (_,opts)=>{
     const body = JSON.parse(String(opts?.body))
     assert.equal(body.response_format.type,'json_object')
@@ -110,9 +110,9 @@ test('单次 DeepSeek 对话同时判断生图意图和回答，不接受工具�
     return Response.json({...payload,choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(value)}}]})
   },1)
   const create = {action:'create', description:'飞过冰川的纸飞机'}
-  assert.deepEqual((await route('来个飞过冰川的纸飞机',create)).image,create)
+  assert.equal((await route('来个飞过冰川的纸飞机',create)).image,undefined)
   const edit = {action:'edit',description:'把背景换成海边'}
-  assert.deepEqual((await route(edit.description,edit)).image,edit)
+  assert.equal((await route(edit.description,edit)).image,undefined)
   assert.equal((await route('这个提示词怎么写？',{action:'chat',answer:'先描述主体'})).answer,'先描述主体')
   for (const text of ['别生成飞过冰川的纸飞机','如何画飞过冰川的纸飞机','画两张飞过冰川的纸飞机',
     '引用“飞过冰川的纸飞机”','下次生成飞过冰川的纸飞机','请画飞过冰川的纸飞机并发送给客户','请画一只猫'])

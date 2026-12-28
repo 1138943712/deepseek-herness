@@ -60,19 +60,20 @@ test('追问只匹配紧邻的本人成功消息，账户、临时排除、修�
 })
 
 const marker = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-async function postChat(server: ReturnType<typeof createModelServer>) {
+async function postChat(server: ReturnType<typeof createModelServer>,ready=false) {
   const address = server.address()
   assert.ok(address && typeof address === 'object')
   const probe = {type:'function',function:{name:'enterprise_probe'}}
   const messages = [
     {role:'system',content:'private'},
-    {role:'user',content:'<system-reminder>Current runtime context: none. PILOT_RULE_OK PILOT_MEMORY_'+marker+'</system-reminder>'},
+    {role:'user',content:'<system-reminder>Current runtime context: none. PILOT_RULE_OK PILOT_MEMORY_'+marker+(ready?' PILOT_IMAGE_READY':'')+'</system-reminder>'},
     {role:'user',content:'private'},
     {role:'assistant',tool_calls:[{id:'one',...probe}]},
-    {role:'tool',tool_call_id:'one',content:'private'},
+    {role:'tool',tool_call_id:'one',content:ready?JSON.stringify({
+      status:'PILOT_TOOL_OK',source:'user',imageCount:0,fileCount:0,imageReady:true}):'private'},
   ]
   return fetch('http://127.0.0.1:'+address.port+'/v1/chat/completions',{
-    method:'POST',body:JSON.stringify({messages,tools:[probe]}),signal:AbortSignal.timeout(5000)})
+    method:'POST',body:JSON.stringify({messages,tools:ready?[probe,{type:'function',function:{name:'enterprise_generate_image'}}]:[probe]}),signal:AbortSignal.timeout(5000)})
 }
 
 test('工作区只传当轮标识，真实答复按纯文本返回，网关错误不回显、不切回模拟', async () => {
@@ -177,5 +178,26 @@ test('接收首条进度后取消，工作区同步终止网关等待且不重�
     assert.equal(calls,1)
   } finally {
     if (server.listening) await server[Symbol.asyncDispose]()
+  }
+})
+
+test('即使插件及探针命中快捷指令也先兑换票据，真实网关错误不会回退到旧出图工具',async()=>{
+  let count=0
+  const server=createModelServer(undefined,async id=>{
+    assert.equal(id,marker)
+    if(++count===2) throw Error('模拟服务异常')
+    return {reply:'工作区处理完毕',local:count===3}
+  })
+  try {
+    server.listen(0,'127.0.0.1')
+    await once(server,'listening')
+    for(const expected of [/工作区处理完毕/u,/不会自动重发/u,/enterprise_generate_image/u]){
+      const result=await (await postChat(server,true)).text()
+      assert.match(result,expected)
+      if(count<3) assert.doesNotMatch(result,/tool_calls|enterprise_generate_image/u)
+    }
+    assert.equal(count,3)
+  } finally {
+    if(server.listening) await server[Symbol.asyncDispose]()
   }
 })
