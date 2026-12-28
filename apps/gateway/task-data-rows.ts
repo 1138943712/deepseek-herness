@@ -27,7 +27,12 @@ export function validTask(input:unknown):input is TaskInput {
   return input.rows.length>0 && (input.compare===undefined || validRows(input.compare) && input.compare.length>0)
 }
 
-const filterPattern=/(?:数量|金额|销量|单价|价格|保留|筛选|只看|只要)?(?:为)?(不小于|不少于|不低于|大于等于|大于或等于|至少|>=|≥|不大于|不多于|不高于|小于等于|小于或等于|至多|最多|<=|≤|不超过|超过|大于|多于|高于|>|小于|少于|低于|不足|<|等于|(?<=数量|金额|销量|单价|价格)=)\s*(-?\d+(?:\.\d+)?)/gu
+const filterPattern=/(?:数量|金额|销量|单价|价格|保留|筛选|只看|只要)?(?:为)?(不小于|不少于|不低于|大于等于|大于或等于|至少|>=|≥|不大于|不多于|不高于|小于等于|小于或等于|至多|最多|<=|≤|不超过|超过|大于|多于|高于|>|小于|少于|低于|不足|<|等于|(?<=数量|金额|销量|单价|价格)=)\s*(-?\d+(?:\.\d+)?)?/gu
+// 单位只占阈值和后续操作之间的位置；“10盒筛选”与“10盒再排序”的单位相同。
+function filterUnit(suffix:string) {
+  const word=/^[\p{Script=Han}a-zA-Z%¥￥$€]+/u.exec(suffix)?.[0]??''
+  return word.split(/的|以[上下]|及|后|再|并|且|和|按|排序|(?:进行)?(?:筛选|过滤)|生成|分组|汇总|统计|只|前|给|为|显示|或|这|整理/u,1)[0]
+}
 function range(op:string,current:bigint,threshold:bigint) {
   if(/^(?:不小于|不少于|不低于|大于等于|大于或等于|至少|>=|≥)$/u.test(op)) return current>=threshold
   if(/^(?:不大于|不多于|不高于|小于等于|小于或等于|至多|最多|<=|≤|不超过)$/u.test(op)) return current<=threshold
@@ -45,10 +50,15 @@ export function taskOptions(text:string) {
   const top=/(?:前|top|最大|最小)(\d{1,4})(?:名|条|行|项|个|笔|$)/iu.exec(q)
   const grouped=/分组|分类统计|分开统计|分别统计|按(?:店铺|门店|品名|名称|组|标签|商品|类别|分类|品类|渠道)(?:来)?(?:统计|合计|汇总|聚合|归类)/u.test(q)
   const byLabel=/按(?:品名|名称|标签|商品)/u.test(q)
-  const filter=[...q.matchAll(filterPattern)]
+  const matches=[...q.matchAll(filterPattern)]
+  const filter=matches.map(match=>({
+    operator:match[1],threshold:match[2]??'',unit:filterUnit(q.slice(match.index+match[0].length)),
+  }))
+  const alternative=matches.some((match,i)=>i>0 && /或|(?:^|[^a-z])or(?:$|[^a-z])/iu
+    .test(q.slice(matches[i-1].index+matches[i-1][0].length,match.index)))
   const dedup=/(?:去重|剔除重复|删除重复|排除重复)/u.test(q) && !/(?:不|别|不要|取消)去重/u.test(q)
   return {
-    text:q,filter,grouped,byLabel,dedup,
+    text:q,filter,alternative,grouped,byLabel,dedup,
     table:!omitTable && /表格|制表|做成表|生成表|转成表|整理成表|列成表|表单|表形式|markdown表/iu.test(q),
     duplicates:dedup || /重复|查重|重项/u.test(q) && !/(?:不要|不需要|不用|无需|别)(?:查重|检查重复)/u.test(q),
     average:/平均|均值/u.test(q),
@@ -86,21 +96,18 @@ export function duplicates(rows:readonly TaskRow[]) {
 /** 输入按原行顺序处理。筛选与排序先于汇总，只有本人明确要求去重时才合并完全相同的记录。 */
 export function selectRows(source:TaskRow[],options:TaskOptions) {
   let rows=source.map(copy)
-  if(options.filter.length>1 && /或者|或是|或小于|或大于|\bor\b/iu.test(options.text))
+  if(options.alternative)
     throw new TaskIssue('请分别说明需要保留的数量范围。')
   if(options.filterAsked && !options.filter.length && !options.sort && !options.dedup)
     throw new TaskIssue('请指定筛选条件，例如数量大于 10。')
-  for(const match of options.filter) {
-    const [,operator,number]=match
+  for(const {operator,threshold:number,unit} of options.filter) {
+    if(!number) throw new TaskIssue('请补全筛选条件中的数量。')
     const threshold=amount(number)
-    const suffix=options.text.slice(match.index+match[0].length)
-    const units=[...new Set(source.map(row=>row.unit))].filter(Boolean).sort((a,b)=>b.length-a.length)
-    const wanted=units.find(unit=>suffix.startsWith(unit))
-    if(!wanted && /^[\p{Script=Han}a-zA-Z%¥￥$€]/u.test(suffix) && !/^(?:的|以上|以下|后|再|并|且|和|按|排序|生成|分组|汇总|统计|只|前|给|为|显示|或|这|整理)/u.test(suffix))
+    if(unit && !source.some(row=>row.unit===unit))
       throw new TaskIssue('筛选单位与原始资料不一致，请核对单位。')
-    if(!wanted && new Set(source.map(row=>row.unit)).size>1 && !/按单位|分单位/u.test(options.text))
+    if(!unit && new Set(source.map(row=>row.unit)).size>1 && !/按单位|分单位/u.test(options.text))
       throw new TaskIssue('存在多种单位。请为筛选条件指定单位。')
-    rows=rows.filter(row=>(!wanted || row.unit===wanted) && range(operator,amount(row.quantity),threshold))
+    rows=rows.filter(row=>(!unit || row.unit===unit) && range(operator,amount(row.quantity),threshold))
   }
   if(options.dedup) {
     const seen=new Map<string,string>()

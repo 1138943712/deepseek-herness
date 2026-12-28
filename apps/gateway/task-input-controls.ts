@@ -18,17 +18,13 @@ function conditions(raw:string) {
   if(/(?:取消|不再|不要|不用|别)(?:筛选|过滤)|全部数量|显示全部/u.test(text)) control.filter=''
   else if(options.filter.length) {
     const clauses:string[]=[]
-    for(const match of options.filter) {
-      const suffix=options.text.slice(match.index+match[0].length)
-      const unit=/^[a-z%]+|^[\p{Script=Han}]{1,2}/iu.exec(suffix)?.[0]
-        .replace(/(?:的|及|以|且|和|并|按|再|排|前|才|后|生|统|汇|分|给|显|或|这|整).*$/u,'')??''
-      const value=parseScalar(match[2]+unit)
-      if(!value) return {...control,filter:''}
-      // 运算符由 taskOptions 的封闭词表提供，数量和单位重新校验，不保留原消息。
-      clauses.push('数量'+match[1]+value.quantity+value.unit)
+    for(const {operator,threshold,unit} of options.filter) {
+      const value=parseScalar(threshold+unit)
+      // 无法校验的阈值保留为缺值条件，下一轮继续要求补全；只有明确取消才能清除筛选。
+      clauses.push('数量'+operator+(value?value.quantity+value.unit:''))
     }
-    control.filter=(/分单位|按单位/u.test(text)?'按单位':'')+clauses.join('，')
-  }
+    control.filter=(/分单位|按单位/u.test(text)?'按单位':'')+clauses.join(options.alternative?'或者':'，')
+  } else if(options.filterAsked && !options.sort && !options.dedup) control.filter='数量等于'
   if(/全部(?:行|项)|显示全部|取消(?:条数)?限制/u.test(text)) control.limit=''
   else if(options.top!==undefined) control.limit='前'+options.top+'条'
   return control
