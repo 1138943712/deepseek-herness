@@ -26,6 +26,12 @@ function approved(names:readonly TaskToolName[]):names is readonly Job[] {
     names.every(name=>Object.hasOwn(roles,name))
 }
 
+// 自动分工将确定性的算术交给网关，至少保留两路独立角色。显式分工和旧断点沿用原协议。
+function localWork(names:readonly TaskToolName[]) {
+  return names.filter((name):name is 'aggregate_data'|'sort_filter'=>name==='aggregate_data' || name==='sort_filter')
+    .slice(0,Math.max(0,names.length-2))
+}
+
 /** 显式委派或至少三项必要工作。简单任务、需动态查偏好及旧的单智能体断点保持原路径。 */
 export function useTeam(context:TeamContext,planner:Planner) {
   const {turn}=context
@@ -33,7 +39,7 @@ export function useTeam(context:TeamContext,planner:Planner) {
   if(turn.lease.step>1) return !Array.isArray(turn.lease.checkpoint)
   const required=planner.pending()
   if(teamInstruction(turn.text)!==undefined) return true
-  return required.length>=3 && required.length+2<=turn.policy.maxSteps && !planner.needsPreference()
+  return required.length>=3 && required.length-localWork(required).length+2<=turn.policy.maxSteps && !planner.needsPreference()
 }
 
 /** 专业角色只交原生调用，网关核对实际执行权限。断点只保留已分配的顺序和工具结果摘要。 */
@@ -43,37 +49,55 @@ export async function runTeamTask(context:TeamContext,planner:Planner) {
   const required=planner.pending()
   if(!lease || !policy || !task || !approved(required)) throw new UnverifiedTask()
   const runtime=teamRuntime(context)
-  if(required.length+2>policy.maxSteps)
+  const {step:start,checkpoint:saved}=lease
+  const automatic=teamInstruction(turn.text)===undefined
+  const legacy=start!==1 && saved!==null && typeof saved==='object' && 'team' in saved && saved.team===1
+  const local:Job[]=automatic && !legacy?localWork(required):[]
+  const remote=required.filter(name=>!local.includes(name))
+  const version=local.length?2:1
+  if(remote.length+2>policy.maxSteps)
     return runtime.decline('协作所需的步骤超过当前上限，请减少任务要求或改用普通对话。')
   if(planner.needsPreference())
     return runtime.decline('请直接说明需要的排列顺序，协作角色不会代查个人偏好。','missing_context')
   const text=task.directives+'，'+(teamInstruction(turn.text)??turn.text)
   const allowed=taskPlan(text,task.input)
+  if(required.some(name=>!allowed.includes(name) || !policy.tools[name])) throw new UnverifiedTask()
   const verify=(order:unknown):Job[]=>{
-    if(!Array.isArray(order) || order.length!==required.length || !approved(order) ||
-      order.some(name=>!required.includes(name) || !allowed.includes(name) || !policy.tools[name]))
+    if(!Array.isArray(order) || order.length!==remote.length || !approved(order) ||
+      order.some(name=>!remote.includes(name) || !allowed.includes(name) || !policy.tools[name]))
       throw new UnverifiedTask()
     return order
   }
-  const start=lease.step
-  const saved=lease.checkpoint
+  const collect=(name:Job)=>({name,data:runTaskTool(name,task.input,text)})
+  const results:ReturnType<typeof collect>[]=[]
   let order:Job[]
   if(start===1) {
     const assigned:Job[]=[]
     await runtime.batch<TaskToolName[]>([],[{template:coordinator,operation:140,
-      run:options=>assignTeam(options,required)}],async ([names])=>{
+      run:options=>assignTeam(options,remote)}],async ([names],db)=>{
         assigned.push(...verify(names))
-        return {checkpoint:{team:1,order:assigned}}
+        const events=[]
+        if(automatic) await recordAgentStep(db,eventKey,1,'auto_team')
+        if(local.length) events.push(taskEvent(240))
+        for(const name of local) {
+          signal.throwIfAborted()
+          const begin=performance.now()
+          results.push(collect(name))
+          await recordAgentStep(db,eventKey,1,'tool',performance.now()-begin,name)
+          events.push(taskEvent(roles[name].tool))
+        }
+        const proof=local.length?{receipt:digest(JSON.stringify(results))}:{}
+        return {checkpoint:{team:version,order:assigned,...proof},events}
       })
     order=assigned
   } else {
-    if(start!==2 && start!==required.length+2 ||
-      !fields(saved,start===2?['team','order']:['team','order','receipt']) || saved.team!==1)
+    if(start!==2 && start!==remote.length+2 ||
+      !fields(saved,start===2 && !local.length?['team','order']:['team','order','receipt']) || saved.team!==version)
       throw new UnverifiedTask()
     order=verify(saved.order)
+    results.push(...local.map(collect))
+    if(start===2 && local.length && saved.receipt!==digest(JSON.stringify(results))) throw new UnverifiedTask()
   }
-  const collect=(name:Job)=>({name,data:runTaskTool(name,task.input,text)})
-  const results:ReturnType<typeof collect>[]=[]
   if(start<=2) {
     await runtime.batch<TaskCall>([coordinator],order.map(name=>({...roles[name],
       run:options=>runSpecialist(options,name)})),async(calls,db)=>{
@@ -86,7 +110,7 @@ export async function runTeamTask(context:TeamContext,planner:Planner) {
         await recordAgentStep(db,eventKey,2+index,'tool',performance.now()-begin,name)
         events.push(taskEvent(roles[name].tool))
       }
-      return {checkpoint:{team:1,order,receipt:digest(JSON.stringify(results))},events}
+      return {checkpoint:{team:version,order,receipt:digest(JSON.stringify(results))},events}
     })
   } else {
     results.push(...order.map(collect))

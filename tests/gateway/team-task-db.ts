@@ -27,7 +27,7 @@ const templates=[21,22,23,22,24,25]
 const question='，按数量降序，查重并生成表格'
 const header='| 项目 | 数量 | 单位 |\n| --- | --- | --- |\n'
 const examples=[
-  {text:'甲12盒，乙8盒，甲12盒，丙19盒'+question,
+  {text:'协作处理：甲12盒，乙8盒，甲12盒，丙19盒'+question,
     answer:'合计51盒。\n\n'+header+'| 丙 | 19 | 盒 |\n| 甲 | 12 | 盒 |\n| 甲 | 12 | 盒 |\n| 乙 | 8 | 盒 |\n\n原始清单重复项为甲（盒） 第1、3行。'},
   {text:'多智能体协作：丁15件，戊3件，丁15件，己9件'+question,
     answer:'合计42件。\n\n'+header+'| 丁 | 15 | 件 |\n| 丁 | 15 | 件 |\n| 己 | 9 | 件 |\n| 戊 | 3 | 件 |\n\n原始清单重复项为丁（件） 第1、3行。'},
@@ -233,6 +233,45 @@ async function twoFailures(a:Account,b:Account) {
   assert.equal(await receipt(b,job.marker),undefined)
 }
 
+async function automatic(a:Account,b:Account) {
+  for(const stop of [0,140,160]) {
+    const job=await prepare(a,{sessionId:randomUUID(),eventId:randomUUID(),text:examples[0].text.replace('协作处理：','')})
+    const sent:Request[]=[]
+    const request:typeof fetch=async(_,init)=>{
+      const body:Request=JSON.parse(String(init?.body))
+      const n=sent.push(body)
+      const name=body.tools?.[0]?.function.name
+      const message=name?{role:'assistant',content:null,tool_calls:[
+        {type:'function',id:'call_'+n,function:{name,arguments:'{}'}},
+      ]}:{role:'assistant',content:JSON.stringify(n===1?{tasks:['find_duplicates','generate_table']}:{answer:'合计误报'})}
+      return Response.json({choices:[{message,finish_reason:name?'tool_calls':'stop'}],
+        usage:{prompt_tokens:10,completion_tokens:4}})
+    }
+    const first=worker(job,request)
+    if(!stop) assert.equal(await first.run(job.turn),examples[0].answer)
+    else {
+      await assert.rejects(first.run(job.turn,event=>{
+        if(event.kindCode===ChatStep.Task && event.operationCode===stop && event.phaseCode===20) throw Error('模拟自动协作中断')
+      }),/模拟自动协作中断/u)
+      await job.store.transaction(job.binding,db=>db.query(
+        "UPDATE app.agent_run SET lease_until=now()-interval '1 second' WHERE marker=$1 AND stage_code=10",[job.marker]))
+      await Promise.all([worker(job,request).tick(),worker(job,request).tick()])
+    }
+    assert.deepEqual(JSON.parse(sent[0].messages[1].content),{tasks:['find_duplicates','generate_table']})
+    assert.equal(sent.length,4)
+    assert.deepEqual(sent.slice(1,-1).map(r=>r.tools?.[0]?.function.name),['find_duplicates','generate_table'])
+    assert.doesNotMatch(JSON.stringify(sent.slice(0,-1)),/甲|乙|丙|12盒/u)
+    const report=JSON.parse(sent[3].messages[1].content)
+    assert.deepEqual(report.results.map((r:{name:string})=>r.name),['sort_filter','aggregate_data','find_duplicates','generate_table'])
+    assert.deepEqual((await usage(job)).rows.map(r=>r.template_version),[21,23,24,25])
+    const own=await receipt(job,job.marker)
+    assert.equal(own?.reply,examples[0].answer)
+    assert.equal(own.progress.filter(e=>e.kindCode===ChatStep.Task && e.operationCode===240).length,1)
+    assert.equal(await receipt(b,job.marker),undefined)
+    assert.ok(await a.store.transaction(a.binding,db=>closeRun(db,a.binding,job.marker,RunStage.Delivered)))
+  }
+}
+
 /** 仅由隔离数据库演练入口调用。相同会话号与消息号同时运行，不能借另一员工的回执取到答案。 */
 export async function teamTasks(a:Account,b:Account) {
   assert.ok(process.argv.includes('--isolated') && process.argv.includes('--agent-team'))
@@ -241,6 +280,7 @@ export async function teamTasks(a:Account,b:Account) {
   const jobs=await Promise.all([a,b].map((owner,i)=>prepare(owner,{sessionId,eventId,text:examples[i].text})))
   assert.equal(jobs[0].turn.eventKey,jobs[1].turn.eventKey)
   await Promise.all([success(jobs[0],b,0),success(jobs[1],a,1)])
+  await automatic(a,b)
   await twoFailures(a,b)
   await restricted(a)
   await resume(a)
