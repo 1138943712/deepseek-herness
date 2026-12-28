@@ -1,3 +1,4 @@
+import type { ImageEngineCode } from './image-engine.ts'
 import { fields, memoryId, positive, type Reference } from './memory.ts'
 import { isAspectRatio, maxReferences, type AspectRatio } from './image-options.ts'
 import { portalUrl } from './session.ts'
@@ -11,11 +12,11 @@ export const ImageMode = { Mock: 10, Live: 20 } as const
 export const ImageTemplate = { Product: 1, General: 2 } as const
 export const imageModel = 'gpt-image-2.6'
 export const imagePath = '/api/v1/image-tasks'
-export function taskReply(task: Pick<ImageTask,'taskId'|'inputTypeCode'|'executionModeCode'>, slot = process.env.PILOT_SLOT) {
+export function taskReply(task: Pick<ImageTask,'taskId'|'inputTypeCode'|'executionModeCode'|'engineCode'>, slot = process.env.PILOT_SLOT) {
   const kind = task.inputTypeCode === ImageInputType.Reference ? '参考图生图' : '文生图'
   const mode = task.executionModeCode === ImageMode.Live ? '真实' : '模拟'
   const link = slot === 'a' || slot === 'b' ? portalUrl + '#image-' + task.taskId : ''
-  const receipt = mode + kind + '任务已登记。'
+  const receipt = task.engineCode===20 ? '本地换背景任务已登记。' : mode + kind + '任务已登记。'
   return link ? '[' + receipt + '](' + link + ')' : receipt + '请打开顶部「生图」查看。'
 }
 export const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
@@ -31,6 +32,7 @@ export type ImageInput = MessageKey & {
 }
 export interface ImageTask {
   taskId: string
+  engineCode?: ImageEngineCode
   stageCode: 10|20|30|40|50
   resultCode: 10|20|30|null
   isReconciling: boolean
@@ -111,9 +113,12 @@ function timestamp(x:unknown): x is string {
 export function isImageTask(x:unknown):x is ImageTask {
   const keys=['taskId','stageCode','resultCode','isReconciling','frozenAt','failureCode','assetId','publicId',
     'createdAt','executionModeCode','inputTypeCode','progress','memoryRefs','modelId']
+  if (x && typeof x==='object' && Object.hasOwn(x,'engineCode')) keys.push('engineCode')
   if (!fields(x,keys) && !fields(x,[...keys,'reviewedAt']) && !fields(x,[...keys,'archivePaused'])) return false
   const {stageCode:s,resultCode:r}=x
   return typeof x.taskId==='string' && taskIdPattern.test(x.taskId) && timestamp(x.createdAt)
+    && (!Object.hasOwn(x,'engineCode') || x.engineCode===10 || x.engineCode===20 && x.executionModeCode===20
+      && x.inputTypeCode===20 && (s===10 || s===50))
     && (x.frozenAt===null || s===10 && timestamp(x.frozenAt))
     && (s===50 ? r===10 || r===20 : s===30 ? r===null || r===30 : (s===10||s===20||s===40) && r===null)
     && (r===10 ? typeof x.assetId==='string' && asset.test(x.assetId) && typeof x.publicId==='string'

@@ -322,7 +322,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
 
   const memories = mountMemory({ get, request, record, message }, codes)
   const composer = mountComposer({ request, record, message }, ratios, limit, imageEnums.referenceBytes)
-  const metrics = mountMetrics({ get, request, record }, quality, ratios)
+  const metrics = mountMetrics({ get, request, record }, quality, ratios, imageEnums.engine)
   const images = mountImages({ get, request, record, message, copyText, checkVersions, edit: composer.edit, metrics }, imageEnums)
 
   /** 同一份对话可从不同设备查看。只转换已知的生图回执，任务仍由服务端按当前登录账号查找。 */
@@ -331,7 +331,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     const current = location.origin + '/portal#image-'
     const retired = 'http://localhost:18682/portal#image-'
     const taskId = new RegExp(imageEnums.uuid)
-    const registered = /^(?:真实|模拟)(?:参考图生图|文生图)任务已登记。$/u
+    const registered = /^(?:(?:真实|模拟)(?:参考图生图|文生图)|本地换背景)任务已登记。$/u
     const legacyLabel = '查看进度和成品'
     const selector = [local, current, retired].map(prefix => 'a[href^="' + prefix + '"]').join(',')
     const cards = new Map<HTMLAnchorElement, { id: string; marker: HTMLElement; card: HTMLElement; controller: AbortController }>()

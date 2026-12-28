@@ -1,4 +1,5 @@
 import type { ImageQuality } from '../../packages/contracts/image-quality.ts'
+import type { ImageEngine } from '../../packages/contracts/image-engine.ts'
 
 interface MetricsPortal {
   get<T extends HTMLElement>(id: string, type: new () => T): T
@@ -17,8 +18,9 @@ export const imageMetricsStyle = `
 #imageUsageTotals .usage-stats strong{display:block;font-weight:600;font-size:17px;color:#17223c}
 `
 
-/** 仅展示当前会话的实单用量和成品质检。单项读取失败不影响出图、下载或继续编辑。 */
-export function mountImageMetrics({ get, request, record }: MetricsPortal, quality: typeof ImageQuality, ratios: string[]) {
+/** 仅展示当前会话的用量和成品质检。单项读取失败不影响出图、下载或继续编辑。 */
+export function mountImageMetrics({ get, request, record }: MetricsPortal, quality: typeof ImageQuality, ratios: string[],
+  engine: typeof ImageEngine) {
   const panel = get('imagePanel', HTMLDialogElement)
   const body = get('imageMetrics', HTMLElement)
   const heading = document.createElement('div')
@@ -61,6 +63,7 @@ export function mountImageMetrics({ get, request, record }: MetricsPortal, quali
       if (signal.aborted) return
       if (!record(value) || value.periodCode !== Number(period.value)) throw Error()
       const { attempts, successes, credits, costCny, unknownCredits, unknownCost, modelCalls, inputTokens, outputTokens } = value
+      const { localTasks, localSuccesses } = value
       if (!integer(attempts) || !integer(successes) || successes > attempts || !integer(credits) || !decimal(costCny) ||
         !integer(unknownCredits) || unknownCredits > attempts || !integer(unknownCost) || unknownCost > attempts ||
         !integer(modelCalls) || !integer(inputTokens) || !integer(outputTokens)) throw Error()
@@ -73,7 +76,7 @@ export function mountImageMetrics({ get, request, record }: MetricsPortal, quali
         column.append(label, number)
         stats.append(column)
       }
-      stat('生图成功 / 提交', count(successes) + ' / ' + count(attempts))
+      stat('Grsai 成功 / 提交', count(successes) + ' / ' + count(attempts))
       stat('已知积分', unknownCredits > 0 && unknownCredits === attempts ? '待核对' : count(credits))
       stat('已知金额', unknownCost > 0 && unknownCost === attempts ? '待核对' : cny(costCny))
       totals.replaceChildren(stats)
@@ -81,6 +84,10 @@ export function mountImageMetrics({ get, request, record }: MetricsPortal, quali
       if (unknownCredits) missing.push(unknownCredits + ' 笔积分')
       if (unknownCost) missing.push(unknownCost + ' 笔金额')
       if (missing.length) line(missing.join('、') + '待核对，未计入合计。')
+      if (localTasks !== undefined || localSuccesses !== undefined) {
+        if (!integer(localTasks) || !integer(localSuccesses) || localSuccesses > localTasks) throw Error()
+        if (localTasks) line('本地换背景成功 ' + count(localSuccesses) + ' / 登记 ' + count(localTasks) + ' 次，不计入 Grsai 提交。')
+      }
       line('模型调用 ' + count(modelCalls) + ' 次 · 已记录 Token 输入 ' + count(inputTokens) + ' / 输出 ' + count(outputTokens))
     } catch {
       if (signal.aborted) return
@@ -90,7 +97,7 @@ export function mountImageMetrics({ get, request, record }: MetricsPortal, quali
   }
   period.onchange = usage
 
-  function review(node: HTMLElement, id: string, signal = rows.signal) {
+  function review(node: HTMLElement, id: string, signal = rows.signal, local = false) {
     const doc = node.ownerDocument
     const bill = doc.createElement('div')
     const note = doc.createElement('div')
@@ -119,8 +126,19 @@ export function mountImageMetrics({ get, request, record }: MetricsPortal, quali
           typeof ratio !== 'string' || !ratios.includes(ratio) ||
           !(statusCode === null || integer(statusCode) && Object.hasOwn(labels, statusCode)) ||
           !(summary === null || typeof summary === 'string' && summary.length <= 600)) throw Error()
-        const points = credits === null ? '积分待核对' : count(credits) + ' 积分'
-        bill.textContent = ratio + ' · ' + points + ' · ' + (costCny === null ? '金额待核对' : cny(costCny))
+        if (local) {
+          const { width, height } = value
+          if (value.engineCode !== engine.Local || credits !== 0 || costCny !== '0' ||
+            !integer(width) || !width || !integer(height) || !height) throw Error()
+          // 非标准尺寸的原图可能沿用旧版默认画幅，仅在匹配时显示比例。
+          const [w, h] = ratio.split(':').map(Number)
+          const aspect = Math.abs(width * h / (height * w) - 1) <= .02 ? ' · ' + ratio : ''
+          bill.textContent = width + ' × ' + height + ' 像素' + aspect + ' · Grsai 生图 0 积分'
+        } else {
+          if (value.engineCode !== undefined && value.engineCode !== engine.Provider) throw Error()
+          const points = credits === null ? '积分待核对' : count(credits) + ' 积分'
+          bill.textContent = ratio + ' · ' + points + ' · ' + (costCny === null ? '金额待核对' : cny(costCny))
+        }
         if (statusCode === null) return
         node.dataset.statusCode = String(statusCode)
         note.textContent = labels[statusCode] + (summary ? ' · ' + summary : '')

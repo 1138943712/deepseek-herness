@@ -1,12 +1,13 @@
 import { Reason } from '../../packages/contracts/enums.ts'
 import type { mountImageMetrics } from './image-metrics.ts'
 import { pngLimits } from '../../packages/contracts/assets.ts'
+import { ImageEngine } from '../../packages/contracts/image-engine.ts'
 import { portalUrl } from '../../packages/contracts/session.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel,
   taskIdPattern, type isImageVersions } from '../../packages/contracts/image.ts'
 
 export const imageCodes = {
-  stage: ImageStage, result: ImageResult, input: ImageInputType, mode: ImageMode, model: imageModel,
+  stage: ImageStage, result: ImageResult, input: ImageInputType, mode: ImageMode, model: imageModel, engine: ImageEngine,
   reason: Reason, uuid: taskIdPattern.source, referenceBytes: pngLimits.bytes,
   receiptPrefix: portalUrl + '#image-',
 }
@@ -213,7 +214,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
   const feedback = node('imageFeedback')
   const uuid = new RegExp(codes.uuid)
   const invalid = '无法核对任务状态，请刷新原任务，勿重复生成。'
-  const { stage, result, mode, input, reason } = codes
+  const { stage, result, mode, input, reason, engine } = codes
   const urls = new Set<string>()
   let active = false
   let generation = 0
@@ -378,6 +379,17 @@ export function mountImagePanel({ get, request, message, record, copyText, check
     const s = task.stageCode, r = task.resultCode
     const stop = (title: string, color = 'blocked') => ({ title, color, poll: false, available: false })
     const wait = (title: string) => ({ title, color: '', poll: true, available: false })
+    if (task.engineCode === engine.Local) {
+      if (task.frozenAt) return stop('本地换背景已冻结')
+      if (s === stage.Registered && r === null) return wait('正在本地更换背景')
+      if (s === stage.Finished && r === result.Failed) {
+        const cue = task.failureCode === reason.UnsupportedImageOptions
+          ? '无法准确分离主体和背景。请换用纯色底图或透明背景的 PNG。'
+          : '本地换背景失败，请检查原图是否可用。'
+        return stop(cue + '未向 Grsai 提交生图请求。', 'failed')
+      }
+      if (s !== stage.Finished || r !== result.Success) return stop('未知状态')
+    }
     if (task.frozenAt) return stop('已冻结，不会自动提交')
     if (s === stage.Registered && r === null) return wait('正在优化画面描述')
     if (s === stage.Submitting && r === null) return wait('正在提交生图请求')
@@ -420,14 +432,20 @@ export function mountImagePanel({ get, request, message, record, copyText, check
         || !integer(ref.versionNo) || ref.versionNo < 1) throw Error(invalid)
       return '#' + ref.memoryId + ' · 第 ' + ref.versionNo + ' 版'
     })
-    const kind = task.inputTypeCode === input.Text ? '文生图' : task.inputTypeCode === input.Reference ? '参考图生图' : ''
-    const label = task.executionModeCode === mode.Live ? '真实' : task.executionModeCode === mode.Mock ? '模拟' : ''
+    const local = task.engineCode === engine.Local
+    if (local && (task.inputTypeCode !== input.Reference || task.executionModeCode !== mode.Live)) throw Error(invalid)
+    if (!local && task.engineCode !== undefined && task.engineCode !== engine.Provider) {
+      return { id: task.taskId, kind: '任务', label: '', local, when: task.createdAt, status: state({}), refs: [],
+        progress: 0, live: false, assetId: '', path: '' }
+    }
+    const kind = local ? '换背景' : task.inputTypeCode === input.Text ? '文生图' : task.inputTypeCode === input.Reference ? '参考图生图' : ''
+    const label = local ? '本地' : task.executionModeCode === mode.Live ? '真实' : task.executionModeCode === mode.Mock ? '模拟' : ''
     const status = kind && label ? state(task) : state({})
     const { publicId, assetId } = task
     if (status.available ? typeof publicId !== 'string' || !uuid.test(publicId) ||
       typeof assetId !== 'string' || !/^[1-9]\d{0,11}$/u.test(assetId) : publicId !== null || assetId !== null) throw Error(invalid)
     const progress = task.stageCode === stage.Checking && task.resultCode === null ? task.progress : 0
-    return { id: task.taskId, kind, label, when: task.createdAt, status, refs, progress,
+    return { id: task.taskId, kind, label, local, when: task.createdAt, status, refs, progress,
       live: task.executionModeCode === mode.Live, assetId: typeof assetId === 'string' ? assetId : '',
       path: status.available ? 'files/' + publicId : '' }
   }
@@ -499,7 +517,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
           img.src = url
           await img.decode()
           if (signal.aborted) return
-          status.textContent = task.live ? '已生成' : '模拟成品'
+          status.textContent = task.local ? '已生成 · 本地换背景' : task.live ? '已生成' : '模拟成品'
           animation?.cancel()
           const enlarge = doc.createElement('button')
           enlarge.type = 'button'
@@ -519,10 +537,10 @@ export function mountImagePanel({ get, request, message, record, copyText, check
           const review = doc.createElement('div')
           review.dataset.imageReview = id
           card.append(revise, review)
-          if (task.live) metrics?.review(review, task.id, signal)
+          if (task.live) metrics?.review(review, task.id, signal, task.local)
         }
         failures = 0
-        if (task.status.poll) timer = window.setTimeout(refresh, 3000)
+        if (task.status.poll) timer = window.setTimeout(refresh, task.local ? 1000 : 3000)
       } catch (error) {
         if (signal.aborted) return
         release()
@@ -747,7 +765,9 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       detail.append(progress)
     }
     const info = element('details', '', 'meta')
-    info.append(element('summary', 'GPT Image 2.6 · 采用 ' + task.refs.length + ' 项记忆'),
+    const summary = task.local ? '本地处理 · 保持原图尺寸'
+      : task.label ? 'GPT Image 2.6 · 采用 ' + task.refs.length + ' 项记忆' : '未知处理方式'
+    info.append(element('summary', summary),
       element('div', '任务编号 ' + task.id, 'number'))
     for (const ref of task.refs) info.append(element('div', '记忆 ' + ref))
     if (target) info.open = true
@@ -790,7 +810,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       const review = element('div')
       review.dataset.imageReview = task.id
       detail.append(actions, review)
-      if (task.live) metrics?.review(review, task.id)
+      if (task.live) metrics?.review(review, task.id, undefined, task.local)
     }).catch(() => { if (generation === version) unavailable() })
     return li
   }
