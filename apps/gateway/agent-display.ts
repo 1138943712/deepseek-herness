@@ -5,7 +5,7 @@ import { detachedPath, isVerifiedTurn, sourceIdentifier, type DetachedTurn, type
 import { progressText } from '../../packages/contracts/chat-progress.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { fields } from '../../packages/contracts/memory.ts'
-import { closeRun, readReceipt } from './agent-recovery.ts'
+import { closeRun, recoverReceipt } from './agent-recovery.ts'
 import { reply } from './http.ts'
 import { digest } from './memory-store.ts'
 import { Rejected, type Binding, type Store } from './store.ts'
@@ -79,7 +79,7 @@ export async function stopAgentReceipt(input:unknown,session:Binding & {valid():
 }
 
 export async function originalReceipts(url:URL,session:Binding & {valid():Promise<boolean>},store:Pick<Store,'transaction'>,
-  detached=readDetached, receipt=readReceipt):Promise<InlineReceipt[]> {
+  detached=readDetached, receipt=recoverReceipt):Promise<InlineReceipt[]> {
   const sessionId=url.searchParams.get('sessionId')
   const cursor=url.searchParams.get('before')
   if(url.searchParams.size!==(cursor===null?1:2) || !sourceIdentifier(sessionId)
@@ -88,16 +88,19 @@ export async function originalReceipts(url:URL,session:Binding & {valid():Promis
   const references=await detached(sessionId,cursor===null?undefined:Number(cursor))
   if(!await session.valid()) throw new Rejected()
   const items:InlineReceipt[]=[]
+  const visible:{item:VerifiedTurn;saved?:RecoveryData}[]=[]
   if(references.length) await store.transaction(session,async db=>{
-    for (const item of references) {
+    for(const item of references) {
       const match=await db.query<{stage_code:number}>(`SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2 AND marker=$3 AND event_key=$4
         AND input_hash=$5`,[session.employeeId,session.version,item.marker,digest('chat',sessionId,item.eventId),item.inputHash])
-      if(match.rowCount!==1) continue
-      // 只有已由工作区落盘且网关确认交付的答复可以脱离临时断点长期展示。
-      const data=item.saved && match.rows[0].stage_code===RunStage.Delivered ? item.saved : await receipt(db,session,item.marker)
-      if(data) items.push(inlineReceipt(item,data))
+      if(match.rowCount===1) visible.push({item,saved:item.saved && match.rows[0].stage_code===RunStage.Delivered ? item.saved : undefined})
     }
   })
+  for (const {item,saved} of visible) {
+    // 工作区已落盘且已确认交付的答复可直接展示；暂存答复在事务外复核来源。
+    const data=saved??await receipt(store,session,item.marker)
+    if(data) items.push(inlineReceipt(item,data))
+  }
   if(!await session.valid()) throw new Rejected()
   return items
 }

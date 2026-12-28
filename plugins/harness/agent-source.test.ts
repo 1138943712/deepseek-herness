@@ -322,6 +322,23 @@ test('历史写入期间撤销或改写原消息，不留下答复，也不发�
   assert.deepEqual(paths,['/api/v1/agent/recover'])
 })
 
+test('历史已写入而交付确认尚未开始时断电，重启遇到过期来源会清除暂存答复',async t=>{
+  const {reader,folder}=fixture(t)
+  const history=historyFixture(), archive=history.open(), paths:string[]=[]
+  const boot=(restarted:boolean)=>messageIndex(folder,reader,ownerMessage,()=>1800000000000,async path=>{
+    paths.push(path)
+    return ok(restarted?{...saved,statusCode:RecoveryStatus.Stopped,reply:'原消息已变化'}:saved)
+  },{...archive,async put(key,data){
+    await archive.put(key,data)
+    if(!restarted) throw Error('模拟答复落盘后断电')
+  }})
+  await boot(false).tick()
+  assert.equal(history.rows.size,1)
+  await boot(true).tick()
+  assert.equal(history.rows.size,0)
+  assert.deepEqual(paths,Array(2).fill('/api/v1/agent/recover'))
+})
+
 test('取消早于网关登记或传输失败，跨重启重试直到确认，不在后台领取答案',async t=>{
   const {reader,folder}=fixture(t)
   const paths:string[]=[]

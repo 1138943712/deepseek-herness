@@ -246,31 +246,31 @@ export function messageIndex(folder:string, reader:MessageReader, owner:Owner, n
       return
     }
     const key=coordinates(pointer,input.text)
-    if(!history.read(key)) {
-      const response=await send('/api/v1/agent/recover',{marker,sessionId,eventId,inputHash:key.inputHash},signal)
-      if(pointer!==pointers.get(marker)) return
-      if(response.status===404) {
-        if(pointer.created+120000<now()) remove(marker)
-        return
-      }
-      if(response.status!==200) return
-      const body:unknown=JSON.parse(response.body)
-      if(!fields(body,['code','data','message']) || body.code!==200 || typeof body.message!=='string' ||
-        !body.message.trim() || !isRecoveryData(body.data)) return
-      if(body.data.statusCode===RecoveryStatus.Stopped) {
-        deferred.set(marker,now()+3600000)
-        return
-      }
-      if(body.data.statusCode!==RecoveryStatus.Completed) return
-      const current=await lookup(key,signal)
-      if(!current || current.text!==input.text || active.has(marker) || pointer!==pointers.get(marker)) return
-      await history.put(key,body.data)
-      // 领域存储可能排队。持久写入返回时再次验证来源，避免把并发编辑或取消确认成交付。
-      const latest=await lookup(key,signal)
-      if(!latest || latest.text!==input.text || pointer!==pointers.get(marker)) {
-        await history.forget(key)
-        return
-      }
+    // 历史可能在上次写入后、确认交付前断电。再次只读核对，沿用同一份已保存结果。
+    const response=await send('/api/v1/agent/recover',{marker,sessionId,eventId,inputHash:key.inputHash},signal)
+    if(pointer!==pointers.get(marker)) return
+    if(response.status===404) {
+      if(pointer.created+120000<now()) remove(marker)
+      return
+    }
+    if(response.status!==200) return
+    const body:unknown=JSON.parse(response.body)
+    if(!fields(body,['code','data','message']) || body.code!==200 || typeof body.message!=='string' ||
+      !body.message.trim() || !isRecoveryData(body.data)) return
+    if(body.data.statusCode===RecoveryStatus.Stopped) {
+      if(history.read(key)) await history.forget(key)
+      deferred.set(marker,now()+3600000)
+      return
+    }
+    if(body.data.statusCode!==RecoveryStatus.Completed) return
+    const current=await lookup(key,signal)
+    if(!current || current.text!==input.text || active.has(marker) || pointer!==pointers.get(marker)) return
+    await history.put(key,body.data)
+    // 领域存储可能排队。持久写入返回时再次验证来源，避免把并发编辑或取消确认成交付。
+    const latest=await lookup(key,signal)
+    if(!latest || latest.text!==input.text || pointer!==pointers.get(marker)) {
+      await history.forget(key)
+      return
     }
     await finish(marker,false,async()=>true)
   }

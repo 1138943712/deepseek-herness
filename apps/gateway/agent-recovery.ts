@@ -170,7 +170,13 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const data:Data={sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
-  const payload=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
+  let payload:unknown=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
+  if(out.answer && turn.recoveryVersion) {
+    const refs=[...(turn.sources??[])]
+    if(turn.prior && !refs.some(ref=>ref.eventId===turn.prior!.eventId)) refs.push(turn.prior)
+    if(!validSources(refs)) throw new UnverifiedTask()
+    payload={answer:out.answer,used:out.used??[],template:out.template??1,refs,verified:false}
+  }
   let sources:Buffer|null=null
   if(out.answer && turn.task && !turn.task.clarify && turn.task.intent!=='clear' && turn.source && lease.inputHash) {
     const refs=[...(turn.sources??[]).slice(turn.task.start),{eventId:turn.source.sourceMessageId,hash:lease.inputHash}]
@@ -193,12 +199,19 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
 }
 
 const clear=`checkpoint=NULL,execution_id=NULL,lease_until=NULL,changed_at=clock_timestamp()`
-function delivery(binding:Binding,row:Row) {
+interface Answer {
+  answer:string; used:Reference[]; template:number; refs?:NonNullable<Turn['sources']>; verified?:boolean
+}
+function delivery(binding:Binding,row:Row):Answer {
   const item=context(binding,row.event_key,row.memory_revision,row.step_no).open(row.checkpoint)
   if(typeof item==='string') return {answer:item,used:[],template:1}
-  if(!fields(item,['answer','used','template']) || typeof item.answer!=='string' || !positive(item.template)
+  const guarded=fields(item,['answer','used','template','refs','verified'])
+  if((!guarded && !fields(item,['answer','used','template'])) || typeof item.answer!=='string' || !positive(item.template)
       || !isData({refs:item.used})) throw Error('恢复结果格式有误')
-  return {answer:item.answer,used:item.used as Reference[],template:item.template}
+  const answer={answer:item.answer,used:item.used as Reference[],template:item.template}
+  if(!guarded) return answer
+  if(!validSources(item.refs) || typeof item.verified!=='boolean') throw Error('恢复来源无效')
+  return {...answer,refs:item.refs,verified:item.verified}
 }
 
 export async function closeRun(db:PoolClient,binding:Binding,marker:string,
@@ -211,7 +224,8 @@ export async function closeRun(db:PoolClient,binding:Binding,marker:string,
       WHERE employee_id=$1 AND marker=$2 AND auth_version=$3 AND stage_code=30 FOR UPDATE OF r`,
       [binding.employeeId,marker,binding.version])
     if(!row || row.expired || owner || row.memory_revision!==await activeRevision(db,binding.employeeId)) return false
-    const {used,template}=delivery(binding,row)
+    const {used,template,verified}=delivery(binding,row)
+    if(verified===false) return false
     for(const ref of used) await memory.adopt({eventKey:row.event_key,sessionKey:row.session_key},ref,template)
   }
   const result=await db.query(`UPDATE app.agent_run SET stage_code=$3,task_sources=CASE WHEN $3::smallint=40 THEN task_sources END,`+clear+`
@@ -233,10 +247,11 @@ const stopped=new Map<number,string>([
 ])
 interface Row {
   event_key:string; marker:string; stage_code:number; step_no:number; memory_revision:string
-  progress:unknown; checkpoint:Buffer; expired:boolean
+  progress:unknown; checkpoint:Buffer; expired:boolean; input_hash:string; task_sources:Buffer|null
 }
-const columns='event_key,marker,stage_code,step_no,memory_revision,progress,checkpoint,recover_until<=clock_timestamp() AS expired'
-export async function readReceipt(db:PoolClient,binding:Binding,marker:string):Promise<RecoveryData|undefined> {
+const columns='event_key,marker,stage_code,step_no,memory_revision,progress,checkpoint,input_hash,task_sources,recover_until<=clock_timestamp() AS expired'
+export async function readReceipt(db:PoolClient,binding:Binding,marker:string,
+  inspect?:(row:Row,saved:Answer)=>boolean):Promise<RecoveryData|undefined> {
   await memoryStore(db,binding.employeeId,randomUUID()).lock()
   const {rows:[row]}=await db.query<Row>('SELECT '+columns+` FROM app.agent_run
     WHERE employee_id=$1 AND marker=$2 AND auth_version=$3 FOR SHARE`,[binding.employeeId,marker,binding.version])
@@ -248,10 +263,14 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string):P
     else if(row.memory_revision!==await activeRevision(db,binding.employeeId)) reply='记忆已变化，本轮已停止。'
     else if(row.stage_code===Stage.WaitingDelivery) {
       try {
-        reply=delivery(binding,row).answer
-        statusCode=RecoveryStatus.Completed
+        const saved=delivery(binding,row)
+        if(inspect && !inspect(row,saved) || saved.verified===false) statusCode=RecoveryStatus.Working
+        else {
+          reply=saved.answer
+          statusCode=RecoveryStatus.Completed
+        }
       } catch {
-        await db.query('UPDATE app.agent_run SET stage_code=80,'+clear+' WHERE employee_id=$1 AND marker=$2 AND stage_code=30',
+        await db.query('UPDATE app.agent_run SET stage_code=80,task_sources=NULL,'+clear+' WHERE employee_id=$1 AND marker=$2 AND stage_code=30',
           [binding.employeeId,marker])
         reply='无法核实原答复，本轮已停止。'
       }
@@ -260,6 +279,49 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string):P
   const result={statusCode,reply,progress:row.progress}
   if(!isRecoveryData(result)) throw Error('恢复状态异常')
   return result
+}
+
+async function confirmAnswer(db:PoolClient,binding:Binding,row:Row,saved:Answer) {
+  if(saved.verified!==false) return
+  const checkpoint=context(binding,row.event_key,row.memory_revision,row.step_no).seal({...saved,verified:true})
+  await db.query(`UPDATE app.agent_run SET checkpoint=$4 WHERE employee_id=$1 AND marker=$2 AND checkpoint=$3
+    AND stage_code=30 AND recover_until>clock_timestamp()`,[binding.employeeId,row.marker,row.checkpoint,checkpoint])
+}
+
+/** 冷恢复先读取待交付断点，再到工作区复核原话。网络查询期间不持有数据库连接或员工锁。 */
+export async function recoverReceipt(store:Pick<Store,'transaction'>,binding:Binding,marker:string,source:Source=workspaceSource) {
+  let pending:{row:Row;saved:Answer;refs:NonNullable<Turn['sources']>}|undefined
+  const first=await store.transaction(binding,db=>readReceipt(db,binding,marker,(row,saved)=>{
+    let refs=saved.refs
+    if(!refs && row.task_sources) {
+      // v15 旧清单只在 task_sources 保存沿用的来源，最后一项是本轮原消息。
+      const old=context(binding,row.event_key,row.memory_revision,0).open(row.task_sources)
+      if(!validSources(old) || !old.length || old.at(-1)?.hash!==row.input_hash) throw new UnverifiedTask()
+      refs=old.slice(0,-1)
+    }
+    if(!refs) return true
+    pending={row,saved,refs}
+    return false
+  }))
+  if(!pending) return first
+  const {row,saved,refs}=pending
+  const current=await source(marker).catch(()=>undefined)
+  if(current===undefined) return first
+  let valid=!!current && isAgentSource(current) && digest('chat',current.sessionId,current.eventId)===row.event_key
+    && digest(current.sessionId,current.eventId,current.text)===row.input_hash
+  if(valid && current) {
+    const prior=await Promise.all(refs.map(ref=>source(marker,ref.eventId).catch(()=>undefined)))
+    if(prior.some(input=>input===undefined)) return first
+    valid=prior.every((input,i)=>!!input && isAgentSource(input) && input.sessionId===current.sessionId
+      && input.eventId===refs[i].eventId && input.eventId!==current.eventId && digest(input.sessionId,input.eventId,input.text)===refs[i].hash)
+  }
+  return store.transaction(binding,async db=>{
+    await memoryStore(db,binding.employeeId,randomUUID()).lock()
+    if(valid) await confirmAnswer(db,binding,row,saved)
+    else await db.query('UPDATE app.agent_run SET stage_code=80,task_sources=NULL,'+clear+
+      ' WHERE employee_id=$1 AND marker=$2 AND auth_version=$3 AND stage_code=30',[binding.employeeId,marker,binding.version])
+    return readReceipt(db,binding,marker)
+  })
 }
 
 /** 404/暂时不可达可稍后再读工作区。410 表示原事件已删除、取消或身份不匹配。 */
@@ -308,7 +370,7 @@ async function claimRun(db:PoolClient,binding:Binding) {
     UPDATE app.agent_run SET execution_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '12 seconds',
       resumed_at=coalesce(resumed_at,clock_timestamp())
     FROM pending WHERE employee_id=$1 AND marker=next_marker
-    RETURNING `+columns+',execution_id,budget_ms,input_hash',args)
+    RETURNING `+columns+',execution_id,budget_ms',args)
   return rows[0]
 }
 
@@ -365,7 +427,9 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       if(turn.recoveryVersion===3) await verifySource()
       turn.verifySource=verifySource
       const answer=await respond(turn,controller.signal,progress)
-      await verifySource()
+      const final=await recoverReceipt(store,turn.binding,marker,(_id,event)=>verifiedRead(event))
+      controller.signal.throwIfAborted()
+      if(final?.statusCode!==RecoveryStatus.Completed || final.reply!==answer) throw Error('最终答复尚未核实')
       return answer
     } catch(error) {
       if(error instanceof UnverifiedTask && turn.recoveryVersion) {

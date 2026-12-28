@@ -1,7 +1,7 @@
 import { parseTask, needsTaskHistory } from './task-context.ts'
 import { readAgentPolicy } from './agent-settings-runtime.ts'
 import {allowedImages} from './image-agent.ts'
-import {closeRun,createRun,readReceipt,recoveryWorker} from './agent-recovery.ts'
+import {closeRun,createRun,recoverReceipt,recoveryWorker} from './agent-recovery.ts'
 import {isAgentMarker,RunStage} from '../../packages/contracts/agent-recovery.ts'
 import {randomUUID,timingSafeEqual} from 'node:crypto'
 import {readFileSync,rmSync} from 'node:fs'
@@ -173,16 +173,16 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     if(cancel) recovery?.cancel(marker)
     const binding=await store.current()
     if(!binding) return
-    return store.transaction(binding,async db=>{
-      if(path==='/api/v1/agent/recover') {
-        if(source) {
-          const match=await db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2
-            AND marker=$3 AND event_key=$4 AND input_hash=$5`,[binding.employeeId,binding.version,marker,
-            digest('chat',source.sessionId,source.eventId),source.inputHash])
-          if(match.rowCount!==1) return
-        }
-        return readReceipt(db,binding,marker)
+    if(path==='/api/v1/agent/recover') {
+      if(source) {
+        const match=await store.transaction(binding,db=>db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2
+          AND marker=$3 AND event_key=$4 AND input_hash=$5`,[binding.employeeId,binding.version,marker,
+          digest('chat',source.sessionId,source.eventId),source.inputHash]))
+        if(match.rowCount!==1) return
       }
+      return recoverReceipt(store,binding,marker)
+    }
+    return store.transaction(binding,async db=>{
       const target=cancel?RunStage.Cancelled:RunStage.Delivered
       if(await closeRun(db,binding,marker,target)) return null
       const {rows:[row]}=await db.query('SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND marker=$2 AND auth_version=$3',

@@ -5,8 +5,8 @@ import { serveMemory } from '../../apps/gateway/memory-bridge.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRun, closeRun, dispatch, readReceipt, recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
-import { chatService, recentChat, registerUsage, type Turn } from '../../apps/gateway/chat-service.ts'
+import { createRun, closeRun, dispatch, persistStep, readReceipt, recoverReceipt, recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
+import { chatService, recentChat, registerUsage, settleUsage, type Turn } from '../../apps/gateway/chat-service.ts'
 import { chatTemplateVersion } from '../../apps/gateway/deepseek-chat.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
@@ -81,6 +81,37 @@ async function cancelledSettlements() {
   console.info('PASS 聊天和清单各覆盖取消先落库、结算先落库；原回执已取消、请求一次、已知和未知用量独立结算')
 }
 
+async function pendingDeliveries() {
+  for(const changed of [false,true]) {
+    const {turn,input,marker}=await prepare('请汇总上面的数量',3)
+    const prior={sessionId,eventId:randomUUID(),text:'甲17盒，乙29盒'}
+    const ref={eventId:prior.eventId,hash:digest(sessionId,prior.eventId,prior.text)}
+    turn.sources=[ref]
+    await store.transaction(binding,async db=>{
+      assert.ok(await registerUsage(db,binding.employeeId,turn.eventKey,chatTemplateVersion))
+      await dispatch(db,turn,1)
+      await settleUsage(db,binding.employeeId,turn.eventKey,{inputTokens:5,outputTokens:3},true)
+      await persistStep(db,turn,1,30000,{answer:'46盒'})
+    })
+    assert.equal((await receipt(marker))?.statusCode,RecoveryStatus.Working)
+    assert.equal(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)),false)
+    assert.equal(await recoverReceipt(other,foreign,marker,()=>assert.fail('他人不得读取原话')),undefined)
+    const unavailable=await recoverReceipt(store,binding,marker,async(_id,event)=>event?undefined:input)
+    assert.equal(unavailable?.statusCode,RecoveryStatus.Working)
+    assert.equal(unavailable?.reply,'')
+    const result=await recoverReceipt(store,binding,marker,async(_id,event)=>event?
+      {...prior,text:changed?'甲20盒，乙30盒':prior.text}:input)
+    assert.equal(result?.statusCode,changed?RecoveryStatus.Stopped:RecoveryStatus.Completed)
+    if(changed) assert.doesNotMatch(result!.reply,/46/u)
+    else assert.equal(result?.reply,'46盒')
+    assert.equal(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)),!changed)
+    await store.transaction(binding,async db=>{
+      const usage=await db.query('SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE event_key=$1',[turn.eventKey])
+      assert.deepEqual(usage.rows,[{status_code:20,input_tokens:5,output_tokens:3}])
+    })
+  }
+  console.info('PASS 待交付时中断后复查历史来源，暂缺等待、变更停止、正确原答可交付；两个账号隔离、原用量不变')
+}
 async function learn(phrase:string) {
   await store.transaction(binding,async db=>{
     const check=await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AND current_user='pilot_app' AS ok")
@@ -451,7 +482,7 @@ async function afterChange() {
 }
 try {
   if(process.argv.includes('--policy-changed')) await afterChange()
-  else {await beforeChange();await socketCases();await verifiedSocketCases();await cancelledSettlements()}
+  else {await beforeChange();await socketCases();await verifiedSocketCases();await cancelledSettlements();await pendingDeliveries()}
 } finally {
   await Promise.all([store.close(),other.close()])
 }
