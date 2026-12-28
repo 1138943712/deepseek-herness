@@ -57,8 +57,16 @@ export const imageStyle = `
 #imageNotice.error{color:#ad3036}
 #imageNotice:only-child{padding:36px 0;text-align:center}
 #imagePreview{width:min(820px,calc(100% - 24px));height:fit-content;max-height:95dvh;border-radius:16px;margin:auto;overflow:auto}
-#imageFull{min-height:0;height:min(62dvh,calc(100vw - 24px),820px);width:100%;object-fit:contain;display:block;background:#f6f8fc}
-#imageFull:not([src]){visibility:hidden}
+#imageComparison{min-height:0;display:grid;grid-template-columns:minmax(0,1fr);gap:1px;background:var(--line)}
+#imageComparison figure{margin:0;display:flex;min-height:0;flex-direction:column;background:#f6f8fc}
+#imageFull,#imagePrior{min-height:0;height:min(62dvh,calc(100vw - 24px),820px);width:100%;object-fit:contain;display:block}
+#imageFull:not([src]),#imagePrior:not([src]){visibility:hidden}
+#imagePreview.comparing{width:min(1140px,calc(100% - 24px))}
+#imagePreview.comparing #imageComparison{grid-template-columns:repeat(2,minmax(0,1fr))}
+#imagePreview.comparing img:is(#imageFull,#imagePrior){height:min(55dvh,60vw)}
+#imageComparison figcaption{display:flex;justify-content:center;align-items:center;height:42px;font-size:13px;background:white}
+#imageCompareSource{max-width:90%;font:inherit;color:inherit;background:white;border-radius:8px;padding:4px 8px;border:1px solid var(--line)}
+#imageCompareNotice{font-size:13px;text-align:center;color:var(--muted)}
 #imagePreview .quiet{margin-left:auto}
 #imagePreview .row{flex-wrap:wrap}
 #imagePreview .preview-bar{padding-block:14px}
@@ -99,6 +107,7 @@ export const imageMarkup = `
     <p id="imageCost"></p>
   </section>
   <section id="imageBody">
+    <div id="imageMetrics"></div>
     <div id="imageExamples" hidden>
       <h3>复制例句，粘贴到对话里发送</h3>
       <div class="row example">
@@ -111,7 +120,7 @@ export const imageMarkup = `
       </div>
       <details id="imageReference">
         <summary>用我的素材作参考图</summary>
-        <p class="muted">只选一张本人上传且获准外发的 PNG，最大 2 MiB。可在「文件」中查看编号或上传。</p>
+        <p class="muted">在对话框选择、拖入或粘贴获准外发的参考图，首张为主图。也可从下方选一张已有素材复制例句。</p>
         <div class="row">
           <select id="imageAsset" aria-label="选择参考素材编号" disabled></select>
           <button id="imageMoreAssets" hidden>更多素材</button>
@@ -137,12 +146,24 @@ export const imageMarkup = `
     <h2 id="imageTitle">成品预览</h2>
     <button class="quiet" id="imagePreviewClose" aria-label="关闭成品预览">×</button>
   </section>
-  <img id="imageFull" alt="本人的生图成品">
+  <div id="imageComparison">
+    <figure id="imageCompareLeft" hidden>
+      <img id="imagePrior" alt="对比版本">
+      <p id="imageCompareNotice" role="status"></p>
+      <figcaption><select id="imageCompareSource" aria-label="对比版本"></select></figcaption>
+    </figure>
+    <figure>
+      <img id="imageFull" alt="本人的生图成品">
+      <figcaption id="imageSelectedLabel" hidden></figcaption>
+    </figure>
+  </div>
   <section class="version-tools">
     <div class="row">
       <h3>历史版本</h3>
+      <button id="imageVersionCompare" hidden>对比版本</button>
       <button id="imageVersionDownload" disabled>下载</button>
-      <button id="imageVersionCopy" class="primary" disabled>复制为参考图</button>
+      <button id="imageVersionCopy" disabled>复制为参考图</button>
+      <button id="imageVersionEdit" class="primary" disabled>继续编辑</button>
     </div>
     <p id="imagePreviewNotice" role="status"></p>
     <div id="imageVersions" role="group" aria-label="切换图片版本"></div>
@@ -154,13 +175,14 @@ interface Portal {
   get<T extends HTMLElement>(id: string, type: new () => T): T
   request(path: string, init?: RequestInit, binary?: boolean): Promise<unknown>
   copyText(text: string): Promise<void>
+  edit(assetId: string, path: string): boolean
   checkVersions: typeof isImageVersions
   message(error: unknown): string
   record(data: unknown): data is Record<string, unknown>
 }
 
 /** 浏览器只读展示。任务号取自本机链接，文件标识必须来自当前账号的最新任务快照。 */
-export function mountImagePanel({ get, request, message, record, copyText, checkVersions }: Portal, codes: typeof imageCodes) {
+export function mountImagePanel({ get, request, message, record, copyText, checkVersions, edit }: Portal, codes: typeof imageCodes) {
   const node = (id: string) => get(id, HTMLElement)
   const button = (id: string) => get(id, HTMLButtonElement)
   const panel = get('imagePanel', HTMLDialogElement)
@@ -171,6 +193,12 @@ export function mountImagePanel({ get, request, message, record, copyText, check
   const versionNotice = node('imageVersionNotice')
   const copyVersion = button('imageVersionCopy')
   const saveVersion = button('imageVersionDownload')
+  const editVersion = button('imageVersionEdit')
+  const compare = button('imageVersionCompare')
+  const compareSource = get('imageCompareSource', HTMLSelectElement)
+  const prior = get('imagePrior', HTMLImageElement)
+  const compareNotice = node('imageCompareNotice')
+  const selectedLabel = node('imageSelectedLabel')
   const list = node('imageList')
   const notice = node('imageNotice')
   const earlier = button('imageEarlier')
@@ -194,6 +222,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
   let target = ''
   let previewRequest: AbortController | undefined
   let selectedRequest: AbortController | undefined
+  let compareRequest: AbortController | undefined
   // 模式和素材请求独立于任务进度轮询。注销、关闭或刷新后，迟到的数据不得恢复旧选择。
   let guide = 0
 
@@ -289,13 +318,25 @@ export function mountImagePanel({ get, request, message, record, copyText, check
   button('imageTextCopy').onclick = () => copy('imageTextPrompt')
   button('imageReferenceCopy').onclick = () => copy('imageReferencePrompt')
 
+  function clearComparison() {
+    compareRequest?.abort()
+    prior.removeAttribute('src')
+    compareSource.replaceChildren()
+    selectedLabel.hidden = node('imageCompareLeft').hidden = true
+    selectedLabel.textContent = compareNotice.textContent = ''
+    compare.textContent = '对比版本'
+    preview.classList.toggle('comparing', false)
+  }
   function clearPreview() {
     previewRequest?.abort()
     selectedRequest?.abort()
     full.removeAttribute('src')
     versions.replaceChildren()
-    copyVersion.disabled = saveVersion.disabled = true
-    copyVersion.onclick = saveVersion.onclick = null
+    clearComparison()
+    compare.hidden = true
+    compareSource.onchange = compare.onclick = null
+    editVersion.disabled = copyVersion.disabled = saveVersion.disabled = true
+    editVersion.onclick = copyVersion.onclick = saveVersion.onclick = null
     versionNotice.textContent = previewNotice.textContent = ''
     node('imageTitle').textContent = '成品预览'
     preview.close()
@@ -463,6 +504,17 @@ export function mountImagePanel({ get, request, message, record, copyText, check
           enlarge.append(img)
           enlarge.onclick = () => showPreview(task, signal)
           surface.replaceWith(enlarge)
+          const revise = doc.createElement('button')
+          revise.type = 'button'
+          revise.textContent = '继续编辑'
+          revise.style.cssText = 'display:block;border:1px solid #8799b655;color:inherit;background:none;border-radius:8px;padding:5px 12px;margin-top:8px;font-size:13px;cursor:pointer'
+          revise.onclick = () => {
+            if (signal.aborted) return
+            status.textContent = edit(task.assetId, task.path) ? '已设为主参考图' : '请先打开可用的对话输入框。'
+          }
+          const review = doc.createElement('div')
+          review.dataset.imageReview = id
+          card.append(revise, review)
         }
         failures = 0
         if (task.status.poll) timer = window.setTimeout(refresh, 3000)
@@ -508,6 +560,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
     preview.showModal()
     let selected = task.id
     const choices = new Map<string, HTMLButtonElement>()
+    const sources = new Map<string, { path: string, version: number, parent: number | null }>()
     const moreVersions = element('button', '更早版本')
 
     async function loadImage(img: HTMLImageElement, path: string, lifetime: AbortSignal) {
@@ -521,6 +574,48 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       lifetime.throwIfAborted()
     }
 
+    async function showPrior() {
+      compareRequest?.abort()
+      compareRequest = new AbortController()
+      const current = compareRequest.signal
+      prior.removeAttribute('src')
+      const source = sources.get(compareSource.value)
+      if (!source || signal.aborted) return
+      compareNotice.textContent = '正在加载…'
+      try {
+        await loadImage(prior, source.path + '/preview', current)
+        if (!current.aborted) compareNotice.textContent = ''
+      } catch {
+        if (current.aborted) return
+        prior.removeAttribute('src')
+        compareNotice.textContent = '无法读取该版本'
+      }
+    }
+    function compareVersions() {
+      const current = sources.get(selected)
+      const previous = compareSource.value
+      const alternatives = [...sources].filter(([id]) => id !== selected)
+      const parent = alternatives.find(([, item]) => item.version === current?.parent)
+      compareSource.replaceChildren()
+      for (const [id, item] of alternatives) {
+        const option = element('option', '第 ' + item.version + ' 版')
+        option.value = id
+        compareSource.append(option)
+      }
+      selectedLabel.textContent = current ? '当前 · 第 ' + current.version + ' 版' : '当前成品'
+      selectedLabel.hidden = node('imageCompareLeft').hidden = false
+      compare.textContent = '退出对比'
+      preview.classList.toggle('comparing', true)
+      if (previous && previous !== selected && sources.has(previous)) {
+        compareSource.value = previous
+        return
+      }
+      if (parent) compareSource.value = parent[0]
+      void showPrior()
+    }
+    compareSource.onchange = showPrior
+    compare.onclick = () => selectedLabel.hidden ? compareVersions() : clearComparison()
+
     async function select(id: string, path: string, assetId: string, title: string) {
       selectedRequest?.abort()
       selectedRequest = new AbortController()
@@ -529,20 +624,26 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       selected = id
       choices.get(id)?.setAttribute('aria-pressed', 'true')
       full.removeAttribute('src')
-      copyVersion.disabled = saveVersion.disabled = true
+      editVersion.disabled = copyVersion.disabled = saveVersion.disabled = true
+      if (!selectedLabel.hidden) compareVersions()
       node('imageTitle').textContent = title
       previewNotice.textContent = '正在加载图片…'
       try {
         await loadImage(full, path + '/preview', current)
         if (current.aborted) return
         previewNotice.textContent = ''
-        copyVersion.disabled = saveVersion.disabled = false
+        editVersion.disabled = copyVersion.disabled = saveVersion.disabled = false
       } catch {
         if (!current.aborted) {
           full.removeAttribute('src')
           previewNotice.textContent = '暂时无法读取图片，请重新选择版本。'
         }
         return
+      }
+      editVersion.onclick = () => {
+        if (current.aborted) return
+        if (edit(assetId, path)) close()
+        else previewNotice.textContent = '请检查对话输入框是否可用，或先移除多余的参考图。'
       }
       copyVersion.onclick = async () => {
         const token = '【参考图 #' + assetId + '】'
@@ -591,12 +692,15 @@ export function mountImagePanel({ get, request, message, record, copyText, check
           control.setAttribute('aria-pressed', String(selected === item.taskId))
           control.onclick = () => select(item.taskId, path, item.assetId, title)
           choices.set(item.taskId, control)
+          sources.set(item.taskId, { path, version: item.versionNo, parent: item.parentVersionNo })
           versions.append(control)
           if (selected === item.taskId) node('imageTitle').textContent = title
           void loadImage(thumb, path + '/thumbnail', signal).catch(() => {
             if (!signal.aborted) thumb.alt = '无预览'
           })
         }
+        compare.hidden = sources.size < 2
+        if (!selectedLabel.hidden) compareVersions()
         const next = page.nextCursor
         moreVersions.remove()
         if (next) {
@@ -678,7 +782,9 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       saveImage.dataset.action = 'download'
       saveImage.onclick = () => saveTask(saveImage)
       actions.append(view, saveImage)
-      detail.append(actions)
+      const review = element('div')
+      review.dataset.imageReview = task.id
+      detail.append(actions, review)
     }).catch(() => { if (generation === version) unavailable() })
     return li
   }

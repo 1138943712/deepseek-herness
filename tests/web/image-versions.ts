@@ -43,6 +43,7 @@ try {
     if (origin === 'http://workspace.test' && route.request().method() === 'GET') {
       if (pathname === '/portal') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: portal() })
       if (pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+        '<div data-composer-card><div data-composer-input contenteditable="true" style="min-height:36px"></div></div>' +
         '<div data-chat-flow-kind="assistant-step"><p><a href="' + portalUrl + '#image-' + task.taskId +
         '">真实参考图生图任务已登记。</a></p></div>' })
       if (pathname === '/api/v1/session') return json({ username: loggedIn ? 'fixture-a' : null, csrf: 'test', liveChat: true })
@@ -76,7 +77,12 @@ try {
     await preview.locator('#imageVersionCopy:enabled').waitFor()
     assert.equal(await full.evaluate(img => img instanceof HTMLImageElement && img.naturalWidth), width)
   }
-  await page.frameLocator('#workspace').getByRole('button', { name: '查看成品和历史版本' }).click()
+  const frame = page.frameLocator('#workspace')
+  const revision = frame.locator('[data-image-ref]')
+  await frame.getByRole('button', { name: '继续编辑' }).click()
+  await revision.waitFor()
+  assert.equal(await revision.getAttribute('data-image-ref'), latest.assetId)
+  await frame.getByRole('button', { name: '查看成品和历史版本' }).click()
   await ready(21)
   const retry = preview.getByRole('button', { name: '重新读取' })
   await retry.waitFor()
@@ -106,7 +112,38 @@ try {
   await file.delete()
   assert.equal(await version(1).getAttribute('aria-pressed'), 'true')
   assert.equal(await preview.locator('#imageTitle').textContent(), '第 1 版')
+  await version(21).click()
+  await ready(21)
+  const compare = preview.locator('#imageVersionCompare')
+  const selector = preview.locator('#imageCompareSource')
+  const prior = preview.locator('#imagePrior')
+  await compare.click()
+  await prior.waitFor()
+  assert.equal(await selector.inputValue(), versions[20].taskId)
+  assert.equal(await prior.evaluate(async img => {
+    if (!(img instanceof HTMLImageElement)) return
+    await img.decode()
+    return img.naturalWidth
+  }), 12)
+  const left = await prior.boundingBox()
+  const right = await full.boundingBox()
+  assert.ok(left && right && left.x + left.width <= right.x && left.y === right.y)
   assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await selector.selectOption(versions[2].taskId)
+  await preview.getByText('无法读取该版本').waitFor()
+  assert.equal(await prior.getAttribute('src'), null)
+  await compare.click()
+  assert.ok(await prior.isHidden())
+  await version(1).click()
+  await ready(12)
+  assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await preview.locator('#imageVersionEdit').click()
+  await preview.waitFor({ state: 'hidden' })
+  await revision.nth(1).waitFor()
+  assert.equal(await revision.first().getAttribute('data-image-ref'), '101')
+  assert.equal(await revision.last().getAttribute('data-image-ref'), latest.assetId)
+  await frame.getByRole('button', { name: '查看成品和历史版本' }).click()
+  await ready(21)
   await page.keyboard.press('Escape')
   await preview.waitFor({ state: 'hidden' })
   assert.equal(await page.locator('#imageVersions button').count(), 0)
@@ -124,7 +161,7 @@ try {
   assert.equal(await page.locator('#imageVersions button').count(), 0)
   assert.equal(await page.locator('#imageList li').count(), 0)
   assert.deepEqual(unexpected, [])
-  console.log('对话与面板版本切换、历史分支、翻页、错序响应、权限失败、复制下载和退出清理通过')
+  console.log('对话与面板版本切换、并排对比、直接继续编辑、历史分支、翻页、错序响应、权限失败、复制下载和退出清理通过')
 } finally {
   await browser.close()
 }

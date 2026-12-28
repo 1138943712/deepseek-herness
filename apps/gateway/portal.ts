@@ -1,5 +1,7 @@
 import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
 import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
+import { mountImageComposer } from './image-composer.ts'
+import { aspectCodes, maxReferences } from '../../packages/contracts/image-options.ts'
 import { isImageVersions } from '../../packages/contracts/image.ts'
 import { scopeBrowserCache } from '../../packages/contracts/browser-cache.ts'
 
@@ -170,7 +172,7 @@ ${imageStyle}
 </dialog>
 ${memoryMarkup}
 ${imageMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()})</script>
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences})</script>
 </body>
 </html>`
 }
@@ -178,7 +180,7 @@ ${imageMarkup}
 /** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
 function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes,
   mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache,
-  checkVersions: typeof isImageVersions): void {
+  checkVersions: typeof isImageVersions, mountComposer: typeof mountImageComposer, ratios: string[], limit: number): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -315,7 +317,8 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   }
 
   const memories = mountMemory({ get, request, record, message }, codes)
-  const images = mountImages({ get, request, record, message, copyText, checkVersions }, imageEnums)
+  const composer = mountComposer({ request, record, message }, ratios, limit, imageEnums.referenceBytes)
+  const images = mountImages({ get, request, record, message, copyText, checkVersions, edit: composer.edit }, imageEnums)
 
   /** 同一份对话可从不同设备查看。只转换已知的生图回执，任务仍由服务端按当前登录账号查找。 */
   function bindImageLinks(doc: Document) {
@@ -431,7 +434,10 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         void sync()
       } else {
         byId('opening').hidden = true
-        if (frame.contentDocument?.documentElement) bindImageLinks(frame.contentDocument)
+        if (frame.contentDocument?.documentElement) {
+          bindImageLinks(frame.contentDocument)
+          if (liveChat) composer.bind(frame.contentDocument, session.signal)
+        }
       }
     })
     frameBox.append(frame)
