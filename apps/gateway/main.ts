@@ -2,6 +2,8 @@ import { rmSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths, pilotOrigin } from '../../packages/contracts/session.ts'
+import { agentReceiptsPath } from '../../packages/contracts/agent-source.ts'
+import { readAgentReceipts } from './agent-display.ts'
 import { handleAssets } from './assets.ts'
 import { memoryRequest } from './memory-api.ts'
 import { readDeepSeek } from './deepseek.ts'
@@ -26,7 +28,7 @@ const images = imageApi(db,startImages(db))
 async function serve(req: IncomingMessage, res: ServerResponse, url: URL, requestId: string) {
   const path = url.pathname
   const api = path.startsWith(prefix)
-  const session = await auth.read(req, path !== authPaths.session)
+  const session = await auth.read(req, path !== authPaths.session && path !== agentReceiptsPath)
   if (path === authPaths.login && req.method === 'POST') {
     auth.requireCsrf(req, session)
     await auth.login(req,res,requestId)
@@ -42,7 +44,8 @@ async function serve(req: IncomingMessage, res: ServerResponse, url: URL, reques
     return relay.http(req,res,session)
   }
   // 浏览器带上当前页的令牌，旧标签页不能凭新账号的 Cookie 读取数据。
-  if (req.method !== 'GET' || req.headers['x-csrf-token']) auth.requireCsrf(req,session)
+  if (req.method !== 'GET' || req.headers['x-csrf-token'] || path === agentReceiptsPath) auth.requireCsrf(req,session)
+  if (path === agentReceiptsPath && req.method === 'GET') return readAgentReceipts(res,url,session,db)
   if (/^\/api\/v1\/image-tasks(?:\/|$)/.test(path)) {
     if (!await session.valid()) throw new Rejected()
     return images.handle(req,res,url,session)

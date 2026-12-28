@@ -6,6 +6,8 @@ import { ImageQuality } from '../../packages/contracts/image-quality.ts'
 import { aspectCodes, maxReferences } from '../../packages/contracts/image-options.ts'
 import { isImageVersions } from '../../packages/contracts/image.ts'
 import { scopeBrowserCache } from '../../packages/contracts/browser-cache.ts'
+import { isInlineReceipt } from '../../packages/contracts/agent-source.ts'
+import { mountAgentDisplay } from './agent-display.ts'
 
 /** 登录页只显示企业入口，当前账号和对话模式由已验证的会话返回。 */
 export function portal(): string {
@@ -175,7 +177,7 @@ ${imageMetricsStyle}
 </dialog>
 ${memoryMarkup}
 ${imageMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences},${mountImageMetrics.toString()},${JSON.stringify(ImageQuality)})</script>
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences},${mountImageMetrics.toString()},${JSON.stringify(ImageQuality)},${mountAgentDisplay.toString()},${isInlineReceipt.toString()})</script>
 </body>
 </html>`
 }
@@ -184,7 +186,8 @@ ${imageMarkup}
 function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes,
   mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache,
   checkVersions: typeof isImageVersions, mountComposer: typeof mountImageComposer, ratios: string[], limit: number,
-  mountMetrics: typeof mountImageMetrics, quality: typeof ImageQuality): void {
+  mountMetrics: typeof mountImageMetrics, quality: typeof ImageQuality,
+  mountReceipts: typeof mountAgentDisplay, validateReceipt: typeof isInlineReceipt): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -441,6 +444,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         byId('opening').hidden = true
         if (frame.contentDocument?.documentElement) {
           bindImageLinks(frame.contentDocument)
+          if (liveChat) mountReceipts(frame.contentDocument, session.signal, request, validateReceipt)
           if (liveChat) composer.bind(frame.contentDocument, session.signal)
         }
       }

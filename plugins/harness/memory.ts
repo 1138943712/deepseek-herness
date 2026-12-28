@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto'
+import { finalMessage, startSourceBridge, userCancelled, type MessageReader } from './agent-source.ts'
 import { gateway } from './gateway.ts'
 import { imageTool, imageTurn, type ImageContext, type ImageTurn, type Session } from './image.ts'
 
 export const name='enterprise-memory'
-export const inject=['sessions','systemPrompt','llm','agents','tools']
-interface Event { type:string; data:unknown; surfaceOp?:string }
+export const inject=['sessions','sessionQuery','systemPrompt','llm','agents','tools']
+interface Event { seq:number; type:string; data:unknown; surfaceOp?:string }
 interface Context extends ImageContext {
   on(event:'session/event', listener:(session:Session,event:Event)=>void):void
   on(event:'llm/stream', listener:(options:{sessionId?:string},next:()=>AsyncIterable<unknown>)=>AsyncIterable<unknown>):void
-  sessions:{get(id:string):Session|undefined}
+  sessions:{get(id:string):Session|undefined;flush(session:Session):Promise<boolean>}
+  sessionQuery:MessageReader
+  effect(install:()=>()=>void):unknown
   systemPrompt:{context(item:{name:string;order:number;interpolate:false;text(input:{session?:Session}):string}):void}
 }
-interface Turn { marker:string; input?:{text:string; eventId:string}; ready?:Promise<boolean>; image?:ImageTurn }
+interface Turn { number:number; answered:boolean; marker:string; input?:{text:string; eventId:string}; ready?:Promise<boolean>; image?:ImageTurn }
 function object(x:unknown):x is Record<string,unknown>{return typeof x==='object' && x!==null && !Array.isArray(x)}
 
 /** 只使用宿主实时追加的本人输入。模型、回放、工具、引用来源和二进制附件不作依据。 */
@@ -39,19 +42,43 @@ async function registerTurn(body:object):Promise<void> {
 
 /** 持久动态上下文不含规则正文。每轮随机标识只供同一实例的模型适配层在交付前解析。 */
 export function apply(ctx:Context) {
+  const sources=startSourceBridge(ctx.sessionQuery,ownerMessage)
+  ctx.effect(()=>sources.close)
+  bindMemory(ctx,sources)
+}
+
+export function bindMemory(ctx:Context,sources:Pick<ReturnType<typeof startSourceBridge>,'begin'|'finish'>,register=registerTurn) {
   const turns=new WeakMap<Session,Turn>()
   ctx.tools.register(imageTool(ctx.agents, session=>turns.get(session)?.image))
   ctx.on('session/event',(session,event)=>{
     if(session.header.origin==='subagent') return
-    if(event.type==='turn/start') turns.set(session,{marker:randomUUID()})
-    if(event.type==='turn/end') turns.delete(session)
+    if(event.type==='turn/start' && object(event.data) && typeof event.data.turn==='number')
+      turns.set(session,{marker:randomUUID(),number:event.data.turn,answered:false})
     const turn=turns.get(session)
-    if(!turn || event.type!=='user/message'||event.surfaceOp!=='append') return
+    if(!turn) return
+    if(event.type==='assistant/message') turn.answered=finalMessage(event.data)
+    if(event.type==='turn/end') {
+      turns.delete(session)
+      const complete=turn.answered && object(event.data) && object(event.data.reason)
+        && event.data.reason.kind==='completed'
+      // 会话的取消意图来自宿主事件，浏览器或套接字断开不代表用户取消。
+      void sources.finish(turn.marker,userCancelled(event.data),async()=>{
+        if(!complete || !await turn.ready) return false
+        return ctx.sessions.flush(session)
+      }).catch(()=>console.error('本轮交付状态暂无法核实'))
+      return
+    }
+    if(event.type!=='user/message'||event.surfaceOp!=='append') return
     // 宿主把其他提醒也追加成 user/message。它们既不能建立新指令也不能清空已核实的本轮输入。
     // 只有真正的用户事件才会重置状态，其中非本人输入仍由 ownerMessage 拒绝。
     if(!userSource(event.data)) return
     // 首条消息沿用宿主预先生成的快照。后续插入的本人消息不得与前一事件共用兑换标识。
-    if(turn.input) turn.marker=randomUUID()
+    if(turn.input) {
+      // 同轮插入新要求时，旧消息单独终结。旧断点不得在重启后重新执行。
+      void sources.finish(turn.marker,true,async()=>false).catch(()=>console.error('原请求取消状态暂无法核实'))
+      turn.marker=randomUUID()
+      turn.answered=false
+    }
     turn.input=ownerMessage(event.data)
     turn.ready=undefined
     turn.image=undefined
@@ -59,8 +86,18 @@ export function apply(ctx:Context) {
       // 以已落入实时会话的消息为提交点，不依赖特定模型适配器是否携带 sessionId。
       const pureText=object(event.data) && Array.isArray(event.data.content) &&
         event.data.content.every(x=>object(x) && x.type==='text')
-      turn.ready=registerTurn({...turn.input,sessionId:session.id,marker:turn.marker,pureText})
-        .then(()=>true,()=>{ console.error('本轮未能确认记忆服务'); return false })
+      const original={...turn.input,sessionId:session.id,marker:turn.marker,pureText}
+      turn.ready=(async()=>{
+        if(pureText && original.text.trim()) {
+          // 先等宿主持久化本人消息，再登记坐标和后台任务。事件监听本身不重放。
+          await Promise.resolve()
+          if(!await ctx.sessions.flush(session)) throw Error('原消息尚未保存')
+          if(turns.get(session)!==turn || original.marker!==turn.marker) return false
+          sources.begin({sessionId:session.id,eventId:original.eventId,marker:original.marker,seq:event.seq,turn:turn.number})
+        }
+        await register(original)
+        return true
+      })().catch(()=>{ console.error('本轮未能确认记忆服务'); return false })
       turn.image=imageTurn(session,event.data,turn.input,turn.ready)
     }
   })

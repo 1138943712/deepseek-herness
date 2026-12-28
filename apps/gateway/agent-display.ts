@@ -1,0 +1,166 @@
+import { readFileSync } from 'node:fs'
+import { request as send, type ServerResponse } from 'node:http'
+import { RecoveryStatus, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
+import { detachedPath, isVerifiedTurn, sourceIdentifier, type DetachedTurn, type VerifiedTurn, type InlineReceipt } from '../../packages/contracts/agent-source.ts'
+import { progressText } from '../../packages/contracts/chat-progress.ts'
+import { Reason } from '../../packages/contracts/enums.ts'
+import { fields } from '../../packages/contracts/memory.ts'
+import { readReceipt } from './agent-recovery.ts'
+import { reply } from './http.ts'
+import { digest } from './memory-store.ts'
+import { Rejected, type Binding, type Store } from './store.ts'
+
+/** 仅向本人工作区取回仍存在且未由宿主交付的原消息坐标，绝不接收浏览器指定的恢复票据。 */
+async function readDetached(sessionId:string):Promise<VerifiedTurn[]> {
+  const token=readFileSync('/run/secrets/memory_token','utf8').trim()
+  const body=JSON.stringify({sessionId})
+  const raw=await new Promise<string>((resolve,reject)=>{
+    const req=send({socketPath:'/run/relay/agent.sock',method:'POST',path:detachedPath,
+      agent:false,signal:AbortSignal.timeout(3000),headers:{Authorization:'Bearer '+token,
+        'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{
+      const chunks:Buffer[]=[]
+      let bytes=0
+      res.once('error',reject)
+      res.on('data',(part:Buffer)=>{
+        if ((bytes+=part.length)>32768) res.destroy(new Error('恢复记录超限'))
+        else chunks.push(part)
+      })
+      res.once('end',()=>res.statusCode===200 ? resolve(Buffer.concat(chunks).toString()) : reject(new Rejected(Reason.Unavailable)))
+    })
+    req.once('error',reject)
+    req.end(body)
+  })
+  const value:unknown=JSON.parse(raw)
+  if(!fields(value,['code','data','message']) || value.code!==200 || typeof value.message!=='string' || !value.message.trim()
+    || !Array.isArray(value.data) || value.data.length>20 || !value.data.every(isVerifiedTurn)) throw new Rejected(Reason.Unavailable)
+  return value.data
+}
+
+export function inlineReceipt(item:DetachedTurn,data:RecoveryData):InlineReceipt {
+  const waiting=data.statusCode===RecoveryStatus.Working
+  const label=waiting?'正在恢复原任务…':data.statusCode===RecoveryStatus.Completed?'已恢复原任务':'任务已停止'
+  const lines=[label,...data.progress.map(progressText)]
+  if(data.reply) lines.push('',data.reply)
+  return {eventId:item.eventId,turn:item.turn,waiting,text:lines.join('\n')}
+}
+
+/** GET /api/v1/agent-receipts?sessionId=... 只读查询，不延长登录，不触发补发或计费。 */
+export async function readAgentReceipts(res:ServerResponse,url:URL,session:Binding & {valid():Promise<boolean>},store:Store) {
+  return reply(res,await originalReceipts(url,session,store),'已核对原会话')
+}
+
+export async function originalReceipts(url:URL,session:Binding & {valid():Promise<boolean>},store:Pick<Store,'transaction'>,
+  detached=readDetached, receipt=readReceipt):Promise<InlineReceipt[]> {
+  const sessionId=url.searchParams.get('sessionId')
+  if(url.searchParams.size!==1 || !sourceIdentifier(sessionId)) throw new Rejected(Reason.InvalidField)
+  if(!await session.valid()) throw new Rejected()
+  const references=await detached(sessionId)
+  if(!await session.valid()) throw new Rejected()
+  const items:InlineReceipt[]=[]
+  if(references.length) await store.transaction(session,async db=>{
+    for (const item of references) {
+      const match=await db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2 AND marker=$3 AND event_key=$4
+        AND input_hash=$5`,[session.employeeId,session.version,item.marker,digest('chat',sessionId,item.eventId),item.inputHash])
+      if(match.rowCount!==1) continue
+      const data=await receipt(db,session,item.marker)
+      if(data) items.push(inlineReceipt(item,data))
+    }
+  })
+  if(!await session.valid()) throw new Rejected()
+  return items
+}
+
+/** 只处理原工作区进程已丢失的答复。会话与消息由固定版本的 Harness 渲染标记定位。 */
+export function mountAgentDisplay(doc:Document,session:AbortSignal,
+  request:(path:string,init?:RequestInit)=>Promise<unknown>,valid:(value:unknown)=>value is InlineReceipt) {
+  const win=doc.defaultView
+  if(!win || session.aborted) return
+  const local=new AbortController()
+  const signal=AbortSignal.any([local.signal,session])
+  let timer:number|undefined,queued=false,refresh=false,epoch=0,active='',failures=0,attempts=0,missing=0
+  const answers=new Map<string,InlineReceipt>()
+  const views=new Map<HTMLElement,HTMLElement>()
+  function clearViews() {
+    for(const view of views.values()) view.remove()
+    views.clear()
+  }
+  function render() {
+    const mounted=new Set<HTMLElement>()
+    for (const node of doc.querySelectorAll<HTMLElement>('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]')) {
+      if(node.closest<HTMLElement>('[data-conversation-session]')?.dataset.conversationSession!==active) continue
+      // 宿主 conversationContextKey 以定义名长度、定义名和原消息 ID 组合。
+      const key=node.dataset.chatNodeKey??''
+      if(!key.startsWith('13:input-message')) continue
+      const row=answers.get(key.slice('13:input-message'.length))
+      if(!row || node.dataset.chatTurn!==String(row.turn)) continue
+      const view=views.get(node)??doc.createElement('section')
+      if(!views.has(node)) {
+        view.dataset.agentReceipt=''
+        view.setAttribute('role','status')
+        view.style.cssText='margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;text-align:left'
+        views.set(node,view)
+      }
+      if(view.textContent!==row.text) view.textContent=row.text
+      if(view.parentNode!==node) node.append(view)
+      mounted.add(node)
+    }
+    for(const [node,view] of views) if(!mounted.has(node)) { view.remove();views.delete(node) }
+  }
+
+  async function update(version:number) {
+    if(signal.aborted || version!==epoch || !active) return
+    try {
+      const value=await request('agent-receipts?sessionId='+encodeURIComponent(active),{signal})
+      if(signal.aborted || version!==epoch) return
+      if(!Array.isArray(value) || value.length>20 || !value.every(valid)) throw Error('原会话状态无效')
+      failures=0
+      answers.clear()
+      for(const row of value) answers.set(row.eventId,row)
+      render()
+      // 断流提示可能略早于 turn/end，给宿主释放活动标记留出短暂时间。
+      if(!value.some(row=>row.waiting) && (value.length || missing--<=0)) return
+    } catch {
+      if (signal.aborted || version!==epoch) return
+      answers.clear()
+      clearViews()
+      if(++failures>=3) return
+    }
+    if (++attempts<90) timer=window.setTimeout(()=>void update(version),attempts<15?1800:10000)
+  }
+  function sync(force=false,justInterrupted=false) {
+    if(signal.aborted) return
+    const area=Array.from(doc.querySelectorAll<HTMLElement>('[data-conversation-session]'))
+      .find(node=>!node.closest('[data-sidebar-chat],[hidden]') && node.getClientRects().length)
+    const selected=area?.dataset.conversationSession??''
+    if(selected!==active || force) {
+      window.clearTimeout(timer)
+      if(selected!==active) { active=selected;answers.clear();clearViews() }
+      attempts=failures=0
+      missing=justInterrupted?2:0
+      const version=++epoch
+      if(active) timer=window.setTimeout(()=>void update(version),250)
+    }
+    if(answers.size) render()
+  }
+  const observer=new MutationObserver(changes=>{
+    // 宿主可能新增元素，也可能就地更新串流文本。只响应助手的中断提示。
+    refresh ||= changes.some(change=>{
+      const parent=change.target instanceof win.Element?change.target:change.target.parentElement
+      if(parent?.closest('[data-agent-receipt]')) return false
+      const selector='[data-chat-flow-kind="assistant-step"]'
+      const tip='无法核实本轮对话结果'
+      if(parent?.closest(selector) && parent.textContent?.includes(tip)) return true
+      return Array.from(change.addedNodes).some(node=>node instanceof win.Element
+        && (node.matches(selector) || node.querySelector(selector)) && node.textContent?.includes(tip))
+    })
+    if(queued) return
+    queued=true
+    win.requestAnimationFrame(()=>{queued=false;sync(refresh,refresh);refresh=false})
+  })
+  observer.observe(doc.documentElement,{childList:true,characterData:true,subtree:true,attributes:true,
+    attributeFilter:['data-conversation-session','data-chat-node-key','data-chat-turn','hidden']})
+  win.addEventListener('pagehide',()=>local.abort(),{once:true,signal})
+  doc.addEventListener('visibilitychange',()=>{if(!doc.hidden) sync(true)},{signal})
+  signal.addEventListener('abort',()=>{epoch++;observer.disconnect();window.clearTimeout(timer);answers.clear();clearViews()},{once:true})
+  sync()
+}

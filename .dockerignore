@@ -4,6 +4,7 @@
 !tsconfig.json
 !plugins/harness/phase-one.ts
 !plugins/harness/memory.ts
+!plugins/harness/agent-source.ts
 !plugins/harness/image.ts
 !plugins/harness/gateway.ts
 !plugins/harness/browser-cache.ts

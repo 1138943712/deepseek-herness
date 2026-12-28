@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { rmSync, writeFileSync } from 'node:fs'
 import { pilotOrigin as origin } from '../../packages/contracts/session.ts'
 import { createModelServer, resolveChat } from './model.ts'
+import { reconnectChat } from './chat-reconnect.ts'
 import { localWebRelay } from './bridge.ts'
 import { startReports } from './monitor.ts'
 
@@ -16,7 +17,7 @@ rmSync(linkFile, { force: true })
 rmSync(socket, { force: true })
 
 // 每个工作区的模型服务仅位于本容器的回环网络，禁止透传宿主机的凭据。
-const model = createModelServer(undefined, resolveChat)
+const model = createModelServer(undefined, reconnectChat(resolveChat))
 startReports('workspace')
 model.listen(19090, '127.0.0.1', () => {
   const web = spawn(process.execPath, [
