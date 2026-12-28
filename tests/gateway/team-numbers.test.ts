@@ -62,3 +62,27 @@ test('成稿和拒绝主因按原话重建，错误数值、字数及约束不�
   assert.equal(result('活动文案不少于五十字。','活动安排。').reason,'length')
   assert.equal(result('请制定活动方案，禁止使用表格。','|名称|内容|\n|---|---|\n|标题|春风|').reason,'other')
 })
+
+test('复核成稿时单独给出正文范围，合计和数字结论不能被补写到导语中',async()=>{
+  const q=budget+'约两百字。'
+  const terms=briefConstraints(q)
+  const draft='小书屋活动安排。'
+  const statuses=Object.fromEntries(terms.clauses.map((_,i)=>['c'+(i+1),'ok']))
+  const response=await checkBrief({key:'only-for-tests',signal:AbortSignal.timeout(2000),maxTokens:1200,
+    requestTimeoutMs:1000,request:async(_,init)=>{
+      const {messages,tool_choice}=JSON.parse(String(init?.body))
+      assert.equal(tool_choice,'none')
+      assert.match(messages[0].content,/draft 加 facts/u)
+      assert.doesNotMatch(messages[0].content,/小书屋|450元/u)
+      const {bodyRange,bodyTarget,facts,localCheck}=JSON.parse(messages[1].content)
+      assert.equal(bodyRange[0]+facts.length,160)
+      assert.equal(bodyRange[1]+facts.length,240)
+      assert.equal(bodyTarget+facts.length,200)
+      assert.deepEqual(localCheck.length,1)
+      assert.match(localCheck[0],/当前正文/u)
+      const content=JSON.stringify({decision:'pass',...statuses,answer:''})
+      return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]})
+    }},q,terms,draft)
+  assert.equal(response.value?.action,'pass')
+  assert.equal(finalizeBrief(q,terms,response.value!.answer).reason,'length')
+})
