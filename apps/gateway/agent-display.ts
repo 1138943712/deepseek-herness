@@ -5,7 +5,7 @@ import { detachedPath, isVerifiedTurn, sourceIdentifier, type DetachedTurn, type
 import { progressText } from '../../packages/contracts/chat-progress.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { fields } from '../../packages/contracts/memory.ts'
-import { readReceipt } from './agent-recovery.ts'
+import { closeRun, readReceipt } from './agent-recovery.ts'
 import { reply } from './http.ts'
 import { digest } from './memory-store.ts'
 import { Rejected, type Binding, type Store } from './store.ts'
@@ -49,6 +49,35 @@ export async function readAgentReceipts(res:ServerResponse,url:URL,session:Bindi
   return reply(res,await originalReceipts(url,session,store),'已核对原会话')
 }
 
+/** POST /api/v1/agent-receipts/stop。只接受消息坐标，凭据和来源摘要仍由本人工作区提供。 */
+export async function stopAgentReceipt(input:unknown,session:Binding & {valid():Promise<boolean>},
+  store:Pick<Store,'transaction'>,cancel:(marker:string)=>void,detached=readDetached) {
+  if(!fields(input,['sessionId','eventId','turn']) || !sourceIdentifier(input.sessionId) ||
+    !sourceIdentifier(input.eventId) || typeof input.turn!=='number' || !Number.isSafeInteger(input.turn) ||
+    input.turn<1 || input.turn>=Number.MAX_SAFE_INTEGER) throw new Rejected(Reason.InvalidField)
+  const {sessionId,eventId,turn}=input
+  if(!await session.valid()) throw new Rejected()
+  const matches=(await detached(sessionId,turn+1)).filter(row=>row.turn===turn && row.eventId===eventId)
+  if(!await session.valid()) throw new Rejected()
+  if(matches.length!==1 || matches[0].saved) throw new Rejected(Reason.NotFound)
+  const {marker,inputHash}=matches[0]
+  const stopped=await store.transaction(session,async db=>{
+    const result=await db.query<{stage_code:number}>(`SELECT stage_code FROM app.agent_run
+      WHERE employee_id=$1 AND auth_version=$2 AND marker=$3 AND event_key=$4 AND input_hash=$5 FOR UPDATE`,
+      [session.employeeId,session.version,marker,digest('chat',sessionId,eventId),inputHash])
+    if(result.rowCount!==1) throw new Rejected(Reason.NotFound)
+    const stage=result.rows[0].stage_code
+    if(stage===RunStage.Cancelled) return false
+    if(stage!==RunStage.Ready && stage!==RunStage.Sending) throw new Rejected(Reason.NotFound)
+    // 取锁前可能经历会话失效或任务完成。禁止取消已进入交付的结果。
+    if(!await session.valid()) throw new Rejected()
+    if(!await closeRun(db,session,marker,RunStage.Cancelled)) throw new Rejected(Reason.NotFound)
+    return true
+  })
+  // 提交后才中止进程中的调用。回滚时保留原任务，不产生错误的停止回执。
+  if(stopped) cancel(marker)
+}
+
 export async function originalReceipts(url:URL,session:Binding & {valid():Promise<boolean>},store:Pick<Store,'transaction'>,
   detached=readDetached, receipt=readReceipt):Promise<InlineReceipt[]> {
   const sessionId=url.searchParams.get('sessionId')
@@ -86,6 +115,8 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
   const views=new Map<HTMLElement,HTMLElement>()
   const snapshots=new WeakMap<HTMLElement,string>()
   const toggles=new Map<HTMLElement,HTMLButtonElement>()
+  const stopping=new Set<string>()
+  const uncertain=new Set<string>()
   // 不移动宿主元素，避免破坏上游的流式渲染和选区。
   function fold(area?:HTMLElement) {
     for(const [log,button] of toggles) {
@@ -115,6 +146,33 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     for(const view of views.values()) view.remove()
     views.clear()
   }
+  async function stop(node:HTMLElement,row:InlineReceipt,id:string) {
+    const sessionId=active
+    const {eventId,turn}=row
+    if(signal.aborted || stopping.has(id) || !node.isConnected || !answers.get(eventId)?.waiting ||
+      node.closest<HTMLElement>('[data-conversation-session]')?.dataset.conversationSession!==sessionId ||
+      node.dataset.chatNodeKey!=='13:input-message'+eventId || node.dataset.chatTurn!==String(turn)) return
+    stopping.add(id)
+    uncertain.delete(id)
+    render()
+    let confirmed=false
+    try {
+      const data=await request('agent-receipts/stop',{signal,method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({sessionId,eventId,turn})})
+      confirmed=data===null
+    } catch {
+      // 写入结果不明时只查原记录，不自动重发停止请求。
+    } finally {
+      stopping.delete(id)
+    }
+    if(signal.aborted || active!==sessionId) return
+    const current=answers.get(eventId)
+    if(current?.waiting && current.turn===turn) {
+      if(confirmed) answers.set(eventId,{eventId,turn,waiting:false,text:'本轮任务已停止。'})
+      else uncertain.add(id)
+    }
+    sync(true)
+  }
   function render() {
     const mounted=new Set<HTMLElement>()
     for (const node of doc.querySelectorAll<HTMLElement>('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]')) {
@@ -131,8 +189,12 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
         view.style.cssText='margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;text-align:left'
         views.set(node,view)
       }
-      if(snapshots.get(view)!==row.text) {
-        snapshots.set(view,row.text)
+      const id=JSON.stringify([active,row.eventId,row.turn])
+      const pending=stopping.has(id)
+      if(!row.waiting) uncertain.delete(id)
+      const snapshot=JSON.stringify([id,row.waiting,row.text,pending,uncertain.has(id)])
+      if(snapshots.get(view)!==snapshot) {
+        snapshots.set(view,snapshot)
         const end=row.text.indexOf('\n\n')
         const lines=row.text.slice(0,end).split('\n')
         if(!row.waiting && end>0 && lines.length>1 && lines[0]==='已恢复原任务') {
@@ -143,6 +205,16 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
           log.append(summary,lines.slice(1).join('\n'))
           view.replaceChildren(log,row.text.slice(end+2))
         } else view.textContent=row.text
+        if(row.waiting) {
+          const button=doc.createElement('button')
+          button.type='button'
+          button.disabled=pending
+          button.textContent=pending?'正在停止…':'停止任务'
+          button.style.cssText='display:block;margin-top:8px;padding:7px 12px;min-height:40px;cursor:pointer;font:inherit;color:inherit;border:1px solid currentColor;border-radius:8px;background:none'
+          button.onclick=event=>{event.stopPropagation();void stop(node,row,id)}
+          if(uncertain.has(id)) view.append('\n停止请求未确认，请核对原任务状态。')
+          view.append(button)
+        }
       }
       if(view.parentNode!==node) node.append(view)
       mounted.add(node)
@@ -190,7 +262,7 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     const selected=area?.dataset.conversationSession??''
     if(selected!==active || force) {
       window.clearTimeout(timer)
-      if(selected!==active) { active=selected;answers.clear();clearViews() }
+      if(selected!==active) { active=selected;answers.clear();uncertain.clear();clearViews() }
       before=undefined
       loading=false
       attempts=failures=0

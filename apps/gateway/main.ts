@@ -3,9 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { authPaths, pilotOrigin } from '../../packages/contracts/session.ts'
 import { agentReceiptsPath } from '../../packages/contracts/agent-source.ts'
-import { readAgentReceipts } from './agent-display.ts'
+import { readAgentReceipts, stopAgentReceipt } from './agent-display.ts'
 import { handleAssets } from './assets.ts'
-import { memoryRequest } from './memory-api.ts'
+import { memoryRequest, readInput } from './memory-api.ts'
 import { readDeepSeek } from './deepseek.ts'
 import { serveMemory } from './memory-bridge.ts'
 import { imageApi } from './image-api.ts'
@@ -46,6 +46,11 @@ async function serve(req: IncomingMessage, res: ServerResponse, url: URL, reques
   // 浏览器带上当前页的令牌，旧标签页不能凭新账号的 Cookie 读取数据。
   if (req.method !== 'GET' || req.headers['x-csrf-token'] || path === agentReceiptsPath) auth.requireCsrf(req,session)
   if (path === agentReceiptsPath && req.method === 'GET') return readAgentReceipts(res,url,session,db)
+  if (path === agentReceiptsPath+'/stop' && req.method === 'POST') {
+    if(url.search) throw new Rejected(Reason.InvalidField)
+    await stopAgentReceipt(await readInput(req),session,db,memoryServer.cancelAgent)
+    return reply(res,null,'本轮任务已停止')
+  }
   if (/^\/api\/v1\/image-tasks(?:\/|$)/.test(path)) {
     if (!await session.valid()) throw new Rejected()
     return images.handle(req,res,url,session)
@@ -78,7 +83,7 @@ const server = createGateway(serve, async (req, socket, head) => {
 })
 await db.current()
 startReports('gateway', () => jobSnapshot(db))
-serveMemory(db,images,keys)
+const memoryServer=serveMemory(db,images,keys)
 // 工作区服务仅通过各自的 Unix 套接字接受统一入口的请求。
 const socket = '/run/entry/entry.sock'
 process.umask(0o077)

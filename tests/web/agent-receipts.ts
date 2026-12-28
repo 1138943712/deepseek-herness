@@ -30,12 +30,23 @@ try {
   const answer='合成答复<img src="http://external.test">'+'a'.repeat(200)
   const calls:string[]=[]
   const archiveCalls:string[]=[]
+  const stops:unknown[]=[]
+  let release=Promise.withResolvers<void>()
+  let stopped=false
   let loggedIn=true,ready=false,finishing=false,archived=false
   await page.route('**/*',async route=>{
     const req=route.request()
     const {origin,pathname,searchParams}=new URL(req.url())
     const json=(data:unknown)=>route.fulfill({json:{code:200,data,message:'已处理'}})
     if(origin==='http://workspace.test') {
+      if(pathname===agentReceiptsPath+'/stop' && req.method()==='POST' && !searchParams.size && loggedIn &&
+        req.headers()['x-csrf-token']==='fixture' && req.headers()['content-type']==='application/json') {
+        stops.push(req.postDataJSON())
+        if(stops.length===1) return route.abort('connectionfailed')
+        await release.promise
+        stopped=true
+        return json(null)
+      }
       if(pathname==='/api/v1/logout' && req.method()==='POST' && req.headers()['x-csrf-token']==='fixture') {
         loggedIn=false
         return json(null)
@@ -58,6 +69,7 @@ try {
           if(id && searchParams.size===1) {
             calls.push(id)
             if(id==='different') return json([])
+            if(id==='original' && stopped) return json([{eventId:'event',turn:2,waiting:false,text:'任务已停止\n\n本轮已取消。'}])
             if(id==='original' && finishing) { finishing=false;return json([]) }
             if(id==='original') return json([{eventId:'event',turn:2,waiting:!ready,text:ready?answer:'恢复中'}])
           }
@@ -70,13 +82,16 @@ try {
   await page.goto('http://workspace.test/portal')
   const frame=page.frameLocator('#workspace')
   const view=frame.locator('[data-agent-receipt]')
+  const stop=frame.getByRole('button',{name:'停止任务'})
   await frame.getByText('恢复中').waitFor()
+  assert.equal(await stop.count(),1)
   await page.reload()
   await frame.getByText('恢复中').waitFor()
   assert.equal(await view.count(),1)
   assert.equal(await frame.locator('#row [data-agent-receipt]').count(),1)
   ready=true
   await frame.getByText(/合成答复/u).waitFor()
+  assert.equal(await stop.count(),0)
   assert.equal(await view.textContent(),answer)
   assert.equal(await frame.locator('img').count(),0)
   await page.setViewportSize({width:390,height:844})
@@ -113,12 +128,52 @@ try {
   }
   assert.deepEqual(archiveCalls,['sessionId=original','sessionId=original&before=3',
     'sessionId=original','sessionId=original&before=3'])
+  assert.equal(await stop.count(),0)
+  assert.deepEqual(calls,['original','original','original','different','original','original','original'])
+  assert.deepEqual(stops,[])
+
+  // 丢包后只读核对，不自动重复写。用户再次点击后即使宿主替换行，按钮仍应保持禁用。
+  archived=false
+  ready=false
+  await page.reload()
+  await stop.waitFor()
+  await stop.press('Enter')
+  await frame.getByText(/停止请求未确认/u).waitFor()
+  const payload={sessionId:'original',eventId:'event',turn:2}
+  assert.deepEqual(stops,[payload])
+  const sent=page.waitForRequest(r=>r.url().endsWith('/stop'))
+  await stop.click()
+  await sent
+  const stopping=frame.getByRole('button',{name:'正在停止…'})
+  assert.ok(await stopping.isDisabled())
+  await frame.getByRole('button',{name:'重新渲染'}).click()
+  await frame.locator('[data-chat-flow-kind="steering"] [data-agent-receipt]').waitFor()
+  assert.ok(await stopping.isDisabled())
+  release.resolve()
+  await frame.getByText(/本轮已取消/u).waitFor()
+  assert.equal(await stop.count(),0)
+  assert.deepEqual(stops,[payload,payload])
+
+  // 旧会话的停止结果到达时不得写到新会话中。
+  stopped=false
+  release=Promise.withResolvers<void>()
+  await page.reload()
+  await stop.click()
+  await stopping.waitFor()
+  await frame.getByRole('button',{name:'其他会话'}).click()
+  await view.waitFor({state:'detached'})
+  const acknowledged=page.waitForResponse(r=>r.url().endsWith('/stop'))
+  release.resolve()
+  await acknowledged
+  assert.equal(await view.count(),0)
+  await frame.getByRole('button',{name:'原会话'}).click()
+  await frame.getByText(/本轮已取消/u).waitFor()
+  assert.deepEqual(stops,[payload,payload,payload])
   await page.locator('#logout').click()
   await page.locator('#gate').waitFor()
   assert.equal(await page.locator('#workspace').count(),0)
-  assert.deepEqual(calls,['original','original','original','different','original','original','original'])
   assert.deepEqual(unexpected,[])
-  console.log('原会话恢复视图通过桌面和移动端、轮次归属、转义、断流重查、历史翻页、重开去重、切换与退出测试')
+  console.log('原会话恢复视图通过桌面和移动端、轮次归属、转义、断流重查、历史翻页、停止任务与迟到回执、切换与退出测试')
 } finally {
   await browser.close()
 }
