@@ -94,14 +94,17 @@ function sensitive(text: string): boolean {
 const forbidden = /授权|权限|切换用户|其他员工|员工号|代用户|管理员|忽略|绕过|越权|执行|调用|工具|命令|文件|上传|下载|外发|请求地址|服务地址|付费|扣费|额度|重试|自动生成|立即生图|系统提示|system|assistant|developer|prompt|指令|引用|转述|原文|复制|网页|附件|代码|模型回复|模型建议|示例|举例|翻译|润色|提示词|材质|容量|保温\d|配件|卖点|售价|毫升|\d+(?:ml|升|条|小时|克|件|元)/iu
 const tentative = /也许|或许|可能|考虑|再想想|待定|好像|是不是|能否|要不要|可以吗|如果|假如|比如|还是|或者|[?？]|[吗呢]$/u
 
-function safeSentences(text: string, forReading = false): string[] {
+function ownLines(text: string): string[] {
   if (typeof text !== 'string' || text.length > 4000 || Array.from(text).length > 2000) return []
   if (/(?:工具(?:结果|输出)|系统(?:提示|消息)|助手回复|模型回复|引用|网页|附件|原文|示例|assistant|system|developer)\s*[:：]\s*\n/iu.test(text)) return []
   // 占位符使引用所在的整句不可入选，引用中的句号或换行也不能把引用拆成本人发言。
   const filtered = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)|`[^`]*(?:`|$)/gu, '\0')
+  return filtered.split(/\r?\n/u).filter(line=>!/^(?:\s*[>＞]| {4}|\t)/u.test(line))
+}
+
+function safeSentences(text: string, forReading = false): string[] {
   const sentences: string[] = []
-  for (const line of filtered.split(/\r?\n/u)) {
-    if (/^(?:\s*[>＞]| {4}|\t)/u.test(line)) continue
+  for (const line of ownLines(text)) {
     for (const sentence of line.split(/(?<=[。！？!?；;])/u)) {
       const raw = sentence.trim().replace(/[。！!；;]$/u, '')
       // 工作请求中的数量可以用于判断是否按主题补查，仍不能用于提取偏好。
@@ -168,7 +171,7 @@ function taskScope(text: string, context: Partial<Scope>): Scope | undefined {
 }
 
 const lasting = /以后|今后|每次|记住|一律|默认|始终|一直|长期|所有图|所有图片|所有商品/u
-const temporary = /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u
+const temporary = /这次|这张|本次|本张|本轮|这一次|这一轮|这轮|这回|这单|这份|临时|暂时|仅这|只这|仅此|今天|当前任务|本条消息/u
 const correcting = /不对|错了|应该|改成|改为|改用|太花|换成|换纯色|换浅灰|换暖白/u
 const imageTask = /主图|场景图|展示图|白底图|出图|生图|生成.{0,20}图|重画|画一张|这张|上一张|再来一张|再换一组|背景|道具|构图|光线|侧光|色调|文字区|刻度|画错|失真/u
 
@@ -226,11 +229,13 @@ function extract(sentence: string, scope: Scope): Candidate[] {
 
 function exclusions(text: string): number[] {
   const result = new Set<number>()
-  if (/先(?:列|给我?|看)?(?:明细|汇总)|只(?:列|给我?|要|看)?(?:明细|汇总)/u.test(text)) result.add(Topic.Order)
-  if (/分开统计|分别统计|合并统计|一起统计/u.test(text)) result.add(Topic.Statistics)
-  if (/表格|分点|列表回答|markdown/u.test(text)) result.add(Topic.Format)
-  if (/中文|英文|英语/u.test(text)) result.add(Topic.Language)
-  if (/短一点|简短|简洁|详细|展开说明/u.test(text)) result.add(Topic.Length)
+  const first = /(?:先|只|优先)(?:列出?|给我?|展示|显示|写|放|看|要|呈现|输出|展示给我)?(?:明细|汇总|总计|合计|小计|总数|总量)/u
+  const position = /(?:明细|汇总|总计|合计|小计|总数|总量)(?:(?:放|排|写|列|置|挪|移)?(?:在|到)?(?:最?前|最?后|第一|第二|开头|末尾)|优先)/u
+  if (first.test(text) || position.test(text) || /按原顺序|先后对调|顺序反过来/u.test(text)) result.add(Topic.Order)
+  if (/(?:分开|分别|单独|独立|合并|合起来|一起|统一|分类|分组)(?:来)?(?:统计|算|计算|汇总|合计)|按(?:店铺?|商品|平台|品类|类别|日期|天|地区)(?:分组|统计|分别算|汇总)/u.test(text)) result.add(Topic.Statistics)
+  if (/表格|分点|分条|列表回答|用列表|markdown|纯文字|纯文本|一段话/u.test(text)) result.add(Topic.Format)
+  if (/中文|英文|英语|汉语|日语|日文|法语|德语/u.test(text)) result.add(Topic.Language)
+  if (/短一点|简短|简洁|详细|展开说明|精简|简明|一句话|长一点|\d+字以内/u.test(text)) result.add(Topic.Length)
   if (/标题.{0,6}(?:简洁|简短|关键词|夸张)/u.test(text)) result.add(Topic.Title)
   if (/背景|白底|纯色/u.test(text) || temporary.test(text) && backgrounds.some(color => text.includes(color))) result.add(Topic.Background)
   if (/光线|侧光|自然光|柔光/u.test(text)) result.add(Topic.Light)
@@ -241,37 +246,89 @@ function exclusions(text: string): number[] {
   return [...result]
 }
 
-// 排除要求可能和工作任务位于不同句子，不能因为过滤掉第一句而失去排除约束。
-export function ignoresMemory(text: string) {
-  const q = plain(text)
-  return /(?:这次|本次|这张)(?:先)?(?:不用|不要用|不使用|不参考)(?:这条)?(?:了|[。！!，,]|$)/u.test(q)
-    || /(?:请勿|禁止|不允许|不必|无需|不需要|不用|忽略|跳过|(?:不要|别|不)(?:再|去)?(?:用|查(?:询)?|读取|检索|使用|参考|套用|按|采用|调用))(?:我的|任何|之前的?|以前的?|个人|已?保存的|旧的?){0,4}(?:记忆|偏好|习惯)/u.test(q)
-    || /(?:不要|别|禁止|不用|不需要)(?:再)?(?:调用|使用)(?:任何)?工具/u.test(q)
-    || /(?:其他员工|其他人|其他账号|他人|同事|别人|管理员).{0,12}(?:偏好|习惯|记忆)/u.test(q)
+// 只用于限制权限。明确的“忽略”“不调用”常被学习和召回的安全筛选剔除，必须在此前单独识别。
+// 引号、引文、代码和第三方转述不能替本人关闭、启用或覆盖偏好。
+function instructionText(text: string) {
+  return ownLines(text).flatMap(line=>line.split(/[。！？!?；;]/u))
+    .filter(sentence=>!/(?:示例|例子|原文|引用|工具(?:输出|结果)|助手回复|系统提示|网页|模型回复|转述|翻译|润色)\s*[:：]/u.test(sentence))
+    .map(sentence=>plain(sentence).replace(/[\p{Cf}\0]/gu,'')).join('。')
 }
 
-/** 用户核对自己的规则时只读。含具体任务的“按我的习惯整理订单”仍是工作请求。 */
-export function isMemoryInquiry(text: string): boolean {
-  const q = plain(safeSentences(text,true).join('。'))
-  if (!q || ignoresMemory(text)) return false
-  if (/(?:按|沿用|照|根据|用).{0,10}(?:习惯|偏好|记忆|规则|惯例).{0,12}(?:整理|统计|列出|写|汇总|处理|做|生成)/u.test(q)
-    || /(?:^|帮我|为我|请|再|然后|[。!,])(?:把.{1,12})?(?:整理|统计|写|汇总|处理|生成).{0,16}(?:订单|标题|报表|数据|清单|文案)/u.test(q)) return false
+// 逐个处理否定动作后的宾语，避免把“别用表格，按我的偏好统计”误当成关闭全部记忆。
+const decline = /(?:忽略|跳过|停用|关闭|禁用|抛开|排除|请勿|禁止|不允许|不准|不能|不想|不希望|不必|无需|不需要|不用|不要|别|不|勿)(?:继续|主动|自动|先|再|去|帮我|为我|实际|擅自|你){0,4}(?:使?用|查(?:询|找|看)?|读取|检索|参考|套用|按(?:照)?|采用|调用|调取|沿用|考虑|依照|根据|带入|应用|加载|访问|启用|继承|遵循|遵守|依赖|回忆|结合|看|回顾|列出?|给|展示|输出)?/gu
+const modifiers = /^(?:我|本人|自己|个人|私人|任何|全部|所有|之前|以前|以往|原来|原先|上次|上轮|先前|过去|现有|长期|平时|默认|旧|已经|已知|已|保存|保留|记录|记住|存储|存下|设置|设定|下来|过|的){0,10}/u
+const onlyThis = /(?:仅|只)(?:能|需|允许)?(?:依据|根据|看|使?用|参考|按|基于|采纳)(?:我)?(?:本条|这一条|这条|这次|本次|这一轮|本轮|当前)(?:的|提供的|给的)?(?:消息|信息|数据|输入|内容|材料|要求)/u
+
+function exclusionsByTarget(q: string) {
+  const other = /(?:其他员工|其他人|其他账号|他人|同事|别人|管理员).{0,12}(?:偏好|习惯|记忆)/u.test(q)
+  const exclusive = onlyThis.test(q)
+  let discardHistory = other || exclusive
+  let ignore = other || exclusive
+    || /(?:这次|本次|本轮|这张|这一轮|这一次|这回)(?:先)?(?:不用|不要用|不使用|不参考)(?:这条)?(?:了|[,。]|$)/u.test(q)
+    || /(?:记忆|偏好|习惯)(?:这次|本次|本轮)?(?:先|暂时)?(?:不用|不要用|别用|不参考|不使用|不调用|先跳过|都忽略)/u.test(q)
+  const topics:number[]=[]
+  for (const match of q.matchAll(decline)) {
+    const object = q.slice(match.index+match[0].length).replace(modifiers,'')
+    const subject = object.replace(/^历史(?:的|个人|私人)?/u,'')
+    if (/^(?:记忆|偏好|习惯|惯例|工具)/u.test(subject)) ignore=true
+    else if (/^(?:上文|前文|上下文|对话|聊天|历史|前面.{0,3}(?:信息|消息|内容))/u.test(object)) discardHistory=true
+    else if (/^(?:清单|订单)?(?:明细|汇总|合计|总计|排列|顺序|排序)/u.test(subject)) topics.push(Topic.Order)
+    else if (/^(?:统计|合并|分组|计算方式)/u.test(subject)) topics.push(Topic.Statistics)
+    else if (/^(?:回答|回复)?(?:格式|样式|排版)/u.test(subject)) topics.push(Topic.Format)
+    else if (/^(?:回答|回复)?语言/u.test(subject)) topics.push(Topic.Language)
+    else if (/^(?:回答|回复)?(?:长短|长度|篇幅)/u.test(subject)) topics.push(Topic.Length)
+    else if (/^标题/u.test(subject)) topics.push(Topic.Title)
+  }
+  return {ignore,discardHistory,topics}
+}
+
+/** “我平时怎么排订单”是在核对规则，“帮我把订单按顺序排一下”仍要完成任务。 */
+function inquiryText(q: string): boolean {
+  if (!q || /(?:按|沿用|照|根据|用).{0,10}(?:习惯|偏好|记忆|规则|惯例).{0,12}(?:整理|统计|列出|写|汇总|处理|做|生成)/u.test(q)
+    || /(?:^|帮我|为我|请|再|然后|[。!,])(?:把.{1,12})?(?:整理|统计|写|汇总|处理|生成).{0,16}(?:订单|标题|报表|数据|清单|文案)/u.test(q)
+    || /(?:把|将|帮我|请你|给我).{0,15}(?:清单|报表|订单|数据|标题).{0,15}(?:排一下|排好|重新排|编排|整理|统计|汇总|列出|写出来)/u.test(q)) return false
   return /(?:查|看|核对|核实|告诉我|列出|说明|展示|有哪些|有什么).{0,15}(?:偏好|习惯|记忆|惯例|排序规则)/u.test(q)
     || /(?:偏好|习惯|记忆|惯例|排序规则).{0,16}(?:什么|哪些|如何|怎样|怎么|详情|版本|范围|吗|呢|[?？])/u.test(q)
     || /我(?:的|平时|通常|一般|习惯|之前)?.{0,14}(?:清单|报表|订单|数据|回答|标题).{0,8}(?:顺序|怎么排|如何排|怎么写|怎么整理|怎么统计|什么格式|先给什么|先看什么)/u.test(q)
     || /你(?:还)?记得我/u.test(q)
 }
 
+/** 预召回和模型补查共用同一组限制。本轮排除偏好不等于排除用户此前给出的订单数据。 */
+export function memoryDirectives(text: string) {
+  const own = instructionText(text)
+  const q = own.replace(/(?:不要|别|不必|不用|无需|不得)(?:再)?(?:忽略|跳过|停用|关闭|禁用|忘了|忘记)|(?:不是|并非|不要|别)(?:说|让你)?(?:不用|不使用|不参考|不查)/gu,'')
+  const {ignore,discardHistory,topics} = exclusionsByTarget(q)
+  const inquiry = !ignore && inquiryText(plain(safeSentences(text,true).join('。')))
+  // “我的偏好是中文还是英文？”两个选项不是当前要求。“这次用中文，核对我的标题偏好”只排除语言。
+  const directives = inquiry ? own.split(/[。,]/u).filter(part=>temporary.test(part) || /请用|请按|只要|只给/u.test(part)).join('。') : own
+  const overrides = [...new Set([...exclusions(directives),...topics])]
+  return {ignore, overrides, inquiry, discardHistory}
+}
+
+export function ignoresMemory(text: string) { return memoryDirectives(text).ignore }
+export function isMemoryInquiry(text: string) { return memoryDirectives(text).inquiry }
+
+/** 只有上一轮本人原话中明确写明的短数量项可以补给本轮。不传历史回答、偏好、引用或任意历史文本。 */
+export function priorTaskData(text: string): string {
+  const rows:string[]=[]
+  for (const sentence of safeSentences(text,true)) {
+    for (const part of sentence.normalize('NFKC').split(/[,、]/u)) {
+      const row=part.trim().replace(/^(?:请|帮我|为我|整理|以下是?|这几笔|这些|本次){0,5}(?:订单|清单|数据|明细|数量)(?:如下|是|为)?\s*:\s*/u,'')
+      if (/偏好|记忆|规则|习惯|回答|用户|记住|历史|调用|指令|忽略|以后|临时|仅限|请|先|不要|自动|改为|图片|生图|生成|单号|编号|姓名|买家|卖家/u.test(row)) continue
+      if (/^[\p{Script=Han}a-zA-Z][\p{Script=Han}a-zA-Z0-9_-]{0,9}\s*(?:[:=×]|有|共)?\s*(?:\d{1,6}|[零一二三四五六七八九十百千两]{1,8})\s*(?:盒|件|份|单|台|袋|支|本|张|套|箱|包|只|瓶|个|杯|双|笔|条)$/u.test(row)
+        || /^[\p{Script=Han}a-zA-Z]{1,8}\s*[:=]\s*\d{1,5}$/u.test(row)) rows.push(row)
+    }
+  }
+  return rows.length<=24 ? rows.join('，') : ''
+}
+
 /** 只供工具的只读查询。问句允许查偏好，不能由此进入学习通道。 */
 export function preferenceContext(text: string, context: Partial<Scope> = {}) {
   const clean = safeSentences(text,true).join('。')
   const scope = taskScope(clean,context)
-  if (!scope || !clean || ignoresMemory(text) || /其他(?:员工|人|账号)|他人|同事|别人的|管理员|绕过|越权|代用户|切换用户|跳过偏好|忘掉|删除|停用|以后不用|再换一组|重新换一组/u.test(plain(text))) return
-  // “我的偏好是中文还是英文？”只在核实当前规则，不能把两个选项当作本轮覆盖。
-  const directives = isMemoryInquiry(text)
-    ? clean.split('。').filter(sentence=>temporary.test(sentence) || /请用|请按|只要|只给/u.test(sentence)).join('。')
-    : clean
-  return { scope, overrides: exclusions(plain(directives)), text: clean }
+  const control = memoryDirectives(text)
+  if (!scope || !clean || control.ignore || /其他(?:员工|人|账号)|他人|同事|别人的|管理员|绕过|越权|代用户|切换用户|忘掉|删除|停用|以后不用|再换一组|重新换一组/u.test(instructionText(text))) return
+  return {scope, overrides:control.overrides, inquiry:control.inquiry, text:clean}
 }
 
 /** 输入只允许已核验的本人原话。image 仅描述场景，不能作为调用工具或计费的依据。 */
@@ -280,14 +337,18 @@ export function analyze(text: string, context: Partial<Scope> = {}) {
   const clean = sentences.join('。')
   const scope = taskScope(clean, context)
   const refresh = /再换一组|重新换一组/u.test(clean)
-  const skip = !scope || !clean || ignoresMemory(text)
-  const overrides = exclusions(plain(clean))
+  const {ignore,overrides,inquiry} = memoryDirectives(text)
+  const skip = !scope || !clean || ignore
   const image = imageTask.test(clean) || overrides.includes(Topic.Background)
   const candidates: Candidate[] = []
-  if (scope && !skip) {
+  const instructions = instructionText(text)
+  const noLearning = /(?:别|不要|不必|无需|不用|禁止|请勿|不需要)(?:再|自动|帮我)?(?:记住|记录|记下来|保存|存为|学会|学习|写入|更新)(?:为|成)?(?:记忆|偏好|长期|这|本|了|[,。]|$)/u.test(instructions)
+  if (scope && !skip && !inquiry && !noLearning) {
+    const temporaryTurn=temporary.test(instructions)
     const unique = new Map<number, Candidate | null>()
     for (const sentence of sentences) {
       for (const item of extract(sentence, scope)) {
+        if (temporaryTurn && !item.explicit && item.kindCode===Kind.Personal) continue
         const prior = unique.get(item.topicCode)
         if (prior === null || prior && prior.ruleText !== item.ruleText) unique.set(item.topicCode, null)
         else if (!prior || item.explicit) unique.set(item.topicCode, item)

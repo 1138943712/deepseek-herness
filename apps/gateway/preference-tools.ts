@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg'
 import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { followReference, lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { MemoryKind, MemoryStatus, MemoryTopic as Topic } from '../../packages/contracts/memory-codes.ts'
-import { ignoresMemory, isMemoryInquiry, preferenceContext, validateEdit, type Scope } from '../../packages/contracts/memory-rules.ts'
+import { ignoresMemory, preferenceContext, validateEdit, type Scope } from '../../packages/contracts/memory-rules.ts'
 import type { Memory } from '../../packages/contracts/memory.ts'
 import { type EventKey, memoryStore } from './memory-store.ts'
 import { checkedCalls, defineQuery, readBatch, type Definition } from './read-tools.ts'
@@ -68,10 +68,12 @@ function preferencesPlan(turn:PreferenceTurn,known:readonly Memory[]) {
   if (turn.selected || followReference(text) || requiresImageEvidence(text,true) || lookupPolicy(text)!=='allowed'
     || /生图|出图|图片|照片|海报|背景|原图|主图|参考图|构图|画一|立刻画|插画|头像|图像|壁纸|生成.{0,20}图|图里|图中|这张图|那张图|画面|改图|看图/u.test(text)) return
   // 用户明确排除记忆或指出他人的偏好时，文本任务也不切换到图片权限。
-  if (ignoresMemory(text)) return {inquiry:false,offered:[],eligible:[],context:undefined}
   const context=preferenceContext(text,turn.scope)
-  if (!context) return
-  const inquiry=isMemoryInquiry(text)
+  if (!context) {
+    if (ignoresMemory(text)) return {inquiry:false,offered:[],eligible:[],context:undefined}
+    return
+  }
+  const {inquiry}=context
   const subjects=allowedTopics(context.text,inquiry)
   if (!subjects.length) return
   const omitted=new Set([...context.overrides,...known.map(row=>row.topicCode)])
