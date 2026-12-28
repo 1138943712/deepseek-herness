@@ -173,8 +173,11 @@ export function readRows(text:string):TaskRow[]|'invalid' {
     }
     if(directions.test(part) && (!hasCount.test(part) ||
       /(?:数量|大于|小于|高于|低于|超过|不少于|不低于|不高于|至少|至多|(?:前|最大|最小)\s*\d+\s*(?:条|个)|生成一个表格|这几笔|这两笔|上面两笔)/u.test(part))) continue
-    // “为读书会做一份方案”的份数修饰交付物。仅在探测时排除它，遇到其他数量仍严格校验原文。
-    if(!hasData.test(part.replace(briefQuantity,''))) {
+    // “为周六读书会做一份方案”中的星期和份数都不算清单。其他数字或计量单位仍按原文校验。
+    const probe=part.replace(briefQuantity,'')
+    const weekdayOnly=probe!==part && !hasCount.test(probe) &&
+      !hasData.test(probe.replace(/(?:周|星期|礼拜)\s*[一二三四五六1-7]/gu,''))
+    if(!hasData.test(probe) || weekdayOnly) {
       incomplete=true
       continue
     }

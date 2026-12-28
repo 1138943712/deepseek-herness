@@ -56,6 +56,25 @@ test('仅明确的策划委托将独立预算条款视为业务条件，完整�
   assert.deepEqual(parseTask(['总预算500元，备用金100元，合计'])?.input.rows.map(r=>r.quantity),['500','100'])
 })
 
+test('策划委托中的星期与交付份数不构成清单，其他数量及敏感资料仍保留拦截',()=>{
+  const event='为松石书局的周六散文读书会做一份方案并列出风险应对，需包含松石书局全名，约两百字，预算上限为460元，列出三项开支和合计，禁止使用表格。'
+  for(const day of ['周六','周末','本周五','星期三','礼拜二','周6']) {
+    const text=event.replace('周六',day)
+    assert.equal(intentRoute(text),'chat',text)
+    assert.equal(intentRoute('协作处理：'+text),'chat',text)
+    assert.equal(autoBriefRoute(text),'parallel',text)
+    assert.equal(parseTask(['甲3盒，乙2盒',text]),undefined,text)
+    assert.equal(needsTaskHistory(text),false,text)
+  }
+  for(const list of ['甲3盒，乙2盒，','甲3盒乙4盒','甲3乙4','商品A一份，商品B两份，','PJ-1234:10盒，']) {
+    assert.ok(parseTask([list+event])?.clarify,list)
+    assert.equal(autoBriefRoute(list+event),undefined,list)
+  }
+  const privateText='员工花名册：合成甲、合成乙，'+event
+  assert.match(localNotice(privateText,true,'mock-only')??'',/没有外发/u)
+  assert.equal(autoBriefRoute(privateText),undefined)
+})
+
 test('明确策划的独立容量、场次和换场时长不触发清单，混入商品仍须澄清',()=>{
   const event='为溪桥书社制定一份读书会实施计划，写明溪桥书社全名。已报名的读者是单间教室座位数的两倍，每间教室有40个座位，只有两名志愿者，两间教室必须错时使用且都需专人值守，读者须全部参加，主持人只能到场半天（上午9点到12点），每场75分钟，换场至少15分钟。请给出具体排班并核对各项约束能否同时满足，说明取舍。'
   for(const text of [event,'请制定讲座排班计划。会场座位40个，单场时长 1.5 小时，场间休息至少十五分钟。请说明取舍。',
