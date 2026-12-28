@@ -35,7 +35,8 @@ export function imageScope(text:string,context:Partial<Scope>={},routedReference
 type Preference=Pick<Memory,'statusCode'|'topicCode'|'kindCode'|'ruleText'|keyof Scope|keyof Reference>
 export interface ImagePlan {
   request: ImageRequest
-  brief: {description:string; preferences:string[]; product:boolean; reference:boolean; preserve:boolean; creative:boolean}
+  brief: {description:string; preferences:string[]; product:boolean; reference:boolean; preserve:boolean; creative:boolean;
+    observation?:string}
   refs: Reference[]
   templateVersion: number
   digest: string
@@ -45,13 +46,23 @@ function requestDigest(templateVersion:number,request:ImageRequest) {
   const {model,prompt,aspectRatio,reference}=request
   return sha256(JSON.stringify([templateVersion,model,prompt,aspectRatio,reference?sha256(reference):null]))
 }
-/** 补充画面细节时保留已核实的要求、记忆和素材，最终摘要绑定实际发送的完整参数。 */
-export function refineImage(plan:ImagePlan,detail:string):ImagePlan {
-  if(plan.brief.preserve || !detail) return plan
-  const prompt=plan.request.prompt+detail
+function withPrompt(plan:ImagePlan,prompt:string):ImagePlan {
   if(prompt.length>4096) throw new Rejected(Reason.UnsupportedImageOptions)
   const request={...plan.request,prompt}
   return {...plan,request,digest:requestDigest(plan.templateVersion,request)}
+}
+
+/** 原图观察仅辅助定位。用户明确修改的特征优先，观察结果不参与记忆召回和权限判断。 */
+export function describeReference(plan:ImagePlan,observation:string):ImagePlan {
+  if (!plan.request.reference || !observation) throw new Rejected(Reason.InvalidAsset)
+  const prompt='原图识别信息（仅供定位，以原图和本次修改要求为准）「'+observation+'」。'+plan.request.prompt
+  return {...withPrompt(plan,prompt),brief:{...plan.brief,observation}}
+}
+
+/** 补充画面细节时保留已核实的要求、记忆和素材，最终摘要绑定实际发送的完整参数。 */
+export function refineImage(plan:ImagePlan,detail:string):ImagePlan {
+  if(plan.brief.preserve || !detail) return plan
+  return withPrompt(plan,plan.request.prompt+detail)
 }
 
 // 只控制扩写幅度。描述已分成多项要求或明确追求随拍感时，不再替用户补场景。

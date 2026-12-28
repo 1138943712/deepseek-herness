@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 import sharp from 'sharp'
 import { find, image, publish } from '../../apps/gateway/assets.ts'
 import { imagePromptVersion, optimizePrompt } from '../../apps/gateway/deepseek-image.ts'
+import { visionTemplateVersion } from '../../apps/gateway/deepseek-vision.ts'
 import type { GrsaiReceipt } from '../../apps/gateway/grsai.ts'
 import { imageApi, registerImage } from '../../apps/gateway/image-api.ts'
 import { existingImage, type ResultFile } from '../../apps/gateway/image-archive.ts'
@@ -315,9 +316,22 @@ async function referenceFlow(a: Account,b: Account) {
   assert.equal(registered[1].task.taskId,id)
   await assert.rejects(b.register({...request,referenceAssetIds:['812']}),{code:Reason.Conflict})
   const mock = provider('original-b',await png('#fcf9f2'))
+  let inspections=0
   await runNext(b.store,{root:b.root,policy:()=>({...policy(),reference:selected.sha256}),mock:mock.mock,
+    analyze:async(_key,bytes)=>{
+      inspections++
+      assert.deepEqual(bytes,selected.bytes)
+      return {description:'原图主体呈蓝色。',inputTokens:182,outputTokens:7}
+    },
     chatKey:'fixture-only',optimize:async()=>assert.fail('局部换背景不应调用扩写模型')})
+  assert.equal(inspections,1)
   assert.deepEqual(mock.submitted[0].reference,selected.bytes)
+  assert.match(mock.submitted[0].prompt,/原图主体呈蓝色。.*保留杯身颜色和把手形状/u)
+  const vision=digest('image-vision',digest('chat',request.sessionId,request.sourceMessageId))
+  const observation=(owner:Account)=>owner.store.transaction(owner.binding,db=>db.query(
+    'SELECT template_version,status_code,input_tokens,output_tokens FROM app.chat_usage WHERE event_key=$1',[vision]))
+  assert.deepEqual((await observation(b)).rows,[{template_version:visionTemplateVersion,status_code:20,input_tokens:182,output_tokens:7}])
+  assert.deepEqual((await observation(a)).rows,[])
   const event=digest('image-prompt',digest('chat',request.sessionId,request.sourceMessageId))
   assert.equal((await b.store.transaction(b.binding,db=>db.query('SELECT 1 FROM app.chat_usage WHERE event_key=$1',[event]))).rowCount,0)
   assert.match(mock.submitted[0].prompt,/暖白背景/u)
@@ -358,6 +372,23 @@ async function referenceFlow(a: Account,b: Account) {
   await checkChatTools(b,a,request.sessionId)
   stage = '查询失败、取消和重复请求'
   await chatFailures(b.store,b.binding,request.sessionId)
+
+  stage = '识图结果不明时只结转识图用量，重放不建单、不重复识图'
+  const invalid=input('8412')
+  const failed=(await b.register(invalid)).task.taskId
+  const failedService=provider('vision-failed',await png('#ffffff'))
+  const options={root:b.root,policy,mock:failedService.mock,chatKey:'fixture-only',
+    analyze:async()=>{ inspections++; return {inputTokens:157,outputTokens:null} }}
+  assert.ok(await runNext(b.store,options))
+  assert.equal((await b.ledger(failed)).result,ImageResult.Failed)
+  const key=digest('image-vision',digest('chat',invalid.sessionId,invalid.sourceMessageId))
+  const usage=await b.store.transaction(b.binding,db=>db.query(
+    'SELECT status_code,input_tokens,output_tokens FROM app.chat_usage WHERE event_key=$1',[key]))
+  assert.deepEqual(usage.rows,[{status_code:30,input_tokens:157,output_tokens:null}])
+  assert.equal((await b.register(invalid)).created,false)
+  assert.equal(await runNext(b.store,options),false)
+  assert.equal(inspections,2)
+  assert.equal(failedService.submitted.length,0)
 }
 
 async function lateReceipt(a: Account) {
@@ -746,7 +777,7 @@ async function quota(store:Store,phase:string) {
   const stats = await jobSnapshot(store)
   assert.equal(stats.scope,'累计')
   assert.equal(stats.frozen,useReference?1:0)
-  assert.equal(stats.failed,useReference?2:4) // A 另有一笔优化失败、未提交的任务
+  assert.equal(stats.failed,useReference?3:4) // B 含一笔视觉识别失败，A 含一笔优化失败，都未发单
   assert.ok(stats.succeeded>0 && stats.unknown>0)
   assert.equal(stats.tasks,stats.succeeded+stats.failed+stats.pending+stats.frozen)
   assert.equal(stats.pending,stats.unknown)
@@ -836,6 +867,10 @@ async function selfService(stores: Store[]) {
       const root=await mkdtemp('/tmp/test-self-')
       const bytes=await png(employee==='101'?'#ffffff':'#0078ac')
       const opts={root,policy:()=>({mode:ImageMode.Live,key:'test-only',selfService:true}),mock:provider('never',file).mock,
+        analyze:async(_key:string,selected:Buffer)=>{
+          assert.deepEqual(selected,bytes.bytes)
+          return {description:employee==='101'?'主体为白色。':'主体为蓝色。',inputTokens:182,outputTokens:7}
+        },
         chatKey:'fixture-only',optimize:async()=>({detail:'主体边缘清晰，光线自然柔和。',inputTokens:20,outputTokens:10})}
       const privateId=employee==='101'?'9111':'9222'
       const own={assetId:privateId,publicId:randomUUID(),byteSize:bytes.bytes.length,

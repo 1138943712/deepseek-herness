@@ -114,12 +114,16 @@ export async function completeChat(key: string, question: string, rules: string[
 }
 
 /** 对话与生图优化共用协议校验及用量解析，各自校验业务字段。 */
-export async function completeText(key: string, messages: {role:string;content:string}[], signal: AbortSignal,
+type ModelMessage = {
+  role: string
+  content: string | Array<{type:'text';text:string} | {type:'image_url';image_url:{url:string}}>
+}
+export async function completeText(key: string, messages: ModelMessage[], signal: AbortSignal,
   request: typeof fetch, json: boolean, maxTokens=4096): Promise<Usage & {content?:string}> {
   return requestCompletion(key,messages,signal,request,json,maxTokens)
 }
 
-async function requestCompletion(key: string, messages: {role:string;content:string}[], signal: AbortSignal,
+async function requestCompletion(key: string, messages: ModelMessage[], signal: AbortSignal,
   request: typeof fetch, json: boolean, maxTokens: number, context?: ToolContext
 ): Promise<Usage & {content?:string; tools?:ToolRequest}> {
   const result: Usage = {inputTokens:null,outputTokens:null}

@@ -9,9 +9,10 @@ import {createGrsai,isGrsaiNode,type GrsaiReceipt} from './grsai.ts'
 import {downloadImage} from './image-download.ts'
 import {archive,existingImage,type ResultFile} from './image-archive.ts'
 import {account,assetContext,consumed,node,permitted,readPolicy,seal,sealSelf,type ImagePolicy} from './image-policy.ts'
-import {buildImage,imageScope,inputDigest,refineImage,sha256} from './image-builder.ts'
+import {buildImage,describeReference,imageScope,inputDigest,refineImage,sha256,type ImagePlan} from './image-builder.ts'
 import {readDeepSeek} from './deepseek.ts'
 import {imagePromptVersion,optimizePrompt,type Refinement} from './deepseek-image.ts'
+import {analyzeImage,visionTemplateVersion,type Observation} from './deepseek-vision.ts'
 import {blockedChat,chatModel} from './deepseek-chat.ts'
 import {registerUsage,settleUsage} from './chat-service.ts'
 import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
@@ -25,7 +26,10 @@ interface Provider {
   query(id:string):Promise<GrsaiReceipt>
   download(url:string):Promise<ResultFile>
 }
-interface Options { root:string; policy:()=>ImagePolicy; mock:Provider; chatKey?:string; optimize?:typeof optimizePrompt }
+interface Options {
+  root:string; policy:()=>ImagePolicy; mock:Provider; chatKey?:string
+  optimize?:typeof optimizePrompt; analyze?:typeof analyzeImage
+}
 const stub:Provider={
   async submit(input) {
     const id='mock-'+(input.reference?'ref-':'text-')+randomUUID()
@@ -78,48 +82,63 @@ async function prepare(store:Store,job:Job,options:Options) {
   const scope=imageScope(input.instruction,context,routed?input.referenceAssetIds[0]:undefined)
   const attempt=randomUUID()
   const event={sessionKey:job.session_key,eventKey:job.event_key}
-  const usageEvent={...event,eventKey:digest('image-prompt',job.event_key)}
   const key=options.chatKey
   if(selfService && !key) throw new Rejected(Reason.Unavailable)
+  let preview:ImagePlan|undefined
+  let observation:string|undefined
   const construct=async (db:PoolClient,track:boolean)=>{
     const memory=memoryStore(db,id,job.execution_id)
     await memory.lock()
     if(!await owns(db,job)) return
     const rules=await memory.recall(event,input.instruction,scope,true,track)
-    return buildImage(input,rules,bytes,context,routed)
+    const current=buildImage(input,rules,bytes,context,routed)
+    if(preview && (preview.digest!==current.digest || JSON.stringify(preview.refs)!==JSON.stringify(current.refs)))
+      throw new Rejected(Reason.StaleVersion)
+    return current
   }
-  let preview:Awaited<ReturnType<typeof construct>>
   let refinement:Refinement|undefined
   if(key && (!live || selfService)) {
-    preview=await store.transaction(binding,async db=>{
+    // 识图和扩写各自先登记用量，再执行一次。续步前重新核对账号、租约及采用的记忆。
+    const prepareStep=(operation:'vision'|'optimize')=>store.transaction(binding,async db=>{
       const current=await construct(db,false)
       if(!current) return
-      if(current.brief.preserve) {
-        if(blockedChat(JSON.stringify(current.brief),key)) throw new Rejected(Reason.Unavailable)
-        return current
-      }
-      // 同一原消息的意图识别与画面优化分别计量，重启接管也不能重复外发。
-      if(!await memoryStore(db,id,job.execution_id).claim(usageEvent) || !await registerUsage(db,id,usageEvent.eventKey,imagePromptVersion))
+      if(blockedChat(JSON.stringify(current.brief),key)) throw new Rejected(Reason.Unavailable)
+      preview=current
+      const vision=operation==='vision'
+      const eventKey=digest(vision?'image-vision':'image-prompt',job.event_key)
+      if(!vision && current.brief.preserve) return {current,eventKey}
+      const version=vision?visionTemplateVersion:imagePromptVersion
+      if(!await memoryStore(db,id,job.execution_id).claim({...event,eventKey}) || !await registerUsage(db,id,eventKey,version))
         throw new Rejected(Reason.Conflict)
-      return current
+      return {current,eventKey}
     })
-    if(!preview) return
-    if(!preview.brief.preserve) {
-      const base=preview
+    if(bytes && scope.image) {
+      const step=await prepareStep('vision')
+      if(!step) return
+      const usage:Observation=await measureModel(chatModel,'vision',false,
+        ()=> (options.analyze??analyzeImage)(key,bytes),value=>!!value.description)
+        .catch(()=>({inputTokens:null,outputTokens:null}))
+      await store.transaction(binding,db=>settleUsage(db,id,step.eventKey,usage,!!usage.description))
+      if(!usage.description) throw new Rejected(Reason.Unavailable)
+      observation=usage.description
+    }
+    const step=await prepareStep('optimize')
+    if(!step) return
+    if(!step.current.brief.preserve) {
+      const base=observation?describeReference(step.current,observation):step.current
       refinement=await measureModel(chatModel,'optimize',false,
         ()=> (options.optimize??optimizePrompt)(key,base),value=>value.detail!==undefined)
         .catch(()=>({inputTokens:null,outputTokens:null}))
       const usage=refinement
-      await store.transaction(binding,db=>settleUsage(db,id,usageEvent.eventKey,usage,usage.detail!==undefined))
+      await store.transaction(binding,db=>settleUsage(db,id,step.eventKey,usage,usage.detail!==undefined))
       if(refinement.detail===undefined) throw new Rejected(Reason.Unavailable)
     }
   }
   return store.transaction(binding,async db=>{
     const current=await construct(db,true)
     if(!current) return
-    if(preview && (preview.digest!==current.digest || JSON.stringify(preview.refs)!==JSON.stringify(current.refs)))
-      throw new Rejected(Reason.StaleVersion)
-    const plan=refinement?.detail ? refineImage(current,refinement.detail) : current
+    const base=observation?describeReference(current,observation):current
+    const plan=refinement?.detail ? refineImage(base,refinement.detail) : base
     if(live && !selfService && !plan.request.prompt.includes(id==='101'?'浅灰背景':'暖白背景')) throw new Rejected(Reason.StaleVersion)
     const decision=await db.query('SELECT app.reserve_image($1,$2,$3,$4,$5,$6,$7::jsonb,$8::integer) AS code',
       [job.task_id,job.execution_id,attempt,channel.owner,channel.host,plan.digest,JSON.stringify(plan.refs),plan.templateVersion])
