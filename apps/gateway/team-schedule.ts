@@ -90,8 +90,9 @@ function people(text:string) {
   return number([...text.matchAll(value)].at(-1)?.[1])
 }
 
-function sessions(lines:string[]) {
-  const list:Session[]=[]
+function sessions(lines:string[],window?:Span) {
+  const list:(Session & {assigned:boolean})[]=[]
+  const ordinal=new RegExp('第'+digits+'[场批](?!离场|入场|进场|出场)','u')
   let column=-1
   for(const line of lines) {
     const cells=line.split('|')
@@ -105,18 +106,30 @@ function sessions(lines:string[]) {
       const before=line.slice(prev?prev.index+prev[0].length:0,match.index)
       const after=line.slice(match.index+match[0].length,matches[i+1]?.index)
       const lead=before.split(/[,、]/u).at(-1)??''
-      const side=lead+after.split(/[,、]/u)[0]
-      if(!/第.{1,3}[场批]/u.test(side)) {
+      // “时间安排（…）：第一场…”的冒号后属于下个时段，单独的“时段：第三场”仍保留场次。
+      const side=lead+after.split(matches[i+1]?/[,、:]/u:/[,、]/u)[0]
+      const numbered=ordinal.test(side)
+      const room=/[甲乙AB]室|教室[甲乙AB]/u.test(side)
+      if(!numbered) {
         // 换场可以标明始末教室。“换场后乙室”描述正式场次，仍须核对起止时间。
         if(/(?:换场|转场)(?!之?[前后]|完成|结束|完毕)/u.test(side)) continue
-        if(!/[甲乙AB]室|教室[甲乙AB]/u.test(side) &&
-          /休息|间隔|签到|准备|值守时间|主持人|可用时间|总时段|时间窗口|全程/u.test(side)) continue
+        if(!room && /休息|间隔|机动|签到|准备|值守时间|主持人|可用时间|总时段|时间窗口|全程/u.test(side)) continue
       }
-      const allocation=column>=0 && cells.length>column?number(cells[column]):undefined
-      list.push({...s,people:allocation??people(after)??people(lead)})
+      const cell=column>=0 && cells.length>column?number(cells[column]):undefined
+      const allocation=cell??people(after)??people(lead)
+      list.push({...s,people:allocation,assigned:numbered || room || allocation!==undefined})
     }
   }
-  return list.sort((a,b)=>a.start-b.start)
+  if (list.length<2) return list
+  // 总时段可写在任意位置。仅忽略无独立分配、复述原窗口或覆盖至少两场的区间。
+  // 取最早结束和最晚开始的两场，不依赖答案中出现的顺序或总结用词。
+  const first=list.reduce((a,b)=>a.end<=b.end?a:b)
+  const last=list.reduce((a,b)=>a.start>=b.start?a:b)
+  return list.filter(s=>{
+    if (s.assigned) return true
+    if (window && s.start===window.start && s.end===window.end) return false
+    return !(first.end<=last.start && s.start<=first.start && s.end>=last.end)
+  }).sort((a,b)=>a.start-b.start)
 }
 
 /** 只使用本轮明确的参数，不从答案倒推缺失的场地、时间和出席条件。返回固定码，不输出原话。 */
@@ -128,7 +141,7 @@ export function scheduleIssues(question:string,answer:string):string[] {
   if(impossible && /(?<!如|若|如果|一旦)(?:不可行|不可能|不能满足|无法(?:同时|全部)?(?:满足|完成|容纳|安排|实现)|不能兼顾)/u.test(body)) return []
   const lines=proposals(body)
   const claims=lines.join('。')
-  const slots=sessions(lines)
+  const slots=sessions(lines,window)
   const issues=new Set<string>()
   if(impossible && (slots.length || /(?<!不|未)(?:可行|满足|能完成|可以完成|可容纳|没问题)/u.test(claims)))
     issues.add('schedule_impossible')

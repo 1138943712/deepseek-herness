@@ -47,6 +47,36 @@ test('换场写出两间教室时仍按前后两场复算，保留换场后的�
   assert.deepEqual(scheduleIssues(seats,'甲室09:00–10:15，40人。换场后乙室10:30–11:44，40人。'),['session_duration'])
 })
 
+test('可用窗口和横跨两场的汇总不是第三场，排在分场前后均可',()=>{
+  for(const summary of ['两场在09:00–12:00内完成。','09:00–12:00共180分钟。','总用时09:00–11:45。',
+    '活动期间09:00–11:45。','时间安排（09:00–12:00）','09:00–11:45']) {
+    const answer='每场40人。'+good
+    assert.deepEqual(scheduleIssues(plan,answer+summary),[],summary)
+    assert.deepEqual(scheduleIssues(plan,summary+'\n'+answer),[],summary)
+  }
+  assert.deepEqual(scheduleIssues(plan,'每场40人。09:00–10:15、10:30–11:45。总用时09:00–11:45。'),[])
+  assert.deepEqual(scheduleIssues(plan,'时间安排（09:00–12:00）：第一场09:00–10:15，40人，第二场10:30–11:45，40人。'),[])
+})
+
+test('换场及机动时段不占场次，换场说明中第一批离场不算正式场次',()=>{
+  const answer='每场40人。第一场09:00–10:15。10:15–10:30换场：第一批离场。第二场10:30–11:45。11:45–12:00机动。'
+  assert.deepEqual(scheduleIssues(plan,answer),[])
+  assert.deepEqual(scheduleIssues(plan,answer.replace('10:30–11:45','10:29–11:44')),['changeover'])
+  assert.ok(scheduleIssues(plan,answer.replace('第二场10:30–11:45。','')).includes('schedule_missing'))
+})
+
+test('总时段不能掩盖真实错排，明确的超长第三场仍须拦截',()=>{
+  const answer='每场40人。'+good
+  for(const extra of ['另安排第三场09:00–12:00。','09:00–12:00：第三场。','09:00–12:00，另安排40人。','甲室09:00–12:00。']) {
+    const issues=scheduleIssues(plan,answer+extra)
+    assert.ok(issues.includes('session_duration') && issues.includes('schedule_overlap'),extra)
+  }
+  const summary='时间安排（09:00–12:00）\n'
+  assert.deepEqual(scheduleIssues(plan,summary+answer.replace('10:15','10:14')),['session_duration'])
+  assert.deepEqual(scheduleIssues(plan,summary+answer.replace('10:30–11:45','10:14–11:29')),['schedule_overlap'])
+  assert.ok(scheduleIssues(plan,summary+'第一场09:00–10:15，40人。').includes('schedule_missing'))
+})
+
 test('不会重叠是对主方案的判断，既不能误删场次也不能代替实际时间校验',()=>{
   const answer='第一场09:00–10:15，40人。第二场10:30–11:45，40人，两场不会重叠。'
   assert.deepEqual(scheduleIssues(seats,answer),[])
