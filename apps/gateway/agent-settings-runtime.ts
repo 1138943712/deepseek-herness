@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 import {
-  agentStepCodes, agentToolCodes, isAgentPolicy, type AgentPolicy, type AgentStepKind,
+  agentStepCodes, agentToolCodes, deliveryReasonCodes, isAgentPolicy, type AgentPolicy, type AgentStepKind,
 } from '../../packages/contracts/agent-settings.ts'
 
 /** 运行角色和管理角色复用数字工具码映射。缺少策略或出现未知码时禁止按默认值开放工具。 */
@@ -28,4 +28,10 @@ export async function recordAgentStep(
   const code=Object.entries(agentToolCodes).find(([name])=>name===tool)?.[1]??null
   await db.query('INSERT INTO app.agent_step_event(event_key,step_no,kind_code,elapsed_ms,tool_code) VALUES ($1,$2,$3,$4,$5)',
     [eventKey,step,agentStepCodes[kind],elapsedMs===undefined?null:Math.max(0,Math.round(elapsedMs)),code])
+}
+
+/** 原因随同一个 290 事件提交，不能另记一次调用，也不接受模型提供的分类。 */
+export async function recordDeliveryIssue(db:PoolClient,eventKey:string,step:number,reason:keyof typeof deliveryReasonCodes) {
+  await db.query('INSERT INTO app.agent_step_event(event_key,step_no,kind_code,delivery_reason_code) VALUES ($1,$2,$3,$4)',
+    [eventKey,step,agentStepCodes.quality_clarify,deliveryReasonCodes[reason]])
 }

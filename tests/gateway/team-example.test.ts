@@ -4,6 +4,7 @@ import { assessBrief } from '../../apps/gateway/team-auto.ts'
 import { writeBrief } from '../../apps/gateway/team-brief.ts'
 import { briefConstraints } from '../../apps/gateway/team-constraints.ts'
 import { checkBrief } from '../../apps/gateway/team-quality.ts'
+import { structuredPlan } from '../../apps/gateway/team-structured.ts'
 import { scheduleExample } from '../../apps/gateway/team-example.ts'
 import type { TeamModelOptions } from '../../apps/gateway/team-model.ts'
 
@@ -60,6 +61,8 @@ test('各文字角色使用同一来源的参考排班，不读历史、不拼�
     assert.doesNotMatch(messages[0].content,/10:30|35人/u)
     const data=JSON.parse(messages[1].content)
     assert.equal(data.question,q)
-    assert.equal(data.example,scheduleExample(q).example)
+    assert.ok(data.facts)
+    assert.equal(data.facts,structuredPlan(q)?.block)
+    assert.equal(data.example,undefined)
   }
 })

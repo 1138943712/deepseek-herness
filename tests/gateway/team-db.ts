@@ -289,8 +289,8 @@ async function numericDelivery(a:Account,b:Account) {
   for(const mode of ['pass','repair','correct']) {
     const job=await setup(a,question)
     let calls=0
-    const good='印刷100元，茶水200元，租用设备150元，合计450元。'
-    const draft=good.replace('450','449')
+    const good='主持人导入讲题，来宾分享后组织提问。设备故障时使用印刷讲义。'
+    const draft='印刷100元，茶水200元，租用设备150元，合计449元。'
     const output=await job.worker(async(_,init)=>{
       const body=JSON.parse(String(init?.body))
       calls++
@@ -298,14 +298,17 @@ async function numericDelivery(a:Account,b:Account) {
       const data=JSON.parse(body.messages[1].content)
       assert.match(data.localCheck.join(' '),/合计/u)
       if(mode==='pass') return checked('pass',count)
-      return checked('repair',count,'fixed',mode==='correct'?good:good.replace('450','451'))
+      return checked('repair',count,'fixed',mode==='correct'?good:draft.replace('449','451'))
     }).run(job.turn)
     assert.equal(calls,4)
     const receipt=await job.read()
     assert.equal(receipt?.reply,output)
-    if(mode==='correct') assert.equal(output,good)
+    if(mode==='correct') {
+      assert.ok(output.startsWith(good))
+      assert.match(output,/建议开支.*合计450元.*结余50元/u)
+    }
     else {
-      assert.match(output,/合计不符/u)
+      assert.match(output,/一致性检查/u)
       assert.doesNotMatch(output,/印刷|茶水|449|451/u)
     }
     assert.deepEqual(receipt?.progress.at(-1),{kindCode:50,operationCode:mode==='correct'?280:290,phaseCode:20})

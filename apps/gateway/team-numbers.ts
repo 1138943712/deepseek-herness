@@ -1,3 +1,5 @@
+import type { deliveryReasonCodes } from '../../packages/contracts/agent-settings.ts'
+import { renderStructured, structuredPlan } from './team-structured.ts'
 import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
 import { briefViolations, type BriefConstraints } from './team-constraints.ts'
 import { scheduleIssues } from './team-schedule.ts'
@@ -45,4 +47,28 @@ export function checkDelivery(question:string,constraints:BriefConstraints,answe
     issues.push(labels[code]??'需确认原始条件')
   }
   return issues
+}
+
+type Reason=keyof typeof deliveryReasonCodes
+function rejected(reason:Reason,issues:string[]) {
+  return {reason,answer:'已隐藏未通过核对的草稿。'+issues.join('。')+'。请确认这些要求是否需要调整。'}
+}
+
+/** 账目只归到一个主因。多项不符仍向本人说明，原因来自本地校验码，不匹配模型原文。 */
+export function finalizeBrief(question:string,constraints:BriefConstraints,body:string):{reason?:Reason;answer:string} {
+  const plan=structuredPlan(question)
+  if(plan) {
+    const answer=body.trim() && renderStructured(question,body)
+    if(answer) return {answer}
+    const n=visibleLength(body)
+    if(n<plan.bodyMin || n>plan.bodyMax) return rejected('length',['文字段落未满足指定篇幅'])
+    return rejected('structure',['文字段落与独立核算结果未能通过一致性检查'])
+  }
+  const issues=checkDelivery(question,constraints,body)
+  if(!issues.length) return {answer:body}
+  const [code]=budgetIssues(question,body)
+  if(code) return rejected(code==='length_limit'?'length':'budget',issues)
+  if(scheduleIssues(question,body).length) return rejected('schedule',issues)
+  const [other]=briefViolations(constraints,body)
+  return rejected(other==='missing_name' || other==='invented_name'?'name':'other',issues)
 }

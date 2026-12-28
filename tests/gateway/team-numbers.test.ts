@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { briefConstraints } from '../../apps/gateway/team-constraints.ts'
 import { checkBrief } from '../../apps/gateway/team-quality.ts'
-import { checkDelivery } from '../../apps/gateway/team-numbers.ts'
+import { checkDelivery, finalizeBrief } from '../../apps/gateway/team-numbers.ts'
 
 const budget='为小书屋做一份读书会方案，预算上限500元，列出三项开支和合计。'
 const draft='印刷100元，茶点250元，布置160元，合计480元。'
@@ -21,11 +21,12 @@ test('只将可复核的本地问题交给第四步，不引入另一轮数据�
         const request=JSON.parse(String(init?.body))
         assert.equal(request.tool_choice,'none')
         const instructions=request.messages[0].content
-        assert.equal(/每场只写一次.*换场和总用时用分钟/u.test(instructions),q===schedule)
+        assert.equal(/排班/u.test(instructions),q===schedule)
         assert.equal(/分项金额/u.test(instructions),q===budget)
         if(q===budget) assert.doesNotMatch(instructions,/排班|场次|换场/u)
         const data=JSON.parse(request.messages[1].content)
-        assert.match(data.localCheck.join(' '),rule)
+        if(data.facts) assert.match(data.localCheck.join(' '),/纯文字段落/u)
+        else assert.match(data.localCheck.join(' '),rule)
         assert.ok(!data.localCheck.join(' ').includes(q))
         assert.equal(data.question,q)
         const corrections=Object.fromEntries(constraints.clauses.map((_,i)=>['c'+(i+1),i?'ok':'fixed']))
@@ -45,4 +46,19 @@ test('正确的字数与排班不能抵消预算错一分，澄清提示不泄�
   assert.doesNotMatch(issues.join(' '),/小书屋|480|茶点/)
   assert.deepEqual(checkDelivery(q,briefConstraints(q),fixed),[])
   assert.match(checkDelivery(q,briefConstraints(q),'文'.repeat(201)).join(' '),/200/)
+})
+
+test('成稿和拒绝主因按原话重建，错误数值、字数及约束不得放行',()=>{
+  const result=(q:string,answer:string)=>finalizeBrief(q,briefConstraints(q),answer)
+  const clean='小书屋举办共读，邀请读者朗读。现场拥挤时引导排队。'
+  const good=result(budget,clean)
+  assert.equal(good.reason,undefined)
+  assert.match(good.answer,/小书屋.*共读[\s\S]*合计450元.*结余50元/u)
+  assert.equal(result(budget,clean+'改为300元').reason,'structure')
+  assert.equal(result(budget+'约两百字。',clean).reason,'length')
+  assert.equal(result('预算上限500元','合计550元').reason,'budget')
+  assert.equal(result('给出具体排班，分两场，须错时，每场60分钟。','第一场09:00–10:00，20人。第二场09:30–10:30，20人。').reason,'schedule')
+  assert.equal(result('写明翠竹书社全名，制定活动安排。','准备活动材料。').reason,'name')
+  assert.equal(result('活动文案不少于五十字。','活动安排。').reason,'length')
+  assert.equal(result('请制定活动方案，禁止使用表格。','|名称|内容|\n|---|---|\n|标题|春风|').reason,'other')
 })

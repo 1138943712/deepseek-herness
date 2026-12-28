@@ -1,5 +1,4 @@
-import { numericFeedback, writingGuidance } from './team-numbers.ts'
-import { scheduleExample } from './team-example.ts'
+import { composition } from './team-composition.ts'
 import { usageOf } from './chat-meter.ts'
 import { blockedChat } from './deepseek-chat.ts'
 import { briefConstraints, type BriefConstraints } from './team-constraints.ts'
@@ -89,8 +88,9 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
     !same(original.names,constraints.names) || !same(original.clauses,constraints.clauses)) return denied
   const numbered=original.clauses.map((clause,i)=>[i+1,clause])
   // 编号中已含每条原文，无需再传未编号的副本。保留完整原话以核对断句与上下文。
-  const content=JSON.stringify({question,names:original.names,numbered,draft,...scheduleExample(question),...numericFeedback(question,draft)})
-  const result=await teamStep(options,instructions(count,writingGuidance(question)),content)
+  const {guidance,material}=composition(question,draft)
+  const content=JSON.stringify({question,names:original.names,numbered,draft,...material})
+  const result=await teamStep(options,instructions(count,guidance),content)
   if(result.failure) return result
   const usage=usageOf(result)
   const value=decision(result.value.content,count,draft,options.key)

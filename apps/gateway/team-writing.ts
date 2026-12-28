@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import { fields, record } from '../../packages/contracts/memory.ts'
 import { UnverifiedTask } from './agent-recovery.ts'
-import { recordAgentStep } from './agent-settings-runtime.ts'
+import { recordAgentStep, recordDeliveryIssue } from './agent-settings-runtime.ts'
 import { taskEvent } from './task-planner.ts'
 import { unparsedTeamList } from './task-context.ts'
 import { assessBrief, type Decision } from './team-auto.ts'
 import { writeBrief } from './team-brief.ts'
 import { briefConstraints, constraintIndex } from './team-constraints.ts'
-import { checkDelivery } from './team-numbers.ts'
+import { finalizeBrief } from './team-numbers.ts'
 import { checkBrief, validBrief, type QualityDecision } from './team-quality.ts'
 import { declinesBriefTeam } from './team-route.ts'
 import { teamRuntime, type TeamContext } from './team-runtime.ts'
@@ -89,11 +89,11 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
     {template:quality,operation:260,run:o=>checkBrief(o,question,constraints,draft)},
   ],async([result],db)=>{
     // 模型的通过或修订不能覆盖确定性矛盾。挂起的问题只交付本地提示，不展示被拒绝的草稿。
-    const issues=result.action==='clarify'?[]:checkDelivery(question,constraints,result.answer)
-    const rejected=issues.length>0
-    const {event,operation}=outcomes[rejected?'clarify':result.action]
-    await recordAgentStep(db,eventKey,step,event)
-    const answer=rejected?'已隐藏未通过核对的草稿。'+issues.join('。')+'。请确认这些要求是否需要调整。':result.answer
+    const {answer,reason}=result.action==='clarify'?{answer:result.answer,reason:'clarify' as const}:
+      finalizeBrief(question,constraints,result.answer)
+    const {event,operation}=outcomes[reason?'clarify':result.action]
+    if(reason) await recordDeliveryIssue(db,eventKey,step,reason)
+    else await recordAgentStep(db,eventKey,step,event)
     return {answer,events:[taskEvent(operation)]}
   })
   if(!final) throw new UnverifiedTask()
