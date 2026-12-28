@@ -16,7 +16,7 @@ import type { Asset } from '../../packages/contracts/assets.ts'
 import { BindingSlot } from '../../packages/contracts/enums.ts'
 
 const key='quality-fixture-no-service'
-const tasks=Array.from({length:6},()=>randomUUID())
+const tasks=Array.from({length:11},()=>randomUUID())
 const session=digest('session')
 const scores={subject:10,color:10,background:10,text:10,distortion:10}
 const usage={prompt_tokens:571,completion_tokens:36}
@@ -31,8 +31,10 @@ async function fixture(store:Store,blue:boolean) {
   const root=await mkdtemp('/tmp/image-quality-')
   const colors=blue?['blue','red','green','white']:['red','blue','white','green']
   const assets:Asset[]=[]
-  async function add(background:string) {
-    const data=await sharp({create:{width:64,height:64,channels:3,background}}).png().toBuffer()
+  async function add(background:string,rectangle=false) {
+    const canvas=sharp({create:{width:64,height:64,channels:3,background:rectangle?'white':background}})
+    if(rectangle) canvas.composite([{input:{create:{width:32,height:26,channels:3,background}}}])
+    const data=await canvas.png().toBuffer()
     const asset={assetId:String(800+assets.length),publicId:randomUUID(),width:64,height:64,
       byteSize:data.length,sha256:sha256(data)}
     await publish(root,asset,data,async()=>{
@@ -45,16 +47,17 @@ async function fixture(store:Store,blue:boolean) {
   }
   for(const color of colors.slice(1)) await add(color)
   // 员工之间使用完全相同的任务号、消息号、会话和素材号，色彩排列相反。
-  async function ready(n:number,criteria:string) {
-    const output=await add(colors[0])
+  async function ready(n:number,criteria:string,rectangle=false) {
+    const output=await add(colors[0],rectangle)
+    const source=rectangle?await add(colors[1],true):assets[0]
     const task=tasks[n],event=digest('quality',task),attempt=randomUUID()
     await store.transaction(who,async db=>{
       await db.query(`INSERT INTO app.image_task
         (employee_id,task_id,auth_version,session_key,event_key,fingerprint,model_id,execution_mode_code,
         input_type_code,request_text,stage_code,reference_asset_id,reference_sha256,request_scope_code)
-        VALUES ($1,$2,$3,$4,$5,$6,'gpt-image-2.6',20,20,'合成自助订单',10,800,$7,20)`,
-      [id,task,who.version,session,event,digest(task),assets[0].sha256])
-      for(let index=1;index<=2;index++)
+        VALUES ($1,$2,$3,$4,$5,$6,'gpt-image-2.6',20,20,'合成自助订单',10,$7,$8,20)`,
+      [id,task,who.version,session,event,digest(task),source.assetId,source.sha256])
+      if(!rectangle) for(let index=1;index<=2;index++)
         await db.query('INSERT INTO app.image_reference VALUES ($1,$2,$3,$4,$5)',
           [id,task,index+1,assets[index].assetId,assets[index].sha256])
       await db.query('INSERT INTO app.image_quality(employee_id,task_id,criteria) VALUES ($1,$2,$3)',[id,task,criteria])
@@ -75,12 +78,12 @@ async function fixture(store:Store,blue:boolean) {
     })
     return output
   }
-  async function inspect(n:number,status:number,billed:number|null,tokens:number|null) {
+  async function inspect(n:number,status:number,billed:number|null,tokens:number|null,summary?:RegExp) {
     const data=await store.transaction(who,db=>db.query(`SELECT q.status_code,q.criteria,q.summary,t.result_code,
       u.status_code AS usage_status,u.input_tokens,u.output_tokens FROM app.image_quality q
       JOIN app.image_task t USING(employee_id,task_id)
       LEFT JOIN app.chat_usage u ON u.employee_id=q.employee_id AND u.event_key=$1 AND u.template_version=$2
-      WHERE q.task_id=$3`,[digest('image-quality',digest('quality',tasks[n])),qualityTemplateVersion,tasks[n]]))
+      WHERE q.task_id=$3`,[digest('image-quality',digest('quality',tasks[n])),n===5 && !blue?102:qualityTemplateVersion,tasks[n]]))
     assert.equal(data.rowCount,1)
     const row=data.rows[0]
     assert.equal(row.result_code,10)
@@ -90,7 +93,7 @@ async function fixture(store:Store,blue:boolean) {
     assert.equal(row.input_tokens,tokens)
     assert.equal(row.output_tokens,tokens?usage.completion_tokens:null)
     if(status===50) assert.equal(row.summary,null)
-    else assert.match(row.summary,blue?/未见明显问题/u:/颜色/u)
+    else assert.match(row.summary,summary??(blue?/未见明显问题/u:/颜色/u))
   }
   async function interrupt() {
     await ready(5,'合成中断')
@@ -98,7 +101,7 @@ async function fixture(store:Store,blue:boolean) {
     await store.transaction(who,async db=>{
       await db.query('UPDATE app.image_quality SET status_code=20 WHERE employee_id=$1 AND task_id=$2',[id,task])
       assert.ok(await memoryStore(db,id,randomUUID()).claim({eventKey,sessionKey:session}))
-      assert.ok(await registerUsage(db,id,eventKey,qualityTemplateVersion))
+      assert.ok(await registerUsage(db,id,eventKey,blue?qualityTemplateVersion:102))
     })
   }
   return {store,blue,root,colors,ready,inspect,interrupt}
@@ -152,6 +155,33 @@ async function verify(f:Awaited<ReturnType<typeof fixture>>) {
   await invoke(request)
   await f.inspect(4,50,null,null)
   assert.equal(calls,3)
+  const reply=(content:object)=>Response.json({usage,choices:[{finish_reason:'stop',message:{
+    role:'assistant',content:JSON.stringify(content)}}]})
+  await f.ready(6,'海报标题“春季上新”，时间“今晚 20:00 开抢”')
+  await invoke(async(_,init)=>{
+    calls++
+    const body=JSON.parse(String(init?.body))
+    assert.match(body.messages[0].content,/readback/u)
+    assert.doesNotMatch(body.messages[0].content,/春季上新|20:00/u)
+    const [text,...images]=body.messages[1].content
+    assert.deepEqual(JSON.parse(text.text),{criteria:'海报标题指定文字，时间指定文字',referenceCount:3,readbackCount:2})
+    assert.equal(images.length,4)
+    return reply({...scores,readback:['春季上新','今晚 20:15 开抢']})
+  })
+  await f.inspect(6,40,20,usage.prompt_tokens,/^画面文字与指定内容不一致，请核对。$/u)
+  await f.ready(7,'画一个正方形',true)
+  await invoke(async()=>{calls++;return reply(scores)})
+  await f.inspect(7,40,20,usage.prompt_tokens,/正方形.*32×26/u)
+  await f.ready(8,'只换背景，其他不变',true)
+  await invoke(async()=>{calls++;return reply({...scores,extra:10})})
+  await f.inspect(8,40,30,usage.prompt_tokens,/主体颜色.*视觉质检未完成/u)
+  await f.ready(9,'画一个正方形',true)
+  await qualityNext(store,undefined,root,request)
+  await f.inspect(9,40,null,null,/正方形.*视觉质检未完成/u)
+  await f.ready(10,'只换背景，其他不变',true)
+  await invoke(async()=>{calls++;return reply(scores)})
+  await f.inspect(10,40,20,usage.prompt_tokens,/^主体颜色与原图有差异，请核对。$/u)
+  assert.equal(calls,7)
 }
 
 const timeout=process.argv[3]==='--image-quality-timeout'
@@ -160,7 +190,7 @@ const a=createStore(BindingSlot.A),b=createStore(BindingSlot.B)
 try {
   const fixtures=await Promise.all([fixture(a,true),fixture(b,false)])
   await Promise.all(fixtures.map(verify))
-  console.log('PASS 双账号质检并发领取、三图顺序与成品隔离、用量结算、超时不重发、异常协议和文件保护，真实外发 0 次。')
+  console.log('PASS 双账号质检并发领取、三图和成品隔离、标题盲读、主体和比例告警、用量结算、超时不重发、异常协议和文件保护，真实外发 0 次。')
   if(timeout) {
     let calls=0
     for(const f of fixtures) await f.interrupt()

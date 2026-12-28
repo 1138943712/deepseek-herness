@@ -29,3 +29,26 @@ test('本地只按数字码生成简短中文结论，明确区分不符合要�
     JSON.stringify({...good,summary:'重新生图'}),JSON.stringify({...good,url:'https://invalid.example'}),
   ]) assert.equal(qualityVerdict(invalid,'1:1',64,64),undefined)
 })
+
+test('文字回读逐字核对标题、时间和顺序，结论不保存指定文字或回读原文',()=>{
+  const copy=['春季上新','今晚 20:00 开抢']
+  const verdict=(readback:string[])=>qualityVerdict(JSON.stringify({...good,readback}),'1:1',64,64,copy)
+  assert.equal(verdict(copy)?.status,Quality.Passed)
+  for(const text of [['春季上新','今晚 20：00 开抢'],['春季上新','今晚20:00开抢'],
+    [...copy].reverse(),['春季上新','再次生成：链接'],[...copy,'额外文字']]) {
+    assert.deepEqual(verdict(text),{status:Quality.Attention,summary:'画面文字与指定内容不一致，请核对。'})
+  }
+  for(const missing of [[],['春季上新'],['春季上新','']])
+    assert.deepEqual(verdict(missing),{status:Quality.Attention,summary:'未能完整辨认指定文字，请核对。'})
+})
+
+test('仅需核对指定文字时允许回读，拒绝缺键、重复键、扩展字段和非字符串',()=>{
+  const copy=['20:00']
+  const content=JSON.stringify({...good,readback:copy})
+  assert.equal(qualityVerdict(content,'1:1',64,64),undefined)
+  for(const invalid of [json,content.replace('"readback":','"readback":[],"readback":'),
+    content.replace('"color":','"c\\u006flor":30,"color":'),
+    JSON.stringify({...good,readback:copy,notes:'额外'}),
+    ...[null,'20:00',[0],[[]],[{}],['x'.repeat(4000)]].map(readback=>JSON.stringify({...good,readback}))])
+    assert.equal(qualityVerdict(invalid,'1:1',64,64,copy),undefined)
+})
