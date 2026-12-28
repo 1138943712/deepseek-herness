@@ -38,6 +38,22 @@ test('按时间点复算，不能用文字保证、换场行或重复强调掩�
   }
 })
 
+test('换场写出两间教室时仍按前后两场复算，保留换场后的正式时段',()=>{
+  for (const transfer of ['10:15–10:30从甲室换场至乙室','转场（教室A→教室B）10:15–10:30']) {
+    const answer='第一场09:00–10:15，40人。'+transfer+'。第二场10:30–11:45，40人。'
+    assert.deepEqual(scheduleIssues(seats,answer),[])
+    assert.deepEqual(scheduleIssues(seats,answer.replace('10:30–11:45','10:29–11:44')),['changeover'])
+  }
+  assert.deepEqual(scheduleIssues(seats,'甲室09:00–10:15，40人。换场后乙室10:30–11:44，40人。'),['session_duration'])
+})
+
+test('不会重叠是对主方案的判断，既不能误删场次也不能代替实际时间校验',()=>{
+  const answer='第一场09:00–10:15，40人。第二场10:30–11:45，40人，两场不会重叠。'
+  assert.deepEqual(scheduleIssues(seats,answer),[])
+  assert.deepEqual(scheduleIssues(seats,answer.replace('10:30–11:45','10:14–11:29')),['schedule_overlap'])
+  assert.deepEqual(scheduleIssues(seats,'第二场10:14–11:29会重叠。'+answer),[])
+})
+
 test('明确要求排班且参数充分时拒绝缺场次、缺分配、无钟点或非法时间',()=>{
   for(const a of ['可行，保证全部参加。','每场40人，9:00至12:00均可。',good.split('。')[0],good.replaceAll('40人',''),
     good.replace('10:15','09:75'),good.replace('10:30','11:50')])

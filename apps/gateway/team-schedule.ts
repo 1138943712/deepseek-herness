@@ -81,7 +81,7 @@ function requirements(text:string) {
 // 只核算主张采用的安排。若用户明确要检查矛盾，提示某安排不可行本身不算违规。
 function proposals(answer:string) {
   return answer.split(/[。；;！!\n]/u).map(part=>part.split(/,(?:如果|若|如不可行|假设|假如|一旦)/u)[0]).filter(part=>
-    !/不可行|无法满足|违反|不能采用|不可采用|否决|会重叠/u.test(part) &&
+    !/不可行|无法满足|违反|不能采用|不可采用|否决|(?<!不)会重叠/u.test(part) &&
     (!/^(?:若|如果|假定|假设|如能|备选|替代|除非)/u.test(part) || /主方案/u.test(part)))
 }
 
@@ -106,9 +106,12 @@ function sessions(lines:string[]) {
       const after=line.slice(match.index+match[0].length,matches[i+1]?.index)
       const lead=before.split(/[,、]/u).at(-1)??''
       const side=lead+after.split(/[,、]/u)[0]
-      // 会议窗口、值守与转场的时间段不占用独立场次。
-      if(!/第.{1,3}[场批]|[甲乙AB]室|教室[甲乙AB]/u.test(side) &&
-        /换场|转场|休息|间隔|签到|准备|值守时间|主持人|可用时间|总时段|时间窗口|全程/u.test(side)) continue
+      if(!/第.{1,3}[场批]/u.test(side)) {
+        // 换场可以标明始末教室。“换场后乙室”描述正式场次，仍须核对起止时间。
+        if(/(?:换场|转场)(?!之?[前后]|完成|结束|完毕)/u.test(side)) continue
+        if(!/[甲乙AB]室|教室[甲乙AB]/u.test(side) &&
+          /休息|间隔|签到|准备|值守时间|主持人|可用时间|总时段|时间窗口|全程/u.test(side)) continue
+      }
       const allocation=column>=0 && cells.length>column?number(cells[column]):undefined
       list.push({...s,people:allocation??people(after)??people(lead)})
     }
