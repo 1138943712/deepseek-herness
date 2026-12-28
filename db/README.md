@@ -94,7 +94,7 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 
 [增量迁移 8](./migrations/008-image-template.sql) 为 `app.reserve_image` 增加第八个参数 `p_template_version`。七参数调用仍记录版本 1。版本 2 仅用于模拟或本人自助文生图。提交权、额度、原单、模板版本和审计在同一事务登记。历史任务保留原版本，应用角色不能直接修改它。升级时先备份，确认业务空闲，运行 `docker compose run --rm --no-deps migrate`，再启动新版入口和工作区。
 
-备份和隔离恢复可识别 v5 至 v17，旧快照须满足新增数据保护条件。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
+备份和隔离恢复可识别 v5 至 v18，旧快照须满足新增数据保护条件。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
 
 ## 无回执任务的人工核对
 
@@ -169,3 +169,20 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 升级前停写，备份并核实没有在途请求和待交付任务。部署识别新码的读端后执行 `docker compose run --rm --no-deps migrate`，核对原有 24 表摘要及管理页，再开放新版写入。锁等待上限 5 秒，语句上限 30 秒。重入核对枚举、注释和字段定义。与 v16 恢复点比较时仅排除新增的迁移版本行。
 
 需要退回 v16 时停写、备份、核对在途状态，再执行[诊断回退脚本](./rollback-agent-diagnostics.sql)。已记录新事件或已有模板 29 的用量时禁止降级，保留 v17 和兼容读端并向前修复，不删除历史账本。运行 `sh scripts/test-image-db.sh` 在断网临时库演练[事件隔离](../tests/database/agent-diagnostics.sql)、带数据升级和降级保护。
+
+## v18 任务约束与最终答案校验
+
+[迁移 18](./migrations/018-agent-quality.sql) 为 `app.chat_usage.template_version` 增加 30（最终答案校验），保留 21 至 29 的角色和原有用量。校验请求仅允许登记在第 2 或第 4 步，沿用串行唯一索引和批次保护。同一员工、同一原消息有待核实请求时，不能再登记校验。模型请求仍按实际步骤登记、结算。
+
+`app.agent_step_event.kind_code` 新增以下四个数字码。事件表沿用员工隔离和只追加权限，不保存约束正文、答复或校验原文。管理页按事件计数，同一步可有多个事件，不能用事件总数推算请求数或费用。
+
+| 编码 | 含义 |
+| --- | --- |
+| 260 | 已保存任务约束 |
+| 270 | 答案校验通过 |
+| 280 | 答案校验修正 |
+| 290 | 答案需要澄清 |
+
+升级前停写，确认没有待核实请求以及待执行、已登记、待交付任务，备份并让旧读端退出。准备好兼容读端后执行 `docker compose run --rm --no-deps migrate`。迁移在锁内复查在途记录、旧版字典和模板注释，锁等待上限 5 秒，语句上限 30 秒。核对原 24 张表的摘要和权限后再开放写入。与 v17 快照比较时只排除第 18 条迁移记录。
+
+如需回退，先停写、备份并再次核对在途状态，使用[回退脚本](./rollback-agent-quality.sql)退至 v17。一旦已有上述事件或模板 30 的任何用量，包括失败或结果不明的记录，就保留 v18 和兼容读端，使用新版恢复点向前修复。执行 `sh scripts/test-image-db.sh` 在隔离临时库演练[员工隔离与串行登记](../tests/database/agent-quality.sql)、带数据升降级、中断恢复和降级保护。

@@ -72,38 +72,47 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const v14=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14|t|t|t|t|t|4|t'
-  const v15=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14,15|t|t|t|t|t|4|t'
-  const v16=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16|t|t|t|t|t|4|t'
-  const v17=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17|t|t|t|t|t|4|t'
-  check((v17 || v16 || v15 || v14 || state==='1,2,3,4,5,6,7,8,9,10,11,12,13|t|t|t|t|t|4|t') &&
+  const version=[13,14,15,16,17,18].find(n=>
+    state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
+  check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
     '迁移历史或业务对象不匹配')
-  if(v17 || v16 || v15 || v14)check(sql(prefix,"SELECT to_regclass('app.agent_run') IS NOT NULL")==='t','缺少 Agent 断点表')
-  if(v17 || v16 || v15)check(sql(prefix,`SELECT to_regclass('app.agent_policy') IS NOT NULL AND to_regclass('app.agent_step_event') IS NOT NULL
+  if(version>=14)check(sql(prefix,"SELECT to_regclass('app.agent_run') IS NOT NULL")==='t','缺少 Agent 断点表')
+  if(version>=15)check(sql(prefix,`SELECT to_regclass('app.agent_policy') IS NOT NULL AND to_regclass('app.agent_step_event') IS NOT NULL
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_run'::regclass AND attname='task_sources' AND NOT attisdropped)`)==='t',
     '缺少 Agent 策略、步骤事件或任务来源')
-  if(v17 || v16)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
+  if(version>=16)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
       AND indrelid='app.chat_usage'::regclass AND indisunique AND indisvalid
       AND pg_get_expr(indpred,indrelid)='((status_code = 10) AND (template_version <> ALL (ARRAY[22, 23, 24, 26, 27])))')
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass AND conname='ck_chat_usage_team_step' AND convalidated)
     AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid='app.chat_usage'::regclass AND tgname='chat_batch_guard'
       AND tgfoid='app.guard_chat_batch()'::regprocedure AND tgenabled='O')`)==='t','缺少协作登记或批次隔离保护')
-  if(v17)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_constraint
+  if(version>=17)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_constraint
       WHERE conrelid='app.agent_step_event'::regclass AND conname='ck_agent_step_kind' AND convalidated
-      AND pg_get_expr(conbin,conrelid)='(kind_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250]))')
+      AND pg_get_expr(conbin,conrelid)='(kind_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250${version>=18?', 260, 270, 280, 290':''}]))')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attname='kind_code'
       AND col_description(attrelid,attnum) LIKE '%170=工具回执结构异常%250=本地完成%')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
       AND col_description(attrelid,attnum) LIKE '%29=协作决策%')`)==='t','协作诊断约束或模板注释不匹配')
-  return v17 ? 17 : v16 ? 16 : v15 ? 15 : v14 ? 14 : 13
+  if(version>=18)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_constraint
+      WHERE conrelid='app.chat_usage'::regclass AND conname='ck_chat_usage_quality_step' AND convalidated
+      AND pg_get_expr(conbin,conrelid)='((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))')
+    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attname='kind_code'
+      AND col_description(attrelid,attnum) LIKE '%260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
+    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
+      AND col_description(attrelid,attnum) LIKE '%29=协作决策，30=最终答案校验。')`)==='t','答案校验步骤、事件或模板注释不匹配')
+  return version
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8,9,10,11,12,13,14,15,16,17].includes(target)&&target<=version,'恢复点版本不兼容')
+  check(Number.isInteger(target)&&target>=5&&target<=version,'恢复点版本不兼容')
+  if(target<18 && version>=18)check(sql(prefix,`SELECT
+    NOT EXISTS(SELECT FROM app.chat_usage WHERE template_version=30) AND
+    NOT EXISTS(SELECT FROM app.agent_step_event WHERE kind_code IN (260,270,280,290))`)==='t',
+    '已有任务约束或答案校验记录，请使用 v18 或更新的恢复点')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
@@ -173,7 +182,7 @@ export function idle(prefix:string[]) {
   const version=databaseVersion(prefix)
   const status=sql(prefix,`SELECT current_setting('server_version_num')::int/10000=18
     ${version>=6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
-    ${version>=14?'AND NOT EXISTS(SELECT FROM app.agent_run WHERE stage_code IN (10,20))':''}
+    ${version>=14?'AND NOT EXISTS(SELECT FROM app.agent_run WHERE stage_code IN (10,20,30))':''}
     ${version>=11?'AND NOT EXISTS(SELECT FROM app.image_quality WHERE status_code IN (10,20))':''}
     AND (SELECT count(*) FROM app.employee_binding WHERE (employee_id,slot_code) IN ((101,10),(102,20)))=2
     AND NOT EXISTS(SELECT FROM app.image_task t WHERE stage_code<>50

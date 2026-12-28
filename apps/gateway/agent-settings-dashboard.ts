@@ -62,12 +62,15 @@ export function renderDashboard(
       labels[event.kind]??'未知状态 '+event.kind,event.tool===null?'—':tools[event.tool]??'未知工具 '+event.tool,
       number(event.count),duration(event.avgMs)])
     element('p',output,'自主协作 '+number(totals(steps.auto_team))+' 次 · 本地完成 '+number(totals(steps.local_result))+' 次')
+    const qualityKinds:number[]=[steps.constraints_saved,steps.quality_pass,steps.quality_repair,steps.quality_clarify]
+    if (qualityKinds.some(kind=>totals(kind)>0))
+      element('p',output,qualityKinds.map(kind=>labels[kind]+' '+number(totals(kind))+' 次').join(' · '))
     const diagnosticKinds:number[]=[steps.malformed_call,steps.nonempty_args,steps.duplicate_call,steps.multiple_calls,
       steps.wrong_tool,steps.bad_assignment,steps.bad_reply]
     const diagnostic=day.events.filter(e=>diagnosticKinds.includes(e.kind))
     const errors=day.events.filter(e=>e.kind!==steps.tool && e.kind!==steps.model &&
       e.kind!==steps.correction && e.kind!==steps.replan && e.kind!==steps.retry &&
-      e.kind!==steps.auto_team && e.kind!==steps.local_result && !diagnosticKinds.includes(e.kind))
+      e.kind!==steps.auto_team && e.kind!==steps.local_result && !diagnosticKinds.includes(e.kind) && !qualityKinds.includes(e.kind))
     const completed=day.events.filter(e=>e.kind===steps.tool || e.kind===steps.model)
     const columns=['类别','工具','次数','平均耗时']
     if (diagnostic.length) {

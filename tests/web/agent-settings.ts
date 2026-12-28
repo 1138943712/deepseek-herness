@@ -18,7 +18,9 @@ try {
   let saved=structuredClone(defaultAgentPolicy)
   const overview=structuredClone(sampleOverview)
   overview[0].events.push({kind:170,tool:80,count:3,avgMs:null},{kind:180,tool:null,count:2,avgMs:null},
-    {kind:240,tool:null,count:4,avgMs:null},{kind:250,tool:null,count:1,avgMs:null})
+    {kind:240,tool:null,count:4,avgMs:null},{kind:250,tool:null,count:1,avgMs:null},
+    {kind:260,tool:null,count:4,avgMs:null},{kind:270,tool:null,count:2,avgMs:null},
+    {kind:280,tool:null,count:1,avgMs:null},{kind:290,tool:null,count:1,avgMs:null})
   overview[1].events.push({kind:250,tool:null,count:2,avgMs:null})
   overview[2].events.push({kind:230,tool:null,count:1,avgMs:null})
   let badOverview=false
@@ -80,11 +82,13 @@ try {
   assert.match(await details.innerText(),/工具回执结构异常\s+查找重复\s+3/u)
   assert.match(await details.innerText(),/非空参数\s+—\s+2/u)
   assert.match(await page.locator('#dashboard').innerText(),/自主协作 4 次 · 本地完成 1 次/u)
-  assert.doesNotMatch(await page.getByRole('table',{name:'异常汇总'}).innerText(),/非空参数|自主协作|本地完成/u)
+  assert.match(await page.locator('#dashboard').innerText(),/已保存任务约束 4 次 · 答案校验通过 2 次 · 答案校验修正 1 次 · 答案需要澄清 1 次/u)
+  assert.doesNotMatch(await page.getByRole('table',{name:'异常汇总'}).innerText(),/非空参数|自主协作|本地完成|任务约束|答案/u)
   await page.getByLabel('查看日期').selectOption({index:1})
   await page.getByText('当日暂无异常记录。').waitFor()
   assert.equal(await details.count(),0)
   assert.match(await page.locator('#dashboard').innerText(),/自主协作 0 次 · 本地完成 2 次/u)
+  assert.doesNotMatch(await page.locator('#dashboard').innerText(),/已保存任务约束|答案校验|答案需要澄清/u)
   await page.getByLabel('查看日期').selectOption({index:2})
   assert.match(await details.innerText(),/结构化答复异常/u)
   assert.doesNotMatch(await page.locator('#dashboard').innerText(),/当日暂无异常记录/u)

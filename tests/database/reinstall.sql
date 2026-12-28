@@ -35,6 +35,9 @@ END $$;
 \ir agent-policy.sql
 \ir agent-team.sql
 \ir agent-diagnostics.sql
+\ir agent-quality.sql
+\ir ../../db/rollback-agent-quality.sql
+\ir ../../db/rollback-agent-quality.sql
 \ir ../../db/rollback-agent-diagnostics.sql
 \ir ../../db/rollback-agent-diagnostics.sql
 \ir ../../db/rollback-agent-team.sql
@@ -44,6 +47,7 @@ END $$;
 \ir ../../db/rollback-agent-recovery.sql
 \ir ../../db/migrate.sql
 \ir agent-settings.sql
+\ir ../../db/rollback-agent-quality.sql
 \ir ../../db/rollback-agent-diagnostics.sql
 \ir ../../db/rollback-agent-team.sql
 \ir ../../db/rollback-agent-policy.sql
@@ -155,6 +159,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-agent-quality.sql
 \ir ../../db/rollback-agent-diagnostics.sql
 \ir ../../db/rollback-agent-team.sql
 \ir ../../db/rollback-agent-policy.sql
@@ -185,6 +190,7 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
+\ir ../../db/rollback-agent-quality.sql
 \ir ../../db/rollback-agent-diagnostics.sql
 \ir ../../db/rollback-agent-team.sql
 \ir ../../db/rollback-agent-policy.sql
@@ -208,6 +214,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
 END $$;
 \ir review.sql
+\ir ../../db/rollback-agent-quality.sql
 \ir ../../db/rollback-agent-diagnostics.sql
 \ir ../../db/rollback-agent-team.sql
 \ir ../../db/rollback-agent-policy.sql
@@ -231,7 +238,7 @@ COMMIT;
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
-       OR (SELECT count(*) FROM app.schema_migration) <> 17
+       OR (SELECT count(*) FROM app.schema_migration) <> 18
     THEN RAISE EXCEPTION '升级丢失 v3 整理记录'; END IF;
 END $$;
-\echo 'PASS 安装、重入、v17 到 v1 独立回退、重装、带数据升级和隔离测试'
+\echo 'PASS 安装、重入、v18 到 v1 独立回退、重装、带数据升级和隔离测试'

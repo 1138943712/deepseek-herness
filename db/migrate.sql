@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=18)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=17))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=17)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=16))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=16)
@@ -510,19 +512,29 @@ SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=17) AS ad
     \ir migrations/017-agent-diagnostics.sql
     RESET ROLE;
 \endif
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=18) AS add_agent_quality \gset
+\if :add_agent_quality
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/018-agent-quality.sql
+    RESET ROLE;
+\endif
 DO $$ BEGIN
-    IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=17)
+    IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=18)
+       OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND conname='ck_chat_usage_quality_step' AND contype='c' AND convalidated
+           AND pg_get_expr(conbin,conrelid)='((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))')
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.agent_step_event'::regclass
            AND conname='ck_agent_step_kind' AND contype='c' AND convalidated
-           AND pg_get_expr(conbin,conrelid)='(kind_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250]))')
+           AND pg_get_expr(conbin,conrelid)='(kind_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250, 260, 270, 280, 290]))')
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass
            AND attname='kind_code' AND attnotnull AND NOT atthasdef AND atttypid='smallint'::regtype
-           AND col_description(attrelid,attnum)='事件类型。10=工具完成，20=纠错，30=重新规划，40=只读重试，50=参数异常，60=权限拒绝，70=超时，80=待核实，90=服务不可用，100=输出异常，110=重复调用，120=预算耗尽，130=缺少上下文，140=已取消，150=版本失效，160=模型完成，170=工具回执结构异常，180=非空参数，190=重复调用，200=多项调用，210=工具不匹配，220=分派不完整，230=结构化答复异常，240=自主协作，250=本地完成。无默认值，不能为空。')
+           AND col_description(attrelid,attnum)='事件类型。10=工具完成，20=纠错，30=重新规划，40=只读重试，50=参数异常，60=权限拒绝，70=超时，80=待核实，90=服务不可用，100=输出异常，110=重复调用，120=预算耗尽，130=缺少上下文，140=已取消，150=版本失效，160=模型完成，170=工具回执结构异常，180=非空参数，190=重复调用，200=多项调用，210=工具不匹配，220=分派不完整，230=结构化答复异常，240=自主协作，250=本地完成，260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass
            AND attname='step_no' AND col_description(attrelid,attnum)='任务步骤序号。外发时对应本轮模型请求序号，纯本地任务从 1 开始。范围 1 至 12，无默认值，不能为空。')
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
-           AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策。')
-    THEN RAISE EXCEPTION 'v17 协作步骤约束、事件字典或模板注释不匹配'; END IF;
+           AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策，30=最终答案校验。')
+    THEN RAISE EXCEPTION 'v18 答案校验步骤约束、事件字典或模板注释不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

@@ -40,7 +40,7 @@ test('v15 执行策略严格校验预算、字段、布尔开关和工具名，�
     assert.ok(!isAgentOverview([{...sampleOverview[0],...extra},...sampleOverview.slice(1)]))
 })
 
-test('v15 数字工具码和步骤事件码原义保留，v17 新增诊断类型与 SQL 约束和列注释逐码一致',()=>{
+test('v15 数字工具码和步骤事件码原义保留，v17 和 v18 新增事件与 SQL 约束和列注释逐码一致',()=>{
   const source=readFileSync('db/migrations/015-agent-policy.sql','utf8')
   for (const {field,codes,labels,introducedIn} of Object.values(agentPolicyRegistry)) {
     assert.equal(introducedIn,15)
@@ -48,19 +48,30 @@ test('v15 数字工具码和步骤事件码原义保留，v17 新增诊断类型
     assert.ok(line)
     assert.equal(new Set(Object.values(codes)).size,Object.keys(codes).length)
     const legacy=[...line.matchAll(/(\d+)=([^，。]+)/gu)].map(([,code,label])=>[Number(code),label])
-    const newCodes:number[]=field===agentPolicyRegistry.step.field ?
-      agentPolicyRegistry.step.addedIn17.map(name=>agentPolicyRegistry.step.codes[name]) : []
+    const step=agentPolicyRegistry.step
+    const newCodes:number[]=field===step.field ?
+      [...step.addedIn17,...step.addedIn18].map(name=>step.codes[name]) : []
     const values=Object.values(codes)
-    assert.deepEqual(legacy,values.filter(code=>!newCodes.includes(code)).map(code=>[code,labels[code]]))
-    if (!newCodes.length) continue
-    const v17=readFileSync('db/migrations/017-agent-diagnostics.sql','utf8')
-    const current=v17.split('\n').find(row=>row.startsWith('COMMENT ON COLUMN '+field+' IS '))
-    assert.ok(current)
-    assert.deepEqual([...current.matchAll(/(\d+)=([^，。]+)/gu)].map(([,code,label])=>[Number(code),label]),
-      values.map(code=>[code,labels[code]]))
-    assert.deepEqual(v17.match(/CHECK\(kind_code IN \(([\d,]+)\)\)/u)?.[1].split(',').map(Number),values)
+    const expected=values.filter(code=>!newCodes.includes(code))
+    assert.deepEqual(legacy,expected.map(code=>[code,labels[code]]))
     assert.equal(Object.keys(labels).length,values.length)
-    assert.ok(readFileSync('db/rollback-agent-diagnostics.sql','utf8').includes(line))
+    if (!newCodes.length) continue
+    let previous=line
+    for (const [migration,rollback,added] of [
+      ['017-agent-diagnostics','agent-diagnostics',step.addedIn17],
+      ['018-agent-quality','agent-quality',step.addedIn18],
+    ] as const) {
+      expected.push(...added.map(name=>step.codes[name]))
+      const sql=readFileSync('db/migrations/'+migration+'.sql','utf8')
+      const current=sql.split('\n').find(row=>row.startsWith('COMMENT ON COLUMN '+field+' IS '))
+      assert.ok(current)
+      assert.deepEqual([...current.matchAll(/(\d+)=([^，。]+)/gu)].map(([,code,label])=>[Number(code),label]),
+        expected.map(code=>[code,labels[code]]))
+      assert.deepEqual(sql.match(/CHECK\(kind_code IN \(([\d,]+)\)\)/u)?.[1].split(',').map(Number),expected)
+      assert.ok(readFileSync('db/rollback-'+rollback+'.sql','utf8').includes(previous))
+      previous=current
+    }
+    assert.deepEqual(expected,values)
   }
 })
 
