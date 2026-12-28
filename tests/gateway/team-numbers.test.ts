@@ -30,7 +30,7 @@ test('只将可复核的本地问题交给第四步，不引入另一轮数据�
         assert.ok(!data.localCheck.join(' ').includes(q))
         assert.equal(data.question,q)
         const corrections=Object.fromEntries(constraints.clauses.map((_,i)=>['c'+(i+1),i?'ok':'fixed']))
-        const content=JSON.stringify({decision:'repair',...corrections,answer:good})
+        const content=JSON.stringify({...data.facts?{}:{decision:'repair'},...corrections,answer:good})
         return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]})
       }},q,constraints,bad)
     assert.equal(count,1)
@@ -80,9 +80,32 @@ test('复核成稿时单独给出正文范围，合计和数字结论不能被�
       assert.equal(bodyTarget+facts.length,200)
       assert.deepEqual(localCheck.length,1)
       assert.match(localCheck[0],/当前正文/u)
-      const content=JSON.stringify({decision:'pass',...statuses,answer:''})
+      const content=JSON.stringify({...statuses,answer:''})
       return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]})
     }},q,terms,draft)
   assert.equal(response.value?.action,'pass')
   assert.equal(finalizeBrief(q,terms,response.value!.answer).reason,'length')
+})
+
+test('核算任务仅用逐条状态推导动作，拒绝重名、乱序、状态矛盾及额外字段',async()=>{
+  const q='预算上限300元，列出三项开支和合计。'
+  const terms=briefConstraints(q)
+  assert.equal(terms.clauses.length,2)
+  const draft='读者签到后自由交流。'
+  const check=(content:string)=>checkBrief({key:'tests-only',maxTokens:800,requestTimeoutMs:1000,
+    signal:AbortSignal.timeout(2000),request:async()=>Response.json({choices:[{
+      finish_reason:'stop',message:{role:'assistant',content},
+    }]})},q,terms,draft)
+  for(const [c1,c2,answer,action] of [
+    ['ok','ok','','pass'],['fixed','ok','读者签到后轮流领读。','repair'],['unknown','conflict','','clarify'],
+  ])assert.equal((await check(JSON.stringify({c1,c2,answer}))).value?.action,action)
+  for(const content of [
+    '{"c1":"ok","c2":"ok","answer":"擅自替换"}',
+    '{"c1":"conflict","c2":"fixed","answer":"修改"}',
+    '{"c1":"ok","c2":"fixed","answer":""}',
+    '{"c2":"ok","c1":"ok","answer":""}',
+    '{"c1":"fixed","\\u00631":"ok","c2":"ok","answer":""}',
+    '{"decision":"pass","c1":"ok","c2":"ok","answer":""}',
+    '{"c1":"ok","answer":""}',
+  ])assert.equal((await check(content)).failure,'invalid_output')
 })
