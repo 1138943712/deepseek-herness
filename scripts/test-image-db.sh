@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-agent-settings.sql
   run_sql /opt/pilot/db/rollback-image-engine.sql
   run_sql /opt/pilot/db/rollback-image-studio.sql
   run_sql /opt/pilot/db/rollback-chat-steps.sql
@@ -204,6 +205,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
@@ -252,6 +254,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
@@ -263,7 +266,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>12 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>13 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -273,6 +276,7 @@ SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本�
 SQL
 
 # v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
@@ -310,6 +314,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
     WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 if run_sql /opt/pilot/db/rollback-chat-steps.sql >/dev/null 2>&1; then
@@ -334,6 +339,7 @@ echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及
 query_db <<'SQL'
 COMMENT ON COLUMN app.chat_usage.step_no IS '同一原消息内的模型请求序号，从 1 到 5。默认 1，不能为空。历史记录及单次优化使用第 1 步。';
 SQL
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 query_db <<'SQL'
@@ -387,6 +393,7 @@ SELECT employee_id,md5('new')::uuid,auth_version,repeat('b',64),repeat('c',64),r
 INSERT INTO app.image_quality(employee_id,task_id) VALUES (101,md5('new')::uuid);
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 if run_sql /opt/pilot/db/rollback-image-studio.sql >/dev/null 2>&1; then
   echo '已有质检仍允许回退 v10' >&2
@@ -410,6 +417,7 @@ echo 'PASS v10 订单升级、v11 中断回滚、重入、历史任务和降级�
 query_db <<'SQL'
 ALTER TABLE app.image_reference ENABLE ROW LEVEL SECURITY;
 SQL
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 run_sql /opt/pilot/db/rollback-image-engine.sql
 query_db <<'SQL'
 CREATE TABLE public.engine_before AS SELECT to_jsonb(t) AS original FROM app.image_task t;
@@ -448,6 +456,7 @@ SELECT employee_id,md5('v12')::uuid,auth_version,repeat('f',64),repeat('c',64),r
     'gpt-image-2.6',20,20,20,'合成本地任务',10,96541,repeat(md5('96541'),2),20
 FROM app.employee_binding WHERE employee_id=101;
 SQL
+run_sql /opt/pilot/db/rollback-agent-settings.sql
 if run_sql /opt/pilot/db/rollback-image-engine.sql >/dev/null 2>&1; then
   echo '本地任务可降级为外发订单' >&2
   exit 1

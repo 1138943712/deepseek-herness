@@ -51,7 +51,7 @@ services:
       db: {condition: service_healthy}
     networks: [control]
     environment: {PGHOST: db, PGDATABASE: pilot, PGUSER: postgres}
-    secrets: [db_admin, db_app, db_worker]
+    secrets: [db_admin, db_app, db_worker, db_agent_admin]
     volumes: ["./db:/opt/pilot/db:ro", "./tests/database:/opt/pilot/tests/database:ro"]
     entrypoint: ["/bin/sh", "-ec"]
     command: ['export PGPASSWORD="$$(cat /run/secrets/db_admin)" && exec psql -X -q -v ON_ERROR_STOP=1 -f /opt/pilot/db/migrate.sql']
@@ -116,7 +116,8 @@ services:
     depends_on:
       entry-a: {condition: service_healthy}
       entry-b: {condition: service_healthy}
-    networks: [portal]
+    networks: [portal, control]
+    secrets: [login_admin, db_agent_admin]
     ports: ["127.0.0.1:18681:8080"]
     volumes: ["entry-socket-a:/run/entry/a:ro", "entry-socket-b:/run/entry/b:ro"]
     healthcheck:
@@ -138,6 +139,8 @@ secrets:
   memory_b: {file: ./.local/enterprise/memory_b}
   login_a: {file: ./.local/enterprise/login_a}
   login_b: {file: ./.local/enterprise/login_b}
+  login_admin: {file: ./.local/enterprise/login_admin}
+  db_agent_admin: {file: ./.local/enterprise/db_agent_admin}
   db_admin: {file: ./.local/enterprise/db_admin}
   db_app: {file: ./.local/enterprise/db_app}
   db_worker: {file: ./.local/enterprise/db_worker}

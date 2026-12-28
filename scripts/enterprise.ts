@@ -9,6 +9,7 @@ const secrets = '.local/enterprise'
 const slots = ['a','b'] as const
 const rootKey = secrets + '/test-account-root'
 const override = secrets + '/test-password'
+const adminRecord = secrets + '/login_admin'
 const composeFiles = 'compose.yaml:compose.lan.yaml'
 
 /** 只为本机已分配的地址启用内网监听。保留其他项目已有的环境配置。 */
@@ -65,6 +66,33 @@ function loginHash(password: string) {
   const salt = randomBytes(16).toString('hex')
   const hash = scryptSync(password, salt, 64, { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 * 1024 })
   return salt + '.' + hash.toString('hex')
+}
+
+/** 管理员凭据与两个员工账号分开初始化。只接受标准输入，拒绝把明文作为参数传递。 */
+function setAdminPassword(disable: boolean) {
+  if (process.argv.length !== 3) throw Error('管理员凭据不得通过参数传入')
+  process.umask(0o077)
+  for (const path of ['.local', secrets, adminRecord]) {
+    const info = lstatSync(path)
+    if (info.uid !== process.getuid?.() || info.mode & 0o077 ||
+      (path === adminRecord ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())) {
+      throw Error('请检查本机管理员凭据的权限和归属')
+    }
+  }
+  let record = 'disabled'
+  if (!disable) {
+    if (process.stdin.isTTY) throw Error('请通过无回显的标准输入设置管理员密码')
+    const password = readFileSync(0, 'utf8').replace(/\r?\n$/u, '')
+    if (password.length < 6 || password.length > 256 || !password.trim() || /[\p{Cc}]/u.test(password)) {
+      throw Error('管理密码长度需为 6 至 256 个字符，不能包含控制字符')
+    }
+    record = loginHash(password)
+  }
+  const staged = adminRecord + '.' + randomBytes(12).toString('hex')
+  create(staged, record)
+  try { renameSync(staged, adminRecord) }
+  finally { if (existsSync(staged)) unlinkSync(staged) }
+  console.log('管理员凭据已更新。重建 portal 后生效，原登录会话将失效。')
 }
 
 /** 只在本机显式设置。先准备完整文件再替换，重建工作区服务后生效。 */
@@ -126,7 +154,8 @@ function prepare() {
     if (existsSync(override) || slots.some(slot => existsSync(secrets + '/login_' + slot))) throw Error('测试根密钥丢失，请恢复原凭据')
     create(rootKey, randomBytes(32).toString('hex'))
   }
-  for (const db of ['db_admin', 'db_app', 'db_worker']) {
+  if (!existsSync(adminRecord)) create(adminRecord, 'disabled')
+  for (const db of ['db_admin', 'db_app', 'db_worker', 'db_agent_admin']) {
     const path = secrets + '/' + db
     if (!existsSync(path)) create(path, randomBytes(32).toString('base64url'))
   }
@@ -152,6 +181,7 @@ function prepare() {
 if (import.meta.main) {
   const action = process.argv[2]
   if (action === 'prepare') prepare()
+  else if (action === 'set-admin-password' || action === 'disable-admin') setAdminPassword(action === 'disable-admin')
   else if (action === 'set-test-password') setTestPassword()
   else if (action === 'enable-lan') enableLan(process.argv[3])
   else if (action === 'accounts') {

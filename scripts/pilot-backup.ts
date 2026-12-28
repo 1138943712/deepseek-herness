@@ -12,6 +12,7 @@ export const selfBatch = '87c432dc-4b70-48e3-8c1b-39fdf8fe229d'
 export const volumes = ['home-a','home-b','assets-a','assets-b','ledger-a','ledger-b'] as const
 const services = ['portal','entry-a','entry-b','worker','web-a','web-b']
 const secrets = ['db_admin','db_app','db_worker','test-account-root','memory_a','memory_b','login_a','login_b','deepseek.env','grsai.env']
+const agentSecrets = ['login_admin','db_agent_admin']
 const storage = '.local/checkpoints'
 const receipts = '.local/checkpoint-receipts'
 const digest = (data:Buffer|string) => createHash('sha256').update(data).digest('hex')
@@ -37,7 +38,7 @@ function config() {
   secure('.local/enterprise',true)
   const result:Record<string,string>={}
   const files = existsSync('.local/enterprise/test-password') ? [...secrets, 'test-password'] : secrets
-  for(const name of files) {
+  for(const name of [...files, ...agentSecrets]) {
     const path='.local/enterprise/'+name
     secure(path)
     result[name]=digest(readFileSync(path))
@@ -70,20 +71,24 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9|t|t|t|t|f|0|f')return 9
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
-  check(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t','迁移历史或业务对象不匹配')
-  return 12
+  if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
+  check(state==='1,2,3,4,5,6,7,8,9,10,11,12,13|t|t|t|t|t|4|t' &&
+    sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
+    '迁移历史或业务对象不匹配')
+  return 13
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8,9,10,11,12].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8,9,10,11,12,13].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
   if(version>=6)tables.push('chat_usage')
   if(version>=11)tables.push('image_reference','image_quality')
+  if(version>=13)tables.push('agent_settings','agent_admin_audit')
   // 与旧恢复点比较时，仅省略旧数据升级后补入的默认值，保留新增步骤和自助请求。
   const statements=tables.map(table=>{
     let row='to_jsonb(t)'
@@ -108,6 +113,13 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<13 && version>=13) {
+    check(result.agent_admin_audit.count===0 && result.agent_settings.count===1 &&
+      sql(prefix,'SELECT recovery_hours=24 AND config_version=1 FROM app.agent_settings WHERE singleton=1')==='t',
+      '已有管理操作或配置变更，禁止使用早于 v13 的快照恢复')
+    delete result.agent_admin_audit
+    delete result.agent_settings
+  }
   if(target<11 && version>=11) {
     check(!result.image_reference.count && !result.image_quality.count,'已有附加参考图或质检，禁止使用早于 v11 的快照恢复')
     delete result.image_reference
@@ -162,6 +174,8 @@ export function loadPoint(id:string) {
   check(bundle.id===id && Date.parse(bundle.expires)>Date.now(),'恢复点过期或编号不符')
   for(const part of ['db',...volumes])readPart(bundle,part)
   for(const name of secrets)check(/^[a-f0-9]{64}$/.test(bundle.config[name]??''),'配置版本缺失')
+  if(bundle.tables.schema_migration.count>=13)for(const name of agentSecrets)
+    check(/^[a-f0-9]{64}$/.test(bundle.config[name]??''),'管理凭据配置版本缺失')
   if(bundle.config['test-password']!==undefined)check(/^[a-f0-9]{64}$/.test(bundle.config['test-password']),'测试密码版本缺失')
   return bundle
 }

@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11)
@@ -362,6 +364,43 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION '本地执行方式、任务收尾或外发保护不匹配'; END IF;
 END $$;
 
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13) AS add_agent_settings \gset
+\if :add_agent_settings
+    CREATE ROLE pilot_agent_admin NOLOGIN NOINHERIT;
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/013-agent-settings.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13)
+       OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='pilot_agent_admin'
+           AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication OR rolinherit))
+       OR EXISTS (SELECT 1 FROM pg_auth_members WHERE 'pilot_agent_admin'::regrole IN (member,roleid))
+       OR NOT EXISTS (SELECT 1 FROM app.agent_settings WHERE singleton=1 AND recovery_hours BETWEEN 1 AND 168
+           AND config_version>0)
+       OR (SELECT count(*) FROM pg_class WHERE oid IN ('app.agent_settings'::regclass,'app.agent_admin_audit'::regclass)
+           AND relowner='pilot_owner'::regrole AND relrowsecurity)<>2
+       OR NOT has_table_privilege('pilot_app','app.agent_settings','SELECT')
+       OR has_any_column_privilege('pilot_app','app.agent_settings','INSERT,UPDATE')
+       OR has_table_privilege('pilot_app','app.agent_settings','DELETE,TRUNCATE')
+       OR has_any_column_privilege('pilot_app','app.agent_admin_audit','SELECT,INSERT,UPDATE')
+       OR has_table_privilege('pilot_app','app.agent_admin_audit','DELETE,TRUNCATE')
+       OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace='app'::regnamespace AND c.relkind IN ('r','v','p')
+           AND (has_any_column_privilege('pilot_agent_admin',c.oid,'SELECT,INSERT,UPDATE')
+           OR has_table_privilege('pilot_agent_admin',c.oid,'DELETE,TRUNCATE,TRIGGER')))
+       OR (SELECT count(*) FROM pg_proc WHERE oid IN (
+           'app.agent_admin_event(uuid,integer,integer,integer)'::regprocedure,
+           'app.agent_setting_snapshot()'::regprocedure,
+           'app.agent_setting_save(uuid,integer,integer)'::regprocedure)
+           AND proowner='pilot_owner'::regrole AND prosecdef
+           AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE')
+           AND NOT has_function_privilege('pilot_app',oid,'EXECUTE')
+           AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
+       OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
+           AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>3
+    THEN RAISE EXCEPTION 'Agent 配置、审计或独立管理角色权限不匹配'; END IF;
+END $$;
+
 \set app_secret `cat /run/secrets/db_app`
 \set worker_secret `cat /run/secrets/db_worker`
 SELECT length(btrim(:'app_secret')) > 0 AND length(btrim(:'worker_secret')) > 0
@@ -372,6 +411,20 @@ SELECT length(btrim(:'app_secret')) > 0 AND length(btrim(:'worker_secret')) > 0
 \else
     DO $$ BEGIN RAISE EXCEPTION '应用和作业凭据不能为空或相同'; END $$;
 \endif
+-- 无管理凭据的隔离测试集群保持角色禁止登录，不复用员工或作业凭据。
+\set agent_secret `if [ -r /run/secrets/db_agent_admin ]; then cat /run/secrets/db_agent_admin; fi`
+SELECT length(:'agent_secret')>0 AS has_agent_secret,
+       length(:'agent_secret')>=32 AND :'agent_secret' NOT IN (:'app_secret',:'worker_secret') AS agent_secret_valid \gset
+\if :has_agent_secret
+    \if :agent_secret_valid
+        ALTER ROLE pilot_agent_admin LOGIN PASSWORD :'agent_secret';
+    \else
+        DO $$ BEGIN RAISE EXCEPTION '独立管理角色凭据不符合要求'; END $$;
+    \endif
+\else
+    ALTER ROLE pilot_agent_admin NOLOGIN PASSWORD NULL;
+\endif
+\unset agent_secret
 \unset app_secret
 \unset worker_secret
 COMMIT;

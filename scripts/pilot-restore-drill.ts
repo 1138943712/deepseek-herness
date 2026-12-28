@@ -100,7 +100,7 @@ function isolatedConfig(work:string) {
     networks:remap(config.networks,()=>({internal:true})),
     volumes:remap(config.volumes,()=>({})),
     secrets:remap(config.secrets,key=>{
-      check(/^(?:db_(?:admin|app|worker)|login_[ab]|memory_[ab]|deepseek|grsai)$/.test(key),'未知凭据')
+      check(/^(?:db_(?:admin|app|worker|agent_admin)|login_(?:[ab]|admin)|memory_[ab]|deepseek|grsai)$/.test(key),'未知凭据')
       return {file:work+'/.local/enterprise/'+key+(['deepseek','grsai'].includes(key)?'.env':'')}
     })}
   writeFileSync(file,JSON.stringify(cfg),{flag:'wx',mode:0o600})
@@ -137,15 +137,16 @@ async function drill() {
     stage='还原独立数据库'
     up('db')
     query('CREATE ROLE pilot_owner NOLOGIN; CREATE ROLE pilot_app LOGIN; CREATE ROLE pilot_worker LOGIN; REVOKE TEMPORARY ON DATABASE pilot FROM PUBLIC;')
+    if(snapshotVersion>=13)query('CREATE ROLE pilot_agent_admin NOLOGIN NOINHERIT')
     execute('docker',[...prefix,'exec','-T','db','pg_restore','--single-transaction','--exit-on-error','-U','postgres','-d','pilot'],readPart(point,'db'))
     stage='核对表、权限与迁移'
     check(JSON.stringify(fingerprint(prefix))===JSON.stringify(point.tables),'还原内容不一致')
     idle(prefix)
     run('run','--rm','-T','--no-deps','migrate')
-    check(databaseVersion(prefix)===12,'未完成 v12 迁移')
+    check(databaseVersion(prefix)===13,'未完成 v13 迁移')
     fresh(point.tables,compare(prefix))
     check(query('SELECT app.prune_memory()')==='0','发现需清理的过期记忆，隔离等待复核')
-    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v12 迁移检查通过')
+    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v13 迁移检查通过')
     for(const name of volumes){
       stage='还原和比对 '+name
       const target=name.startsWith('home')?'/home/node':name.startsWith('assets')?'/opt/private-assets':'/opt/image-ledger'
