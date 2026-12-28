@@ -1,6 +1,8 @@
 import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
 import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
 import { mountImageComposer } from './image-composer.ts'
+import { imageMetricsStyle, mountImageMetrics } from './image-metrics.ts'
+import { ImageQuality } from '../../packages/contracts/image-quality.ts'
 import { aspectCodes, maxReferences } from '../../packages/contracts/image-options.ts'
 import { isImageVersions } from '../../packages/contracts/image.ts'
 import { scopeBrowserCache } from '../../packages/contracts/browser-cache.ts'
@@ -108,6 +110,7 @@ footer{border-top:1px solid var(--line);font-size:13px}
 @media(max-height:560px){dialog[open]{display:block;overflow:auto}#library{overflow:visible}}
 ${memoryStyle}
 ${imageStyle}
+${imageMetricsStyle}
 </style>
 </head>
 <body>
@@ -172,7 +175,7 @@ ${imageStyle}
 </dialog>
 ${memoryMarkup}
 ${imageMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences})</script>
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences},${mountImageMetrics.toString()},${JSON.stringify(ImageQuality)})</script>
 </body>
 </html>`
 }
@@ -180,7 +183,8 @@ ${imageMarkup}
 /** 浏览器端独立运行。所有数据写入文本节点，脚本不嵌入账号或会话值。 */
 function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryCodes,
   mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache,
-  checkVersions: typeof isImageVersions, mountComposer: typeof mountImageComposer, ratios: string[], limit: number): void {
+  checkVersions: typeof isImageVersions, mountComposer: typeof mountImageComposer, ratios: string[], limit: number,
+  mountMetrics: typeof mountImageMetrics, quality: typeof ImageQuality): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -318,7 +322,8 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
 
   const memories = mountMemory({ get, request, record, message }, codes)
   const composer = mountComposer({ request, record, message }, ratios, limit, imageEnums.referenceBytes)
-  const images = mountImages({ get, request, record, message, copyText, checkVersions, edit: composer.edit }, imageEnums)
+  const metrics = mountMetrics({ get, request, record }, quality, ratios)
+  const images = mountImages({ get, request, record, message, copyText, checkVersions, edit: composer.edit, metrics }, imageEnums)
 
   /** 同一份对话可从不同设备查看。只转换已知的生图回执，任务仍由服务端按当前登录账号查找。 */
   function bindImageLinks(doc: Document) {

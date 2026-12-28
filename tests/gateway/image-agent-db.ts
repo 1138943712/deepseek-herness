@@ -16,6 +16,7 @@ import { createStore, Rejected, type Store } from '../../apps/gateway/store.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { ImageMode, ImageResult, ImageStage, type ImageRequest } from '../../packages/contracts/image.ts'
+import { imageReview,imageUsage } from '../../apps/gateway/image-usage.ts'
 import { selection } from '../../apps/gateway/image-selection.ts'
 
 // 两个入口故意复用会话号和原消息号，只有员工绑定、私有目录和图片内容不同。
@@ -156,6 +157,19 @@ async function fixture(store:Store,blue:boolean) {
     for(let step=0;step<2;step++) assert.ok(await runNext(store,{root,policy:readPolicy,mock}))
     assert.equal(submissions[4].aspectRatio,'4:3')
     assert.equal(submissions[4].additionalReferences,undefined)
+    await store.transaction(binding,async db=>{
+      for(const period of ['10','20','30']) {
+        const usage=await imageUsage(db,employeeId,period)
+        assert.equal(usage.attempts,0)
+        assert.equal(usage.periodCode,Number(period))
+        if(period==='30') assert.equal(usage.modelCalls,prompts+observations)
+      }
+      await assert.rejects(imageUsage(db,employeeId,'40'),{code:Reason.InvalidField})
+      assert.deepEqual(await imageReview(db,employeeId,updated.taskId),{
+        statusCode:null,summary:null,credits:null,costCny:null,ratio:'1:1',
+      })
+      await assert.rejects(imageReview(db,employeeId,foreignTask),{code:Reason.NotFound})
+    })
   }
   return {generate,inspect,check}
 }

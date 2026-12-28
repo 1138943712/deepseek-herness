@@ -31,6 +31,9 @@ try {
   const unexpected: string[] = []
   let failHistory = true
   let loggedIn = true
+  let reviewReads = 0
+  let denied = false
+  const periodResponse = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
@@ -49,6 +52,18 @@ try {
       if (pathname === '/api/v1/session') return json({ username: loggedIn ? 'fixture-a' : null, csrf: 'test', liveChat: true })
       if (pathname === '/api/v1/image-tasks') return json({ items: [task], nextCursor: null })
       if (pathname === '/api/v1/image-tasks/mode') return json({ executionModeCode: ImageMode.Live })
+      if (pathname === '/api/v1/image-tasks/usage') {
+        const periodCode = Number(new URLSearchParams(search).get('periodCode'))
+        if (periodCode === 10) await periodResponse.promise
+        return json({ periodCode, attempts: 2, successes: 1, credits: periodCode === 30 ? 0 : 600, costCny: '0.00000000',
+          unknownCredits: periodCode === 30 ? 2 : 1, unknownCost: 2, modelCalls: 12, inputTokens: 4000, outputTokens: 150 })
+      }
+      if (pathname === taskPath + '/review') {
+        if (denied) return route.fulfill({ status: 404, json: { code: 40401, data: null, message: '找不到该内容' } })
+        reviewReads++
+        return json({ statusCode: reviewReads === 1 ? 20 : 40, ratio: '16:9', credits: 600, costCny: null,
+          summary: reviewReads === 1 ? null : '核对 <img src=x> 和标志' })
+      }
       if (pathname === taskPath) return json(task)
       if (pathname === taskPath + '/versions') {
         if (failHistory) return json({ items: [{ ...latest, assetId: '../wrong' }], nextCursor: null })
@@ -79,6 +94,9 @@ try {
   }
   const frame = page.frameLocator('#workspace')
   const revision = frame.locator('[data-image-ref]')
+  const inlineReview = frame.locator('[data-image-review]')
+  await inlineReview.filter({ hasText: '质检中' }).waitFor()
+  assert.match(await inlineReview.innerText(), /16:9 · 600 积分 · 金额待核对/u)
   await frame.getByRole('button', { name: '继续编辑' }).click()
   await revision.waitFor()
   assert.equal(await revision.getAttribute('data-image-ref'), latest.assetId)
@@ -150,7 +168,28 @@ try {
   assert.equal(await page.locator('#imageFull').getAttribute('src'), null)
 
   await page.setViewportSize({ width: 1440, height: 940 })
+  await inlineReview.filter({ hasText: '需留意' }).waitFor()
+  assert.equal(await inlineReview.locator('img').count(), 0)
+  assert.equal(reviewReads, 2)
   await page.locator('#images').click()
+  const totals = page.locator('#imageUsageTotals')
+  const period = page.locator('#imageUsagePeriod')
+  await totals.filter({ hasText: '模型调用' }).waitFor()
+  assert.equal(await period.inputValue(), '20')
+  assert.match(await totals.innerText(), /1 笔积分、2 笔金额待核对/u)
+  assert.match(await totals.innerText(), /已记录 Token 输入 4,000 \/ 输出 150/u)
+  assert.doesNotMatch(await totals.innerText(), /¥0/u)
+  await Promise.all([page.waitForRequest('**/usage?periodCode=10'), period.selectOption('10')])
+  await period.selectOption('30')
+  await totals.filter({ hasText: '2 笔积分' }).waitFor()
+  periodResponse.resolve()
+  const review = page.locator('#imageList [data-image-review]')
+  await review.filter({ hasText: '需留意' }).waitFor()
+  denied = true
+  await page.locator('#imageRefresh').click()
+  await review.filter({ hasText: '暂时无法读取质检' }).waitFor()
+  assert.doesNotMatch(await review.innerText(), /600|需留意/u)
+  await totals.filter({ hasText: '2 笔积分' }).waitFor()
   await page.getByRole('button', { name: '查看成品与版本' }).click()
   await ready(21)
   await version(21).waitFor()
@@ -160,8 +199,9 @@ try {
   assert.equal(await page.locator('#imageFull').getAttribute('src'), null)
   assert.equal(await page.locator('#imageVersions button').count(), 0)
   assert.equal(await page.locator('#imageList li').count(), 0)
+  assert.equal(await totals.textContent(), '')
   assert.deepEqual(unexpected, [])
-  console.log('对话与面板版本切换、并排对比、直接继续编辑、历史分支、翻页、错序响应、权限失败、复制下载和退出清理通过')
+  console.log('对话与面板版本切换、并排对比、直接继续编辑、质检、统计周期、未知费用、错序响应、权限失败、复制下载和退出清理通过')
 } finally {
   await browser.close()
 }

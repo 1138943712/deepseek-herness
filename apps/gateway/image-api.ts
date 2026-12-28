@@ -16,6 +16,7 @@ import { imageOrdinal, routedInput, selectImage, type Candidate, type ImageDecis
 import { imageVersions, ordinalCandidates } from './image-versions.ts'
 
 import {aspectCodes,aspectOf} from '../../packages/contracts/image-options.ts'
+import {imageReview,imageUsage} from './image-usage.ts'
 import {originalRatio,type Selection} from './image-selection.ts'
 
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
@@ -268,6 +269,18 @@ export function imageApi(store:Store,wake:()=>void) {
         if(pathname===imagePath+'/mode' && !q.size) return {executionModeCode:readPolicy().mode}
         if(pathname===imagePath && (q.size===0 || q.size===1 && taskIdPattern.test(q.get('cursor')??'')))
           return list(db,id,q.get('cursor'))
+        if(pathname===imagePath+'/usage' && q.size===1) {
+          const data=await imageUsage(db,id,q.get('periodCode'))
+          await db.query('SELECT app.audit($1,$2,10,NULL,NULL)',[request,action])
+          return data
+        }
+        if(pathname.endsWith('/review') && !q.size) {
+          const taskId=pathname.slice(imagePath.length+1,-'/review'.length)
+          if(!taskIdPattern.test(taskId)) throw new Rejected(Reason.InvalidField)
+          const review=await imageReview(db,id,taskId)
+          await db.query('SELECT app.audit($1,$2,10,$3,NULL)',[request,action,taskId])
+          return review
+        }
         if (pathname.endsWith('/versions')) {
           const taskId = pathname.slice(imagePath.length+1,-'/versions'.length)
           const cursor = q.get('cursor')

@@ -1,4 +1,5 @@
 import { Reason } from '../../packages/contracts/enums.ts'
+import type { mountImageMetrics } from './image-metrics.ts'
 import { pngLimits } from '../../packages/contracts/assets.ts'
 import { portalUrl } from '../../packages/contracts/session.ts'
 import { ImageInputType, ImageMode, ImageResult, ImageStage, imageModel,
@@ -176,13 +177,14 @@ interface Portal {
   request(path: string, init?: RequestInit, binary?: boolean): Promise<unknown>
   copyText(text: string): Promise<void>
   edit(assetId: string, path: string): boolean
+  metrics?: ReturnType<typeof mountImageMetrics>
   checkVersions: typeof isImageVersions
   message(error: unknown): string
   record(data: unknown): data is Record<string, unknown>
 }
 
 /** 浏览器只读展示。任务号取自本机链接，文件标识必须来自当前账号的最新任务快照。 */
-export function mountImagePanel({ get, request, message, record, copyText, checkVersions, edit }: Portal, codes: typeof imageCodes) {
+export function mountImagePanel({ get, request, message, record, copyText, checkVersions, edit, metrics }: Portal, codes: typeof imageCodes) {
   const node = (id: string) => get(id, HTMLElement)
   const button = (id: string) => get(id, HTMLButtonElement)
   const panel = get('imagePanel', HTMLDialogElement)
@@ -342,6 +344,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
     preview.close()
   }
   function clearRows() {
+    metrics?.clearRows()
     generation++
     window.clearTimeout(timer)
     urls.forEach(url => URL.revokeObjectURL(url))
@@ -354,6 +357,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
   function close() {
     resetGuide()
     clearRows()
+    metrics?.close()
     clearPreview()
     if (target && location.hash === '#image-' + target) history.replaceState(null, '', '/portal')
     cursor = next = null
@@ -515,6 +519,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
           const review = doc.createElement('div')
           review.dataset.imageReview = id
           card.append(revise, review)
+          if (task.live) metrics?.review(review, task.id, signal)
         }
         failures = 0
         if (task.status.poll) timer = window.setTimeout(refresh, 3000)
@@ -785,6 +790,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       const review = element('div')
       review.dataset.imageReview = task.id
       detail.append(actions, review)
+      if (task.live) metrics?.review(review, task.id)
     }).catch(() => { if (generation === version) unavailable() })
     return li
   }
@@ -815,7 +821,9 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       })
       urls.forEach(url => URL.revokeObjectURL(url))
       urls.clear()
+      metrics?.clearRows()
       list.replaceChildren(...rows)
+      if (automatic && !tasks.some(task => task.status.poll)) void metrics?.usage()
       next = page.nextCursor
       node('imagePage').textContent = target ? '单项任务' : (cursor ? '更早的记录' : '最近的记录') + ' · ' + rows.length + ' 项'
       say(rows.length ? '' : '暂无生图任务。可以回到对话里提出要求。')
@@ -829,6 +837,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       }
     } catch (error) {
       if (version !== generation) return
+      metrics?.clearRows()
       list.replaceChildren()
       say(message(error), true)
       earlier.hidden = true
@@ -848,6 +857,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
     cursor = null
     void loadMode()
     panel.showModal()
+    void metrics?.usage()
     node('imageBody').scrollTop = 0
     void load()
   }
@@ -857,6 +867,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
   }
   button('images').onclick = () => show()
   refresh.onclick = () => {
+    void metrics?.usage()
     void loadMode()
     void load()
   }
