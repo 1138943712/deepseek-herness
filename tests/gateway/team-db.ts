@@ -76,7 +76,7 @@ async function briefs(owner:Account,other:Account) {
       assert.equal(body.messages.length,2)
       const prompt=JSON.parse(body.messages[1].content)
       if(index===4) {
-        assert.deepEqual(prompt,{question,constraints,draft:'合成终稿'})
+        assert.deepEqual(prompt,{question,constraints,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft:'合成终稿'})
         return reply(['pass',constraints.clauses.map((_,i)=>[i+1,'ok']),''])
       }
       if(index===3) {
@@ -179,7 +179,7 @@ async function autonomous(owner:Account,other:Account) {
       assert.equal(body.tools,undefined)
       const payload=JSON.parse(messages[index-1])
       if(index===(direct?2:4)) {
-        assert.deepEqual(payload,{question:text,constraints,draft:direct?'提案':'最终方案'})
+        assert.deepEqual(payload,{question:text,constraints,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft:direct?'提案':'最终方案'})
         const checks=constraints.clauses.map((_,i)=>[i+1,i===0?'fixed':'ok'])
         if(mode==='invalid') return reply(['pass',[],''])
         if(mode==='clarify') return reply(['clarify',[[1,'conflict'],...checks.slice(1)],''])
@@ -260,7 +260,7 @@ async function limitsAndIsolation(a:Account,b:Account) {
         const body=JSON.parse(String(init?.body))
         const data=JSON.parse(body.messages[1].content)
         calls++
-        assert.deepEqual(data,calls===1?{question,constraints}:{question,constraints,draft})
+        assert.deepEqual(data,calls===1?{question,constraints}:{question,constraints,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft})
         return calls===1 ? reply(['review',draft]):reply(['pass',constraints.clauses.map((_,n)=>[n+1,'ok']),''])
       }).run(job.turn)
       if(maxSteps===1) assert.match(output,/上限/u)

@@ -39,8 +39,36 @@ test('独立复核只读原问题、约束和待交付稿，原样通过或在�
     assert.equal(body.tools,undefined)
     assert.deepEqual(body.response_format,{type:'json_object'})
     assert.deepEqual(body.messages.map((m:{role:string})=>m.role),['system','user'])
-    assert.deepEqual(JSON.parse(body.messages[1].content),{question,constraints,draft:candidate})
+    assert.deepEqual(JSON.parse(body.messages[1].content),{question,constraints,draft:candidate,
+      numbered:constraints.clauses.map((clause,i)=>[i+1,clause])})
     assert.doesNotMatch(bodies[0],/旧会话|私有编号|初稿内容|风险稿内容|其他账号|私有注入|quality-mock-only/u)
+  }
+})
+
+test('九条排班要求逐字编号，三种协议示例均可解析，遗漏任何一项都不交付也不补发',async()=>{
+  const text='为林间书社制定一份读书会实施计划，写明林间书社全名。已报名的读者是场地座位数的两倍，只有两名志愿者，两间教室必须错时使用且都需专人值守，读者须全部参加，主持人只能到场半天。请给出具体排班并核对各项约束能否同时满足，说明取舍。'
+  const terms=briefConstraints(text)
+  assert.equal(terms.clauses.length,9)
+  const numbered=terms.clauses.map((clause,i)=>[i+1,clause])
+  const checks=numbered.map(([i])=>[i,'ok'])
+  const first=mock(reply(content(['pass',checks,''])))
+  assert.equal((await checkBrief(first.options,text,terms,corrected)).value?.action,'pass')
+  const [system,user]=JSON.parse(first.bodies[0]).messages
+  assert.deepEqual(JSON.parse(user.content),{question:text,constraints:terms,numbered,draft:corrected})
+  assert.doesNotMatch(system.content,/林间书社|主持人只能到场半天/u)
+  const examples:string[]=system.content.split('\n').filter((line:string)=>line.startsWith('{"answer":'))
+  assert.deepEqual(examples.map(line=>JSON.parse(line).answer[0]),['pass','repair','clarify'])
+  for(const line of examples) {
+    const [action,items]=JSON.parse(line).answer
+    assert.deepEqual(items.map(([id]:[number,string])=>id),[1,2,3,4,5,6,7,8,9])
+    const good=mock(reply(action==='repair'?content([action,items,corrected]):line))
+    assert.equal((await checkBrief(good.options,text,terms,draft)).value?.action,action)
+    if(action==='repair') assert.equal((await checkBrief(mock(reply(line)).options,text,terms,draft)).failure,'invalid_output')
+    for(let skip=0;skip<9;skip++) {
+      const bad=mock(reply(content([action,items.toSpliced(skip,1),action==='repair'?corrected:''])))
+      assert.deepEqual(await checkBrief(bad.options,text,terms,draft),{...usage,failure:'invalid_output',diagnostic:'bad_reply'})
+      assert.equal(bad.bodies.length,1)
+    }
   }
 })
 
