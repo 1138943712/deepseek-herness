@@ -4,6 +4,7 @@ import { autoBriefRoute } from '../../apps/gateway/team-route.ts'
 import { assessBrief } from '../../apps/gateway/team-auto.ts'
 import { allowedImages } from '../../apps/gateway/image-agent.ts'
 import { intentRoute } from '../../apps/gateway/intent-route.ts'
+import { parseTask } from '../../apps/gateway/task-context.ts'
 
 const question='星河书屋想举办读书分享会，场地紧张且志愿者有限，请制定一份实施计划，说明怎样安排更稳妥，写出星河书屋全名。'
 test('自然语言分工区分互补交付、待研判问题和不应增加成本的简单请求',()=>{
@@ -27,6 +28,21 @@ test('自然语言分工区分互补交付、待研判问题和不应增加成�
     '先按数量排序，再查重制表','再加丁16盒，只给汇总','请按执行记录结束制定活动方案和风险应对'])
     assert.equal(autoBriefRoute(text),undefined,text)
   assert.equal(intentRoute('帮我生成一张小猫插画'),'image')
+})
+test('撰写一份方案是交付要求，真实份数和混合清单仍受清单校验',()=>{
+  for(const text of ['为读书会做一份方案并列出风险应对','为门店制定1份春季推广计划和风险预案']) {
+    assert.equal(intentRoute(text),'chat')
+    assert.equal(autoBriefRoute(text),'parallel')
+    assert.equal(intentRoute('协作处理：'+text),'chat')
+  }
+  assert.equal(autoBriefRoute('为甲制定一份活动计划'),'assess')
+  const list='商品A一份，商品B两份'
+  assert.deepEqual(parseTask([list+'，求和'])?.input.rows.map(r=>r.quantity),['1','2'])
+  for(const text of [list+'，为读书会做一份方案和风险应对','甲3盒乙2盒为读书会做一份方案并列出风险应对']) {
+    assert.equal(intentRoute(text),'task')
+    assert.ok(parseTask([text])?.clarify)
+    assert.equal(autoBriefRoute(text),undefined)
+  }
 })
 test('研判合并首稿，不提供历史、记忆、工具或身份，拒绝协议外的扩权指令',async()=>{
   for(const [content,expected] of [

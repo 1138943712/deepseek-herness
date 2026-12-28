@@ -96,6 +96,7 @@ const intro=/^(?:请|帮我|为我|把|将|本次|这些|以下是?|这几笔|�
 const directions=/整理|统计|汇总|合计|求和|查重|重复|去重|总计|总数|总量|计算|表格|做表|制表|排列|排序|升序|降序|从小到大|从大到小|从低到高|从高到低|核对|校验|检查|列出|明细|规则|偏好|习惯|记忆|展示|格式|回答|只看|上文|前文|消息|对比|比较|差异|相差|变化|多少|几盒|几件|分组|合并|筛选|过滤|保留|取前|前\d+|^(?:仅|只)?(?:数量|大于|小于|高于|低于|超过|不少于|至少|至多|最大|最小)|^换一批|^重新开始|平均|均值|占比|比例|百分比/u
 const hasCount=new RegExp(numberSource+'\\s*'+unitSource,'iu')
 const hasData=/[\d零一二三四五六七八九十百千两]/u
+const briefQuantity=/(?:做|写|制定|起草|拟定|编制|设计|准备|提供|生成|给出|输出)\s*[一1]\s*份(?=[\p{Script=Han} ]{0,16}(?:方案|计划|预案|规划|策划|报告|建议|评估))/u
 const startsRow=/^([\p{Script=Han}a-zA-Z]{1,64}?)\s*(?:[:=×]|有|共)?\s*(?:[+-]?\d|[两一二三四五六七八九十百千零])/u
 
 // 表头必须明确且列位置唯一。拒绝缺列、多列与公式，不能从损坏的表里只取一部分。
@@ -148,7 +149,8 @@ export function readRows(text:string):TaskRow[]|'invalid' {
     }
     if(directions.test(part) && (!hasCount.test(part) ||
       /(?:数量|大于|小于|高于|低于|超过|不少于|不低于|不高于|至少|至多|(?:前|最大|最小)\s*\d+\s*(?:条|个)|生成一个表格|这几笔|这两笔|上面两笔)/u.test(part))) continue
-    if(!hasData.test(part)) {
+    // “为读书会做一份方案”的份数修饰交付物。仅在探测时排除它，遇到其他数量仍严格校验原文。
+    if(!hasData.test(part.replace(briefQuantity,''))) {
       incomplete=true
       continue
     }
