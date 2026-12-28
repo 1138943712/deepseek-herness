@@ -140,7 +140,7 @@ test('专业智能体只接受一项空参原生调用，越权、敏感标记�
   const allowed='aggregate_data'
   for(const name of ['generate_image','get_task_context','list_personal_preferences','sort_filter']) {
     const result=await runSpecialist(options(async()=>tools(call(name))),allowed)
-    assert.deepEqual(result,{...usage,failure:'forbidden'})
+    assert.deepEqual(result,{...usage,failure:'forbidden',diagnostic:'wrong_tool'})
   }
   for(const response of [
     tools(call(allowed,{employeeId:'101'})),tools(call(allowed,{rows:[]})),tools(call(allowed),call(allowed,{},'b')),
@@ -153,6 +153,51 @@ test('专业智能体只接受一项空参原生调用，越权、敏感标记�
     assert.equal(result.value,undefined)
     assert.doesNotMatch(JSON.stringify(result),/合成标记|sk-fake|mock-team/u)
   }
+})
+
+test('专业分支的错误只保留本次用量、原类别和固定原因，不传回请求或参数',async()=>{
+  const name=tasks[0]
+  const ref=call(name)
+  const raw=(args:unknown)=>tools({...ref,function:{name,arguments:args}})
+  const cases:[Response,string,string][]=[
+    [tools(),'invalid_arguments','malformed_call'],
+    [tools({...ref,index:1}),'invalid_arguments','malformed_call'],
+    [tools({...ref,id:'id with spaces'}),'invalid_arguments','malformed_call'],
+    [raw('{'),'invalid_arguments','malformed_call'],
+    [raw('[]'),'invalid_arguments','malformed_call'],
+    [raw(null),'invalid_arguments','malformed_call'],
+    [raw('{}{}'),'invalid_arguments','malformed_call'],
+    [raw('{"正文":"合成私有标记"}'),'invalid_arguments','nonempty_args'],
+    [raw('{"两个字段":1,"列表":[2]}'),'invalid_arguments','nonempty_args'],
+    [tools(ref,ref),'invalid_arguments','duplicate_call'],
+    [tools(ref,call(name,{},'other')),'invalid_arguments','duplicate_call'],
+    [tools(ref,call('sort_filter',{},'other')),'forbidden','multiple_calls'],
+    [tools(ref,call('generate_image')),'forbidden','duplicate_call'],
+    [tools(call('private_tool_name')),'forbidden','wrong_tool'],
+    [tools(call(name,{},'sk-fakesecret000')),'forbidden','malformed_call'],
+    [reply({tool_calls:[ref]},'length'),'invalid_output','bad_reply'],
+    [reply({content:'私有诊断文本',tool_calls:[ref]},'tool_calls'),'invalid_output','malformed_call'],
+  ]
+  for(const [response,failure,diagnostic] of cases) {
+    let n=0
+    const result=await runSpecialist(options(async()=>{n++;return response}),name)
+    assert.deepEqual(result,{...usage,failure,diagnostic})
+    assert.equal(n,1)
+  }
+})
+
+test('清单分派组合、结构化 JSON、非法工具调用各自保留可区分的诊断',async()=>{
+  for(const order of [tasks.slice(1),[...tasks,'sort_filter'],[tasks[0],tasks[0]],['sort_filter',tasks[0]]]) {
+    const result=await assignTeam(options(async()=>stop({tasks:order})),tasks)
+    assert.equal(result.diagnostic,'bad_assignment')
+    assert.ok(result.failure)
+  }
+  for(const response of [stop({tasks:null}),reply({content:'不合规'}),reply({content:'{"tasks":[],"tasks":[]}'})])
+    assert.deepEqual(await assignTeam(options(async()=>response),tasks),{...usage,failure:'invalid_output',diagnostic:'bad_reply'})
+  assert.deepEqual(await reviewTeam(options(async()=>reply({content:'{"answer":"密钥=测试值"}'})),report),
+    {...usage,failure:'invalid_output',diagnostic:'bad_reply'})
+  assert.deepEqual(await reviewTeam(options(async()=>tools(call('generate_image'))),report),
+    {...usage,failure:'forbidden',diagnostic:'wrong_tool'})
 })
 
 test('复核只接受唯一 answer 字段，拒绝混入动作、敏感答复和未正常结束',async()=>{
@@ -191,21 +236,23 @@ test('空任务、越权、敏感信息及超量材料在请求前拦截',async(
 })
 
 test('未知回执、失败、超时和取消均不重发，保留实际用量且不返回异常正文',async()=>{
-  const cases:[typeof fetch,string][]=[
+  const cases:[typeof fetch,string,string?][]=[
     [async()=>new Response('',{status:503}),'unavailable'],
-    [async()=>new Response('截断的原始回执'),'unconfirmed'],
+    [async()=>new Response('截断的原始回执'),'unconfirmed','bad_reply'],
+    [async()=>new Response(null,{status:200}),'unconfirmed'],
+    [async()=>{throw new SyntaxError('网络栈错误合成标记')},'unconfirmed'],
     [async()=>{throw Error('网络失败含敏感内容')},'unconfirmed'],
     [async()=>{throw new DOMException('模拟超时','TimeoutError')},'timeout'],
   ]
-  for(const [request,failure] of cases) {
+  for(const [request,failure,diagnostic] of cases) {
     let calls=0
     const env=options(async(...args)=>{calls++;return request(...args)})
-    assert.deepEqual(await assignTeam(env,tasks),{inputTokens:null,outputTokens:null,failure})
+    assert.deepEqual(await assignTeam(env,tasks),{inputTokens:null,outputTokens:null,failure,...diagnostic?{diagnostic}:{}})
     assert.equal(calls,1)
   }
   const malformed=Response.json({choices:[],usage:{prompt_tokens:0,completion_tokens:9}})
   assert.deepEqual(await runSpecialist(options(async()=>malformed),tasks[0]),
-    {inputTokens:0,outputTokens:9,failure:'unconfirmed'})
+    {inputTokens:0,outputTokens:9,failure:'unconfirmed',diagnostic:'bad_reply'})
   let calls=0
   const controller=new AbortController()
   const env=options(async()=>{calls++;controller.abort();return stop({answer:draft})},controller.signal)

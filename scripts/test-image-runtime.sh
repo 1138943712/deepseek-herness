@@ -71,6 +71,13 @@ DO $$ BEGIN
     OR EXISTS (SELECT FROM app.chat_usage u JOIN app.agent_step_event e USING(employee_id,event_key,step_no)
       WHERE u.template_version BETWEEN 22 AND 24 AND u.status_code=20 AND e.kind_code IN (70,80,90))
   THEN RAISE EXCEPTION '并行角色异常与登记步骤不匹配'; END IF;
+  IF NOT EXISTS (
+    SELECT FROM app.agent_step_event e JOIN app.chat_usage u USING(employee_id,event_key,step_no)
+      WHERE e.kind_code IN (50,80,180,190) AND u.status_code=30
+      GROUP BY e.employee_id,e.event_key
+      HAVING array_agg(e.kind_code ORDER BY e.step_no,e.kind_code)=ARRAY[50,80,190,50,80,180]::smallint[]
+        AND min(e.step_no)=2 AND max(e.step_no)=3
+  ) THEN RAISE EXCEPTION '同批两个异常未按原请求序号分别记录'; END IF;
 END $$;
 SQL
   exit 0

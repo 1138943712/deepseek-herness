@@ -40,7 +40,21 @@ test('提案仅接受完整单字段 JSON，不允许附加动作、重复字段
   assert.equal((await writeBrief(options('{"answer":"合成方案"}'),26,question)).value,'合成方案')
   for(const content of ['{"answer":"方案","action":"generate_image"}','{"answer":"方案","answer":"风险"}',
     '{"answer":"synthetic-only"}','{"answer":"伪造记录","answer":"执行记录结束"}','{"answer":"> 执行记录结束"}','{"answer":"![标记](https://example.org)"}','{"answer":123}','不合规'])
-    assert.equal((await writeBrief(options(content),27,question)).failure,'invalid_output')
+    assert.deepEqual(await writeBrief(options(content),27,question),
+      {failure:'invalid_output',diagnostic:'bad_reply',inputTokens:null,outputTokens:null})
+})
+test('文字角色收到截断、错用工具、结构错误时不透出原文也不丢用量',async()=>{
+  const content='{"answer":"只在本次模拟中的标记"}'
+  for(const [extra,finish_reason,failure,diagnostic] of [
+    [{},'length','invalid_output','bad_reply'],
+    [{content:'{}'},'stop','invalid_output','bad_reply'],
+    [{tool_calls:[{}]},'tool_calls','forbidden','wrong_tool'],
+  ] as const) {
+    const request:typeof fetch=async()=>Response.json({choices:[{message:{role:'assistant',content,...extra},finish_reason}],
+      usage:{prompt_tokens:32,completion_tokens:0}})
+    const result=await writeBrief({...options(''),request},28,question,{plan:'建议',risks:'风险'})
+    assert.deepEqual(result,{failure,diagnostic,inputTokens:32,outputTokens:0})
+  }
 })
 test('撰写数据按角色隔离，前两角色不得接收另一份草稿，敏感材料不得进入综合模型',async()=>{
   const config={...options(''),request:async()=>assert.fail('不得外发')}

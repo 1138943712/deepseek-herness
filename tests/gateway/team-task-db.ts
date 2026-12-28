@@ -208,6 +208,31 @@ async function resume(owner:Account) {
   }
 }
 
+async function twoFailures(a:Account,b:Account) {
+  const job=await prepare(a,{sessionId:randomUUID(),eventId:randomUUID(),text:examples[1].text})
+  let count=0
+  const request:typeof fetch=async(_,init)=>{
+    const body:Request=JSON.parse(String(init?.body))
+    const name=body.tools?.[0]?.function.name
+    const wrong=name==='find_duplicates'
+    const again=name==='sort_filter'
+    const call=(id:string)=>({type:'function',id,function:{name,arguments:wrong?'{"payload":1}':'{}'}})
+    const n=++count
+    const message={role:'assistant',...name?{content:null,tool_calls:again?[call('t1'),call('t2')]:[call('t1')]}
+      :{content:JSON.stringify({tasks:order})}}
+    return Response.json({choices:[{message,finish_reason:name?'tool_calls':'stop'}],
+      usage:{prompt_tokens:60+n,completion_tokens:n}})
+  }
+  await assert.rejects(worker(job,request).run(job.turn),/协作步骤未能核实/u)
+  await worker(job,request).tick()
+  assert.equal(count,5)
+  const rows=(await usage(job)).rows
+  assert.deepEqual(rows.map(r=>r.status_code),[20,30,30,20,20])
+  assert.deepEqual(rows.map(r=>r.input_tokens),[61,62,63,64,65])
+  assert.equal((await receipt(job,job.marker))?.statusCode,RecoveryStatus.Stopped)
+  assert.equal(await receipt(b,job.marker),undefined)
+}
+
 /** 仅由隔离数据库演练入口调用。相同会话号与消息号同时运行，不能借另一员工的回执取到答案。 */
 export async function teamTasks(a:Account,b:Account) {
   assert.ok(process.argv.includes('--isolated') && process.argv.includes('--agent-team'))
@@ -216,6 +241,7 @@ export async function teamTasks(a:Account,b:Account) {
   const jobs=await Promise.all([a,b].map((owner,i)=>prepare(owner,{sessionId,eventId,text:examples[i].text})))
   assert.equal(jobs[0].turn.eventKey,jobs[1].turn.eventKey)
   await Promise.all([success(jobs[0],b,0),success(jobs[1],a,1)])
+  await twoFailures(a,b)
   await restricted(a)
   await resume(a)
   const lost=await prepare(a,{sessionId:randomUUID(),eventId:randomUUID(),text:examples[0].text})

@@ -3,6 +3,7 @@ import { isTaskToolName, type TaskCall, type TaskToolName } from '../../packages
 import { blockedChat, modelStep, type Usage } from './deepseek-chat.ts'
 import { definitions, proposedCalls, validateBatch } from './read-tools.ts'
 import { taskRegistry } from './task-tools.ts'
+import { callDiagnostic, type TeamDiagnostic, type TeamFailure } from './team-diagnostics.ts'
 
 export type TeamModelOptions={
   key:string
@@ -11,32 +12,41 @@ export type TeamModelOptions={
   maxTokens:number
   requestTimeoutMs:number
 }
-type Failure='timeout'|'cancelled'|'unconfirmed'|'unavailable'|'invalid_output'|'forbidden'|'invalid_arguments'
-export type TeamResult<T>=Usage & ({value:T;failure?:never}|{failure:Failure;value?:never})
+export type TeamResult<T>=Usage & ({value:T;failure?:never;diagnostic?:never}|
+  {failure:TeamFailure;value?:never;diagnostic?:TeamDiagnostic})
 type Report={results:{name:TaskToolName;data:object}[];draft:string}
 
-function failed(failure:Failure,usage?:Usage) {
-  return {failure,inputTokens:usage?.inputTokens??null,outputTokens:usage?.outputTokens??null}
+function failed(failure:TeamFailure,usage?:Usage,diagnostic?:TeamDiagnostic) {
+  return {failure,...diagnostic?{diagnostic}:{},inputTokens:usage?.inputTokens??null,outputTokens:usage?.outputTokens??null}
 }
 
 // 各角色从零构造上下文。只发一次，不转发调用方的其他字段、历史、工具轨迹或服务商附言。
-async function step(options:TeamModelOptions,system:string,content:string,tools:readonly object[]=[]):
+export async function teamStep(options:TeamModelOptions,system:string,content:string,tools:readonly object[]=[]):
   Promise<TeamResult<Record<string,unknown>>> {
   const {key,request,signal,maxTokens,requestTimeoutMs}=options
   if(signal.aborted) return failed('cancelled')
   if(Buffer.byteLength(content)>64*1024 || blockedChat(content,key)) return failed('forbidden')
   const messages=[{role:'system',content:system},{role:'user',content}]
+  // 只标记是否拿到响应体，不复制原始内容。传输层异常不能被推断为模型输出错误。
+  let received=false
+  const send:typeof fetch=async(input,init)=>{
+    const response=await request(input,init)
+    received=response.status===200 && !response.redirected && response.body!==null
+    return response
+  }
   try {
     const {msg,reason,failure,inputTokens,outputTokens}=await modelStep(key,messages,undefined,tools,
-      signal,request,!tools.length,maxTokens,requestTimeoutMs,tools.length>0)
+      signal,send,!tools.length,maxTokens,requestTimeoutMs,tools.length>0)
     const usage={inputTokens,outputTokens}
     // 已收到的有效回执仍按实结算。取消后的分派、复核和交付由执行器统一阻止。
-    if(!msg) return failed(failure??'unconfirmed',usage)
-    if(!tools.length && (msg.tool_calls!=null || reason==='tool_calls')) return failed('forbidden',usage)
-    if(reason!==(tools.length?'tool_calls':'stop')) return failed('invalid_output',usage)
+    if(!msg) return failed(failure??'unconfirmed',usage,received?'bad_reply':undefined)
+    if(!tools.length && (msg.tool_calls!=null || reason==='tool_calls')) return failed('forbidden',usage,'wrong_tool')
+    if(reason!==(tools.length?'tool_calls':'stop')) return failed('invalid_output',usage,'bad_reply')
     return {...usage,value:msg}
   } catch(error) {
-    return failed(signal.aborted?'cancelled':error instanceof Error && error.name==='TimeoutError'?'timeout':'unconfirmed')
+    if(signal.aborted) return failed('cancelled')
+    if(error instanceof Error && error.name==='TimeoutError') return failed('timeout')
+    return failed('unconfirmed',undefined,received && error instanceof SyntaxError?'bad_reply':undefined)
   }
 }
 
@@ -63,12 +73,13 @@ export async function assignTeam(options:TeamModelOptions,names:readonly TaskToo
     '你是清单任务的调度智能体。根据每项任务的用途安排核对顺序，先处理影响后续计算的检查，最后安排展示。',
     '只排序输入 tasks 中的任务名，每个恰好出现一次。禁止调用工具。只返回 JSON 对象，唯一字段 tasks 是排序后的名称数组。',
   ].join('\n')
-  const result=await step(options,system,JSON.stringify({tasks:allowed}))
+  const result=await teamStep(options,system,JSON.stringify({tasks:allowed}))
   if(result.failure) return result
   const order=readField(result.value,options.key,'tasks')
-  if(!Array.isArray(order) || order.length!==allowed.length || new Set(order).size!==allowed.length)
-    return failed('invalid_output',result)
-  if(!order.every(permitted) || !order.every(name=>allowed.includes(name))) return failed('forbidden',result)
+  if(!Array.isArray(order)) return failed('invalid_output',result,'bad_reply')
+  if(order.length!==allowed.length || new Set(order).size!==allowed.length)
+    return failed('invalid_output',result,'bad_assignment')
+  if(!order.every(permitted) || !order.every(name=>allowed.includes(name))) return failed('forbidden',result,'bad_assignment')
   return {value:order,inputTokens:result.inputTokens,outputTokens:result.outputTokens}
 }
 
@@ -80,15 +91,16 @@ export async function runSpecialist(options:TeamModelOptions,name:TaskToolName):
     '你是本轮清单的专业智能体，只完成分配给你的 task。网关已绑定本次清单，无需索取或构造数据。',
     '请通过原生工具协议调用唯一开放的同名工具一次，参数必须严格为 {}，禁止携带 task、清单、筛选条件等任何字段。不要输出文字、编造结果或请求其他权限。',
   ].join('\n')
-  const result=await step(options,system,JSON.stringify({task:name}),definitions(registry))
+  const result=await teamStep(options,system,JSON.stringify({task:name}),definitions(registry))
   if(result.failure) return result
   const {content}=result.value
-  if(content!=null && content!=='') return failed('invalid_output',result)
+  if(content!=null && content!=='') return failed('invalid_output',result,'malformed_call')
   const calls=proposedCalls(result.value,options.key)
-  if(!calls) return failed('invalid_arguments',result)
-  if(calls.some(call=>call.name!==name || blockedChat(call.id,options.key))) return failed('forbidden',result)
+  const diagnose=()=>callDiagnostic(result.value,calls,name,options.key)
+  if(!calls) return failed('invalid_arguments',result,diagnose())
+  if(calls.some(call=>call.name!==name || blockedChat(call.id,options.key))) return failed('forbidden',result,diagnose())
   const batch=validateBatch(registry,calls,new Set())
-  if(batch?.length!==1) return failed('invalid_arguments',result)
+  if(batch?.length!==1) return failed('invalid_arguments',result,diagnose())
   return {value:batch[0],inputTokens:result.inputTokens,outputTokens:result.outputTokens}
 }
 
@@ -130,10 +142,10 @@ export async function reviewTeam(options:TeamModelOptions,report:Report):Promise
     '逐项核对数量、单位、汇总、重复行、差额和表格。相符时原样保留 draft，只纠正有工具证据的冲突，禁止猜测缺项、补充无关信息或调用工具。',
     '只返回 JSON 对象 {"answer":"核对后的完整答复"}，保留原有行序和格式，不写复核过程。',
   ].join('\n')
-  const result=await step(options,system,JSON.stringify({results:results.map(({name,data})=>({name,data})),draft}))
+  const result=await teamStep(options,system,JSON.stringify({results:results.map(({name,data})=>({name,data})),draft}))
   if(result.failure) return result
   const answer=readField(result.value,options.key,'answer')
   if(typeof answer!=='string' || answer.length>16000 || blockedChat(answer,options.key))
-    return failed('invalid_output',result)
+    return failed('invalid_output',result,'bad_reply')
   return {value:answer,inputTokens:result.inputTokens,outputTokens:result.outputTokens}
 }
