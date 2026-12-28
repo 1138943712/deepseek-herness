@@ -121,6 +121,16 @@ test('清单、算术、普通比较和闲聊不会被图片指代抢走',()=>{
     assert.equal(intentRoute(text),'chat',text)
 })
 
+test('明确要求与前图无关的新作不依赖“再”字，也不能编辑已选素材',()=>{
+  for(const text of ['生成一张与上一张无关的插画','另画一张夜景，和上图无关','请帮我绘制一幅与原图无关的星空']) {
+    assert.deepEqual(allowedImages(text,2),['generate_image'],text)
+    assert.deepEqual(allowedImages(text,2,'79'),[],text)
+    assert.equal(imageDecision({action:'edit',description:text},text),undefined)
+  }
+  assert.deepEqual(allowedImages('用上一张图生成一张星空插画',1),['edit_image'])
+  assert.deepEqual(allowedImages('请解释生成一张与上一张无关的插画是什么意思',1),[])
+})
+
 test('禁读历史时查询执行器也不能接受模型提出的查图调用',async()=>{
   const text='不要读历史。查一下上一张图生成好了吗'
   assert.equal(intentRoute(text),'chat')
