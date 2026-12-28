@@ -61,12 +61,21 @@ export function renderDashboard(
     const rows=(events:AgentDay['events'])=>events.map(event=>[
       labels[event.kind]??'未知状态 '+event.kind,event.tool===null?'—':tools[event.tool]??'未知工具 '+event.tool,
       number(event.count),duration(event.avgMs)])
+    element('p',output,'自主协作 '+number(totals(steps.auto_team))+' 次 · 本地完成 '+number(totals(steps.local_result))+' 次')
+    const diagnosticKinds:number[]=[steps.malformed_call,steps.nonempty_args,steps.duplicate_call,steps.multiple_calls,
+      steps.wrong_tool,steps.bad_assignment,steps.bad_reply]
+    const diagnostic=day.events.filter(e=>diagnosticKinds.includes(e.kind))
     const errors=day.events.filter(e=>e.kind!==steps.tool && e.kind!==steps.model &&
-      e.kind!==steps.correction && e.kind!==steps.replan && e.kind!==steps.retry)
+      e.kind!==steps.correction && e.kind!==steps.replan && e.kind!==steps.retry &&
+      e.kind!==steps.auto_team && e.kind!==steps.local_result && !diagnosticKinds.includes(e.kind))
     const completed=day.events.filter(e=>e.kind===steps.tool || e.kind===steps.model)
     const columns=['类别','工具','次数','平均耗时']
+    if (diagnostic.length) {
+      table(output,'协作异常明细',columns,rows(diagnostic))
+      element('p',output,'按事件统计。同一步骤可同时记录异常类别与待核实状态，请勿相加作为失败请求数。')
+    }
     if (errors.length) table(output,'异常汇总',columns,rows(errors))
-    else element('p',output,'当日暂无异常记录。')
+    else if (!diagnostic.length) element('p',output,'当日暂无异常记录。')
     if (completed.length) table(output,'工具与模型耗时',columns,rows(completed))
     else element('p',output,'当日暂无完成步骤的计时记录。')
   }

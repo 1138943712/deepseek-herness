@@ -76,7 +76,7 @@ DO $$ DECLARE u text; BEGIN
         RAISE EXCEPTION '允许替他人登记';
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
     BEGIN
-        INSERT INTO app.agent_step_event(event_key,step_no,kind_code) VALUES (repeat('c',64),1,170);
+        INSERT INTO app.agent_step_event(event_key,step_no,kind_code) VALUES (repeat('c',64),1,260);
         RAISE EXCEPTION '允许未知事件码';
     EXCEPTION WHEN check_violation THEN NULL; END;
     BEGIN

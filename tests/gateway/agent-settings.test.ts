@@ -40,15 +40,38 @@ test('v15 执行策略严格校验预算、字段、布尔开关和工具名，�
     assert.ok(!isAgentOverview([{...sampleOverview[0],...extra},...sampleOverview.slice(1)]))
 })
 
-test('v15 数字工具码和步骤事件码与 SQL 注释逐码一致',()=>{
+test('v15 数字工具码和步骤事件码原义保留，v17 新增诊断类型与 SQL 约束和列注释逐码一致',()=>{
   const source=readFileSync('db/migrations/015-agent-policy.sql','utf8')
   for (const {field,codes,labels,introducedIn} of Object.values(agentPolicyRegistry)) {
     assert.equal(introducedIn,15)
     const line=source.split('\n').find(row=>row.startsWith('COMMENT ON COLUMN '+field+' IS '))
     assert.ok(line)
     assert.equal(new Set(Object.values(codes)).size,Object.keys(codes).length)
-    for (const code of Object.values(codes)) assert.ok(line.includes(code+'='+labels[code]))
+    const legacy=[...line.matchAll(/(\d+)=([^，。]+)/gu)].map(([,code,label])=>[Number(code),label])
+    const newCodes:number[]=field===agentPolicyRegistry.step.field ?
+      agentPolicyRegistry.step.addedIn17.map(name=>agentPolicyRegistry.step.codes[name]) : []
+    const values=Object.values(codes)
+    assert.deepEqual(legacy,values.filter(code=>!newCodes.includes(code)).map(code=>[code,labels[code]]))
+    if (!newCodes.length) continue
+    const v17=readFileSync('db/migrations/017-agent-diagnostics.sql','utf8')
+    const current=v17.split('\n').find(row=>row.startsWith('COMMENT ON COLUMN '+field+' IS '))
+    assert.ok(current)
+    assert.deepEqual([...current.matchAll(/(\d+)=([^，。]+)/gu)].map(([,code,label])=>[Number(code),label]),
+      values.map(code=>[code,labels[code]]))
+    assert.deepEqual(v17.match(/CHECK\(kind_code IN \(([\d,]+)\)\)/u)?.[1].split(',').map(Number),values)
+    assert.equal(Object.keys(labels).length,values.length)
+    assert.ok(readFileSync('db/rollback-agent-diagnostics.sql','utf8').includes(line))
   }
+})
+
+test('汇总允许完整事件分组，仍拒绝多余字段和字符串数字',()=>{
+  const groups=Object.values(agentPolicyRegistry.step.codes).flatMap(kind=>
+    [null,...Object.values(agentPolicyRegistry.tool.codes)].map(tool=>({kind,tool,count:1,avgMs:null})))
+  const sample=(events:unknown[])=>[{...sampleOverview[0],events},...sampleOverview.slice(1)]
+  assert.ok(isAgentOverview(sample(groups)))
+  assert.ok(!isAgentOverview(sample([...groups,groups[0]])))
+  assert.ok(!isAgentOverview(sample([{...groups[0],kind:'170'}])))
+  assert.ok(!isAgentOverview(sample([{...groups[0],kind:170,error:'原文'}])))
 })
 
 test('仅回环入口识别独立 admin，回环登录不授予员工权限或局域网访问',async t=>{

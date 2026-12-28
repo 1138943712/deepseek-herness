@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
   run_sql /opt/pilot/db/rollback-agent-team.sql
   run_sql /opt/pilot/db/rollback-agent-policy.sql
   run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -174,14 +175,14 @@ register_chat &
 second=$!
 wait "$first"
 wait "$second"
-if run_sql /opt/pilot/db/rollback-agent-team.sql >/dev/null 2>&1; then
-  echo '待核实登记未阻止 v16 回退' >&2
+if run_sql /opt/pilot/db/rollback-agent-diagnostics.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v17 回退' >&2
   exit 1
 fi
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
-       (SELECT count(*) FROM app.schema_migration)<>16 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
+       (SELECT count(*) FROM app.schema_migration)<>17 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
 END $$;
 UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
 SQL
@@ -219,6 +220,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -271,6 +273,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -286,7 +289,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>16 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>17 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -296,6 +299,7 @@ SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本�
 SQL
 
 # v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -336,6 +340,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
     WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -364,6 +369,7 @@ echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及
 query_db <<'SQL'
 COMMENT ON COLUMN app.chat_usage.step_no IS '同一原消息内的模型请求序号，从 1 到 12。默认 1，不能为空。历史记录及单次优化使用第 1 步。';
 SQL
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -421,6 +427,7 @@ SELECT employee_id,md5('new')::uuid,auth_version,repeat('b',64),repeat('c',64),r
 INSERT INTO app.image_quality(employee_id,task_id) VALUES (101,md5('new')::uuid);
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -448,6 +455,7 @@ echo 'PASS v10 订单升级、v11 中断回滚、重入、历史任务和降级�
 query_db <<'SQL'
 ALTER TABLE app.image_reference ENABLE ROW LEVEL SECURITY;
 SQL
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -490,6 +498,7 @@ SELECT employee_id,md5('v12')::uuid,auth_version,repeat('f',64),repeat('c',64),r
     'gpt-image-2.6',20,20,20,'合成本地任务',10,96541,repeat(md5('96541'),2),20
 FROM app.employee_binding WHERE employee_id=101;
 SQL
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
@@ -550,6 +559,7 @@ query_db <<'SQL'
 ALTER TABLE app.image_attempt ENABLE TRIGGER image_attempt_engine_guard;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 query_db <<'SQL'
 INSERT INTO app.memory_event(employee_id,event_key,session_key)
@@ -624,6 +634,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=step_no,output_tokens=0
     WHERE employee_id=101 AND event_key IN (repeat('8',64),repeat('9',64)) AND status_code=10;
 CREATE TABLE public.team_before AS SELECT * FROM app.chat_usage;
 SQL
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
 query_db <<'SQL'
 DO $$ BEGIN
@@ -642,3 +653,81 @@ DO $$ BEGIN
 END $$;
 SQL
 echo 'PASS v16 在途拦截、冲突回滚、批次保护偏差、双连接混批拒绝与带终态账本回退重装'
+
+# v17 升级和回退均核对在途请求。旧读端无法解释新事件，写入后不得回退。
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
+query_db <<'SQL'
+INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code) VALUES(101,repeat('7',64),1,160);
+INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+    VALUES(101,repeat('7',64),'deepseek-flash',20,10,2);
+SQL
+if run_sql /opt/pilot/db/rollback-agent-team.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v16 回退' >&2
+  exit 1
+fi
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v17 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>16 OR
+       (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1
+    THEN RAISE EXCEPTION '在途中断后版本或用量不符'; END IF;
+END $$;
+UPDATE app.chat_usage SET status_code=20,input_tokens=4,output_tokens=2
+    WHERE employee_id=101 AND event_key=repeat('7',64) AND step_no=2;
+CREATE TABLE public.events_before AS SELECT * FROM app.agent_step_event;
+CREATE TABLE public.usage_before AS SELECT * FROM app.chat_usage;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>16
+       OR EXISTS(TABLE public.events_before EXCEPT TABLE app.agent_step_event)
+       OR EXISTS(TABLE app.agent_step_event EXCEPT TABLE public.events_before)
+       OR EXISTS(TABLE public.usage_before EXCEPT TABLE app.chat_usage)
+       OR EXISTS(TABLE app.chat_usage EXCEPT TABLE public.usage_before)
+    THEN RAISE EXCEPTION 'v17 升降级改写了原记录'; END IF;
+    BEGIN
+        INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code) VALUES(101,repeat('7',64),2,250);
+        RAISE EXCEPTION '回退后仍能写入新事件';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+CREATE TABLE public.annotation AS SELECT col_description(attrelid,attnum) AS original
+    FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attname='kind_code';
+COMMENT ON COLUMN app.agent_step_event.kind_code IS '170=错误的注释';
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '未发现 v17 事件注释偏差' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    EXECUTE format('COMMENT ON COLUMN app.agent_step_event.kind_code IS %L',(SELECT original FROM public.annotation));
+END $$;
+INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code) VALUES(101,repeat('7',64),2,250);
+SQL
+run_sql /opt/pilot/db/migrate.sql
+if run_sql /opt/pilot/db/rollback-agent-diagnostics.sql >/dev/null 2>&1; then
+  echo '已有新事件仍允许退回 v16' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>17 OR
+       (SELECT count(*) FROM app.agent_step_event WHERE kind_code=250)<>1
+    THEN RAISE EXCEPTION '回退失败后版本或新事件不符'; END IF;
+END $$;
+ALTER TABLE app.agent_step_event DROP CONSTRAINT ck_agent_step_kind;
+ALTER TABLE app.agent_step_event ADD CONSTRAINT ck_agent_step_kind CHECK(kind_code > 0);
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '未发现 v17 事件约束偏差' >&2
+  exit 1
+fi
+echo 'PASS v17 带数据升级与回退、在途拦截、旧记录核对、新事件阻止降级及注释和约束偏差识别'

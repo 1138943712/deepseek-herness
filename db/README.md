@@ -94,7 +94,7 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 
 [增量迁移 8](./migrations/008-image-template.sql) 为 `app.reserve_image` 增加第八个参数 `p_template_version`。七参数调用仍记录版本 1。版本 2 仅用于模拟或本人自助文生图。提交权、额度、原单、模板版本和审计在同一事务登记。历史任务保留原版本，应用角色不能直接修改它。升级时先备份，确认业务空闲，运行 `docker compose run --rm --no-deps migrate`，再启动新版入口和工作区。
 
-备份和隔离恢复可识别 v5 至 v16，旧快照须满足新增数据保护条件。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
+备份和隔离恢复可识别 v5 至 v17，旧快照须满足新增数据保护条件。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
 
 ## 无回执任务的人工核对
 
@@ -152,3 +152,20 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 升级及回退前停止写入、备份并核实没有待核实请求（`chat_usage.status_code=10`）和待执行、已登记或待交付任务（`agent_run.stage_code IN (10,20,30)`）。执行 `docker compose run --rm --no-deps migrate` 应用迁移。脚本在事务内锁表并复查在途记录，锁等待上限 5 秒，语句上限 30 秒。已安装 v16 时重入只核对定义，不重建索引。比对 v15 恢复点时仅忽略新增的迁移版本行，已结束的用量和历史任务仍逐表核对。
 
 如需退回 v15，先停用协作新写入，确认仍有兼容的历史进度读取端。在相同停写条件下用 [v16 回退脚本](./rollback-agent-team.sql) 恢复原索引和约束，保留已结算账本。旧读端无法识别协作进度时保留兼容读端并向前修复。使用 `sh scripts/test-image-db.sh` 在断网临时 PostgreSQL 18 中演练[并行登记及隔离](../tests/database/agent-team.sql)、升级中断、跨连接冲突、回退保护及重装。
+
+## v17 协作诊断
+
+[诊断迁移](./migrations/017-agent-diagnostics.sql)在原 `app.agent_step_event.kind_code` 上增加九个数字码，保留 10 至 160 原义。步骤记录只追加事件、可选工具码和耗时。员工端无权读取这张表，管理端按上海自然日读取七日脱敏聚合。
+
+| 编码 | 含义 |
+| --- | --- |
+| 170、180 | 工具回执结构异常、非空参数 |
+| 190、200、210 | 重复调用、多项调用、工具不匹配 |
+| 220、230 | 分派不完整、结构化答复异常 |
+| 240、250 | 自主协作、本地完成 |
+
+管理页单列协作异常明细。同一步可以同时出现具体错误与待核实状态，不能将两项相加作为失败请求数。模型调用量、输入和输出仍只从 `app.chat_usage` 统计。模板 29 是协作决策，按串行步骤登记，保留原有并行约束。纯本地结果使用步骤 1 记录事件，无须伪造模型用量。
+
+升级前停写，备份并核实没有在途请求和待交付任务。部署识别新码的读端后执行 `docker compose run --rm --no-deps migrate`，核对原有 24 表摘要及管理页，再开放新版写入。锁等待上限 5 秒，语句上限 30 秒。重入核对枚举、注释和字段定义。与 v16 恢复点比较时仅排除新增的迁移版本行。
+
+需要退回 v16 时停写、备份、核对在途状态，再执行[诊断回退脚本](./rollback-agent-diagnostics.sql)。已记录新事件或已有模板 29 的用量时禁止降级，保留 v17 和兼容读端并向前修复，不删除历史账本。运行 `sh scripts/test-image-db.sh` 在断网临时库演练[事件隔离](../tests/database/agent-diagnostics.sql)、带数据升级和降级保护。

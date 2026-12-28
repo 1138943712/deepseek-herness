@@ -16,6 +16,11 @@ try {
   page.on('pageerror',error=>unexpected.push(error.message))
   let signedIn=false
   let saved=structuredClone(defaultAgentPolicy)
+  const overview=structuredClone(sampleOverview)
+  overview[0].events.push({kind:170,tool:80,count:3,avgMs:null},{kind:180,tool:null,count:2,avgMs:null},
+    {kind:240,tool:null,count:4,avgMs:null},{kind:250,tool:null,count:1,avgMs:null})
+  overview[1].events.push({kind:250,tool:null,count:2,avgMs:null})
+  overview[2].events.push({kind:230,tool:null,count:1,avgMs:null})
   let badOverview=false
   let writes=0
   let dropReply=false
@@ -40,7 +45,7 @@ try {
           signedIn=false
           return success(null)
         }
-        if (pathname===agentOverviewPath && method==='GET') return success(badOverview?{}:sampleOverview)
+        if (pathname===agentOverviewPath && method==='GET') return success(badOverview?{}:overview)
         if (pathname===agentPolicyPath && method==='GET') return success(saved)
         if (pathname===agentPolicyPath && method==='PATCH') {
           writes++
@@ -71,8 +76,18 @@ try {
   assert.match(await page.locator('#dashboard').innerText(),/75.0%/)
   assert.match(await page.locator('#dashboard').innerText(),/83.3%/)
   assert.match(await page.locator('#dashboard').innerText(),/340 \/ 0/)
+  const details=page.getByRole('table',{name:'协作异常明细'})
+  assert.match(await details.innerText(),/工具回执结构异常\s+查找重复\s+3/u)
+  assert.match(await details.innerText(),/非空参数\s+—\s+2/u)
+  assert.match(await page.locator('#dashboard').innerText(),/自主协作 4 次 · 本地完成 1 次/u)
+  assert.doesNotMatch(await page.getByRole('table',{name:'异常汇总'}).innerText(),/非空参数|自主协作|本地完成/u)
   await page.getByLabel('查看日期').selectOption({index:1})
   await page.getByText('当日暂无异常记录。').waitFor()
+  assert.equal(await details.count(),0)
+  assert.match(await page.locator('#dashboard').innerText(),/自主协作 0 次 · 本地完成 2 次/u)
+  await page.getByLabel('查看日期').selectOption({index:2})
+  assert.match(await details.innerText(),/结构化答复异常/u)
+  assert.doesNotMatch(await page.locator('#dashboard').innerText(),/当日暂无异常记录/u)
   badOverview=true
   await page.locator('#refresh').click()
   await page.getByText(/统计暂不可用/).waitFor()

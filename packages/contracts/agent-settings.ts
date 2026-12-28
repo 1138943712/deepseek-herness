@@ -28,6 +28,8 @@ export const agentStepCodes = {
   tool:10, correction:20, replan:30, retry:40, invalid_arguments:50, forbidden:60,
   timeout:70, unconfirmed:80, unavailable:90, invalid_output:100, loop:110, budget:120,
   missing_context:130, cancelled:140, stale:150, model:160,
+  malformed_call:170, nonempty_args:180, duplicate_call:190, multiple_calls:200,
+  wrong_tool:210, bad_assignment:220, bad_reply:230, auto_team:240, local_result:250,
 } as const
 export type AgentStepKind = keyof typeof agentStepCodes
 export const agentToolLabels:Record<number,string> = {
@@ -38,10 +40,14 @@ export const agentStepLabels:Record<number,string> = {
   10:'工具完成',20:'纠错',30:'重新规划',40:'只读重试',50:'参数异常',60:'权限拒绝',70:'超时',
   80:'待核实',90:'服务不可用',100:'输出异常',110:'重复调用',120:'预算耗尽',130:'缺少上下文',
   140:'已取消',150:'版本失效',160:'模型完成',
+  170:'工具回执结构异常',180:'非空参数',190:'重复调用',200:'多项调用',210:'工具不匹配',
+  220:'分派不完整',230:'结构化答复异常',240:'自主协作',250:'本地完成',
 }
 export const agentPolicyRegistry = {
   step:{field:'app.agent_step_event.kind_code',codes:agentStepCodes,labels:agentStepLabels,
-    defaultValue:undefined,nullMeaning:undefined,introducedIn:15,deprecatedIn:null},
+    defaultValue:undefined,nullMeaning:undefined,introducedIn:15,deprecatedIn:null,
+    addedIn17:['malformed_call','nonempty_args','duplicate_call','multiple_calls','wrong_tool',
+      'bad_assignment','bad_reply','auto_team','local_result'] as const satisfies readonly AgentStepKind[]},
   tool:{field:'app.agent_step_event.tool_code',codes:agentToolCodes,labels:agentToolLabels,
     defaultValue:null,nullMeaning:'无关联工具',introducedIn:15,deprecatedIn:null},
   disabled:{field:'app.agent_policy.disabled_tools',codes:agentToolCodes,labels:agentToolLabels,
@@ -122,7 +128,7 @@ export function isAgentOverview(data:unknown):data is AgentDay[] {
         !optional(row.inputTokens) || !optional(row.outputTokens) || !count(row.unknownTokens) ||
         row.delivered+row.pending+row.unconfirmed>row.tasks || row.resumed>row.tasks ||
         row.recovered>Math.min(row.resumed,row.delivered) || row.completed+row.pendingSteps>row.steps ||
-        row.unknownTokens>row.steps || !Array.isArray(row.events) || row.events.length>208) return false
+        row.unknownTokens>row.steps || !Array.isArray(row.events) || row.events.length>25*13) return false
     const date=Date.parse(row.day)
     if (!Number.isFinite(date) || (prev!==Infinity && prev-date!==86400000)) return false
     prev=date
