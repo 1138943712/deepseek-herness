@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=14)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=12)
@@ -399,6 +401,32 @@ DO $$ BEGIN
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
            AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>3
     THEN RAISE EXCEPTION 'Agent 配置、审计或独立管理角色权限不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=14) AS add_agent_runs \gset
+\if :add_agent_runs
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/014-agent-recovery.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM app.schema_migration WHERE version_no=14)
+       OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='app.agent_run'::regclass
+          AND relowner='pilot_owner'::regrole AND relrowsecurity)
+       OR NOT EXISTS(SELECT 1 FROM pg_policy WHERE polrelid='app.agent_run'::regclass
+          AND polname='agent_owner' AND polqual IS NOT NULL AND polwithcheck IS NOT NULL)
+       OR NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='app.agent_run'::regclass
+          AND conname='fk_agent_run_event' AND convalidated AND confrelid='app.memory_event'::regclass)
+       OR (SELECT count(*) FROM pg_trigger WHERE tgenabled='O' AND NOT tgisinternal
+          AND tgfoid='app.invalidate_agent_runs()'::regprocedure AND tgname IN
+          ('agent_binding_changed','agent_memory_added','agent_memory_removed','agent_memory_changed'))<>4
+       OR has_function_privilege('pilot_app','app.invalidate_agent_runs()','EXECUTE')
+       OR has_any_column_privilege('pilot_worker','app.agent_run','SELECT,INSERT,UPDATE')
+       OR has_column_privilege('pilot_app','app.agent_run','auth_version','UPDATE')
+       OR has_table_privilege('pilot_app','app.agent_run','DELETE,TRUNCATE')
+       OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.agent_run'::regclass AND attnum>0
+          AND NOT attisdropped AND NULLIF(btrim(col_description(attrelid,attnum)), '') IS NULL)
+    THEN RAISE EXCEPTION 'Agent 断点、员工隔离、撤权清理或恢复权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

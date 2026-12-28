@@ -72,22 +72,25 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  check(state==='1,2,3,4,5,6,7,8,9,10,11,12,13|t|t|t|t|t|4|t' &&
+  const v14=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14|t|t|t|t|t|4|t'
+  check((v14 || state==='1,2,3,4,5,6,7,8,9,10,11,12,13|t|t|t|t|t|4|t') &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
     '迁移历史或业务对象不匹配')
-  return 13
+  if(v14)check(sql(prefix,"SELECT to_regclass('app.agent_run') IS NOT NULL")==='t','缺少 Agent 断点表')
+  return v14 ? 14 : 13
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8,9,10,11,12,13].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8,9,10,11,12,13,14].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
   if(version>=6)tables.push('chat_usage')
   if(version>=11)tables.push('image_reference','image_quality')
+  if(version>=14)tables.push('agent_run')
   if(version>=13)tables.push('agent_settings','agent_admin_audit')
   // 与旧恢复点比较时，仅省略旧数据升级后补入的默认值，保留新增步骤和自助请求。
   const statements=tables.map(table=>{
@@ -113,6 +116,10 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<14 && version>=14) {
+    check(result.agent_run.count===0,'已有 Agent 执行记录，请使用新恢复点')
+    delete result.agent_run
+  }
   if(target<13 && version>=13) {
     check(result.agent_admin_audit.count===0 && result.agent_settings.count===1 &&
       sql(prefix,'SELECT recovery_hours=24 AND config_version=1 FROM app.agent_settings WHERE singleton=1')==='t',
@@ -135,6 +142,7 @@ export function idle(prefix:string[]) {
   const version=databaseVersion(prefix)
   const status=sql(prefix,`SELECT current_setting('server_version_num')::int/10000=18
     ${version>=6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
+    ${version>=14?'AND NOT EXISTS(SELECT FROM app.agent_run WHERE stage_code IN (10,20))':''}
     ${version>=11?'AND NOT EXISTS(SELECT FROM app.image_quality WHERE status_code IN (10,20))':''}
     AND (SELECT count(*) FROM app.employee_binding WHERE (employee_id,slot_code) IN ((101,10),(102,20)))=2
     AND NOT EXISTS(SELECT FROM app.image_task t WHERE stage_code<>50
