@@ -75,6 +75,8 @@ test('复核成稿时单独给出正文范围，合计和数字结论不能被�
       const {messages,tool_choice}=JSON.parse(String(init?.body))
       assert.equal(tool_choice,'none')
       assert.match(messages[0].content,/draft 加 facts/u)
+      const example=messages[0].content.split('\n').find((line:string)=>line.startsWith('{'))
+      assert.deepEqual(JSON.parse(example),{...statuses,answer:''})
       assert.doesNotMatch(messages[0].content,/小书屋|450元/u)
       const {bodyRange,bodyTarget,facts,localCheck}=JSON.parse(messages[1].content)
       assert.equal(bodyRange[0]+facts.length,160)

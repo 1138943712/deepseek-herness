@@ -46,9 +46,10 @@ function combinedInstructions(count:number,guidance:string) {
     '对照 question 和 numbered，逐项检查 draft 加 facts 的整体答复。facts 由服务端核算并自动附上，导语无须重述。指出不可行或给出成立条件也能满足要求。',
     '只返回以下五个键的 JSON。每个条款编号仅归入一个数组，不能漏号。全部满足请照抄下例，answer 为空串。',
     sample,
-    '有 localCheck 或内容错误时写入 fixed，其他编号留在 ok，answer 只写改好的完整导语，不能包含核算段。无法可靠回答才把对应编号放到 unknown 或 conflict，不改写，answer 留空。',
+    '修订时将有关编号从 ok 移到 fixed，answer 仅写修改后的完整导语，不写核算段。存在 localCheck 必须处理。确实无法回答才移到 unknown 或 conflict，不改写，answer 空串。',
+    '只核对用户要求。核算结果为不可行时，准确解释不足即满足要求。不得因此建议放宽条件。',
     '仅改写导语时使用以下规则。'+guidance,
-  ].join('\\n')
+  ].join('\n')
 }
 
 // 先验证分组是条款全集的不重叠划分，再复用原有逐项判定，不从模型照搬通过结论。
