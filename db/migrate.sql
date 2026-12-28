@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=16)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=15))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=15)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=14))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=14)
@@ -296,7 +298,8 @@ DO $$ BEGIN
            AND indrelid='app.chat_usage'::regclass AND indisunique AND indisvalid AND indnkeyatts=2
            AND pg_get_indexdef(indexrelid,1,false)='employee_id'
            AND pg_get_indexdef(indexrelid,2,false)='event_key'
-           AND pg_get_expr(indpred,indrelid)='(status_code = 10)')
+           AND (EXISTS(SELECT FROM app.schema_migration WHERE version_no=16)
+                OR pg_get_expr(indpred,indrelid)='(status_code = 10)'))
     THEN RAISE EXCEPTION '对话请求步骤、主键或单笔待核实保护不匹配'; END IF;
 END $$;
 
@@ -469,6 +472,34 @@ DO $$ BEGIN
            AND has_function_privilege('pilot_app',oid,'EXECUTE')=(proname='agent_runtime_policy')
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>4
     THEN RAISE EXCEPTION 'Agent 策略、步骤、员工访问或管理汇总权限不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=16) AS add_agent_team \gset
+\if :add_agent_team
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/016-agent-team.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=16)
+       OR NOT EXISTS(SELECT FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
+           AND indrelid='app.chat_usage'::regclass AND indisunique AND indisvalid AND indnkeyatts=2
+           AND pg_get_indexdef(indexrelid,1,false)='employee_id'
+           AND pg_get_indexdef(indexrelid,2,false)='event_key'
+           AND pg_get_expr(indpred,indrelid)='((status_code = 10) AND (template_version <> ALL (ARRAY[22, 23, 24, 26, 27])))'
+           AND obj_description(indexrelid,'pg_class') IS NOT NULL)
+       OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND conname='ck_chat_usage_team_step' AND convalidated AND obj_description(oid,'pg_constraint') IS NOT NULL
+           AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
+             '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN (step_no = 1) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')
+       OR NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='app.chat_usage'::regclass
+           AND tgenabled='O' AND tgname='chat_batch_guard' AND tgfoid='app.guard_chat_batch()'::regprocedure
+           AND pg_get_triggerdef(oid)='CREATE TRIGGER chat_batch_guard AFTER INSERT ON app.chat_usage FOR EACH ROW WHEN ((new.status_code = 10)) EXECUTE FUNCTION app.guard_chat_batch()')
+       OR NOT EXISTS(SELECT FROM pg_proc WHERE oid='app.guard_chat_batch()'::regprocedure
+           AND proowner='pilot_owner'::regrole AND NOT prosecdef
+           AND NOT has_function_privilege('pilot_app',oid,'EXECUTE')
+           AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))
+    THEN RAISE EXCEPTION '协作登记、并行步骤或批次隔离保护不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

@@ -23,7 +23,7 @@ done
 pg=$(docker compose config --images db)
 network=$(docker network create --internal "pilot-test-$(basename "$work")")
 start_cluster() {
-  cluster=$(docker run -d --rm --network "$network" --network-alias db \
+  cluster=$(docker run --pull=never -d --rm --network "$network" --network-alias db \
     --tmpfs /var/lib/postgresql:rw,size=300m -e POSTGRES_DB=pilot -e POSTGRES_PASSWORD_FILE=/run/secrets/db_admin \
     -v "$work:/run/secrets:ro" -v "$PWD/db:/opt/pilot/db:ro" \
     -v "$PWD/tests/database:/opt/pilot/tests/database:ro" "$pg")
@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-agent-team.sql
   run_sql /opt/pilot/db/rollback-agent-policy.sql
   run_sql /opt/pilot/db/rollback-agent-recovery.sql
   run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -173,6 +174,17 @@ register_chat &
 second=$!
 wait "$first"
 wait "$second"
+if run_sql /opt/pilot/db/rollback-agent-team.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v16 回退' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
+       (SELECT count(*) FROM app.schema_migration)<>16 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
+END $$;
+UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
+SQL
 rollback_scope
 if run_sql /opt/pilot/db/rollback-chat-usage.sql >/dev/null 2>&1; then
   echo '已有对话登记仍允许降级' >&2
@@ -183,7 +195,7 @@ rollback_scope
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.schema_migration)<>6 OR
-       (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
+       (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=20 AND input_tokens=55 AND output_tokens=3)<>1 OR
        (SELECT count(*) FROM app.image_attempt)<>1 THEN RAISE EXCEPTION 'v6 重入或并发去重失败'; END IF;
 END $$;
 SELECT 'PASS 带 v5 数据升级冲突回滚、双进程普通对话去重、已有用量阻止降级';
@@ -207,6 +219,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -258,6 +271,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -272,7 +286,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>15 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>16 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -282,6 +296,7 @@ SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本�
 SQL
 
 # v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -289,7 +304,6 @@ run_sql /opt/pilot/db/rollback-image-engine.sql
 run_sql /opt/pilot/db/rollback-image-studio.sql
 run_sql /opt/pilot/db/rollback-chat-steps.sql
 query_db <<'SQL'
-UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
 CREATE TABLE public.chat_before AS SELECT to_jsonb(t) AS original FROM app.chat_usage t;
 CREATE TABLE app.ux_chat_usage_pending(dummy integer);
 SQL
@@ -322,6 +336,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
     WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -349,6 +364,7 @@ echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及
 query_db <<'SQL'
 COMMENT ON COLUMN app.chat_usage.step_no IS '同一原消息内的模型请求序号，从 1 到 12。默认 1，不能为空。历史记录及单次优化使用第 1 步。';
 SQL
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -405,6 +421,7 @@ SELECT employee_id,md5('new')::uuid,auth_version,repeat('b',64),repeat('c',64),r
 INSERT INTO app.image_quality(employee_id,task_id) VALUES (101,md5('new')::uuid);
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -431,6 +448,7 @@ echo 'PASS v10 订单升级、v11 中断回滚、重入、历史任务和降级�
 query_db <<'SQL'
 ALTER TABLE app.image_reference ENABLE ROW LEVEL SECURITY;
 SQL
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -472,6 +490,7 @@ SELECT employee_id,md5('v12')::uuid,auth_version,repeat('f',64),repeat('c',64),r
     'gpt-image-2.6',20,20,20,'合成本地任务',10,96541,repeat(md5('96541'),2),20
 FROM app.employee_binding WHERE employee_id=101;
 SQL
+run_sql /opt/pilot/db/rollback-agent-team.sql
 run_sql /opt/pilot/db/rollback-agent-policy.sql
 run_sql /opt/pilot/db/rollback-agent-recovery.sql
 run_sql /opt/pilot/db/rollback-agent-settings.sql
@@ -525,3 +544,101 @@ if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
   exit 1
 fi
 echo 'PASS v11 历史任务升级、v12 冲突回滚与重入、降级保护、并发领取、旧图拒绝和外发保护偏差识别'
+
+# v15 到 v16。保留已有终态，分别检查在途、同名对象、跨连接混批、回退后再升级。
+query_db <<'SQL'
+ALTER TABLE app.image_attempt ENABLE TRIGGER image_attempt_engine_guard;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-team.sql
+query_db <<'SQL'
+INSERT INTO app.memory_event(employee_id,event_key,session_key)
+    SELECT 101,repeat(c,64),repeat('0',64) FROM unnest(ARRAY['7','8','9']) c;
+INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code)
+    VALUES (101,repeat('7',64),'deepseek-flash',20,10);
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v16 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+UPDATE app.chat_usage SET status_code=20,input_tokens=4,output_tokens=0
+    WHERE employee_id=101 AND event_key=repeat('7',64) AND status_code=10;
+CREATE FUNCTION app.guard_chat_batch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '同名函数未阻止 v16 升级' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>15 OR
+       NOT EXISTS(SELECT FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
+          AND pg_get_expr(indpred,indrelid)='(status_code = 10)') OR
+       EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass AND conname='ck_chat_usage_team_step')
+    THEN RAISE EXCEPTION '中断未完整恢复 v15'; END IF;
+END $$;
+DROP FUNCTION app.guard_chat_batch();
+SQL
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+ALTER TABLE app.chat_usage DISABLE TRIGGER chat_batch_guard;
+SQL
+if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+  echo '未发现 v16 混批保护被关闭' >&2
+  exit 1
+fi
+query_db <<'SQL'
+ALTER TABLE app.chat_usage ENABLE TRIGGER chat_batch_guard;
+SQL
+register_batch() {
+  query_db <<SQL
+BEGIN;
+SET LOCAL ROLE pilot_app;
+SET LOCAL app.employee_id='101';
+DO \$\$ BEGIN
+    INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+        SELECT 101,repeat('8',64),'deepseek-flash',v,10,s FROM (VALUES $1) job(v,s) ON CONFLICT DO NOTHING;
+    PERFORM pg_sleep(0.3);
+EXCEPTION WHEN check_violation THEN NULL;
+END \$\$;
+COMMIT;
+SQL
+}
+register_batch '(22,2),(24,3)' &
+first=$!
+register_batch '(25,4)' &
+second=$!
+wait "$first"
+wait "$second"
+query_db <<'SQL'
+DO $$ DECLARE registered integer[]; BEGIN
+    SELECT array_agg(template_version ORDER BY step_no) INTO registered FROM app.chat_usage
+        WHERE employee_id=101 AND event_key=repeat('8',64) AND status_code=10;
+    IF registered IS DISTINCT FROM ARRAY[22,24] AND registered IS DISTINCT FROM ARRAY[25]
+    THEN RAISE EXCEPTION '并行清单与串行复核混登或部分提交'; END IF;
+END $$;
+INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+    VALUES (101,repeat('9',64),'deepseek-flash',26,10,1),(101,repeat('9',64),'deepseek-flash',27,10,2);
+UPDATE app.chat_usage SET status_code=20,input_tokens=step_no,output_tokens=0
+    WHERE employee_id=101 AND event_key IN (repeat('8',64),repeat('9',64)) AND status_code=10;
+CREATE TABLE public.team_before AS SELECT * FROM app.chat_usage;
+SQL
+run_sql /opt/pilot/db/rollback-agent-team.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>15 OR to_regprocedure('app.guard_chat_batch()') IS NOT NULL
+       OR EXISTS(TABLE public.team_before EXCEPT TABLE app.chat_usage)
+       OR EXISTS(TABLE app.chat_usage EXCEPT TABLE public.team_before)
+    THEN RAISE EXCEPTION '退回 v15 时丢失历史用量或遗留触发器'; END IF;
+END $$;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF EXISTS(TABLE public.team_before EXCEPT TABLE app.chat_usage)
+       OR EXISTS(TABLE app.chat_usage EXCEPT TABLE public.team_before)
+    THEN RAISE EXCEPTION '重装 v16 时已结算用量变更'; END IF;
+END $$;
+SQL
+echo 'PASS v16 在途拦截、冲突回滚、批次保护偏差、双连接混批拒绝与带终态账本回退重装'
