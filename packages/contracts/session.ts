@@ -35,4 +35,5 @@ export interface SessionData {
   csrf: string
   username: string | null
   liveChat?: boolean
+  canManageAgent?: boolean
 }

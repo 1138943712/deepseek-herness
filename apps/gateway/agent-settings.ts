@@ -1,0 +1,125 @@
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Pool } from 'pg'
+import { agentSettingsPath, isAgentSettings, type AgentSettings } from '../../packages/contracts/agent-settings.ts'
+import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
+import { authPaths, type SessionData } from '../../packages/contracts/session.ts'
+import { challenge, cookie, expireCookie, lifetime, sid, verifyPassword } from './auth.ts'
+import { reply } from './http.ts'
+import { readInput } from './memory-api.ts'
+import { Rejected } from './store.ts'
+
+/** 该数据库角色无表权限，无员工绑定。仅能读策略、保存并审计、追加认证审计。 */
+export function adminStore() {
+  const record = readFileSync('/run/secrets/login_admin','utf8').trim()
+  if (record === 'disabled') return
+  if (!/^[0-9a-f]{32}\.[0-9a-f]{128}$/u.test(record)) throw Error('管理员登录配置异常')
+  const pool = new Pool({
+    host:'db', port:5432, database:'pilot', user:'pilot_agent_admin', max:2,
+    password:readFileSync('/run/secrets/db_agent_admin','utf8').trim(),
+    connectionTimeoutMillis:5000, statement_timeout:5000, lock_timeout:2500,
+  })
+  pool.on('error', () => console.error('管理配置数据库连接异常'))
+  function parse(row:unknown) {
+    if (!isAgentSettings(row)) throw Error('管理配置异常')
+    return row
+  }
+  const fields = 'SELECT recovery_hours AS "recoveryHours",config_version AS "configVersion" FROM app.'
+  return {
+    verify: (password:string) => verifyPassword(password,record),
+    async audit(id:string,action:number,outcome:number,reason:number|null) {
+      await pool.query('SELECT app.agent_admin_event($1,$2,$3,$4)',[id,action,outcome,reason])
+    },
+    async read() {
+      const result = await pool.query(fields + 'agent_setting_snapshot()')
+      return parse(result.rows[0])
+    },
+    async save(id:string,value:AgentSettings) {
+      const result = await pool.query(fields + 'agent_setting_save($1,$2,$3)',[id,value.recoveryHours,value.configVersion])
+      // 旧版本返回空集，拒绝记录已在数据库事务内提交。
+      return result.rowCount ? parse(result.rows[0]) : undefined
+    },
+    close: () => pool.end(),
+  }
+}
+export type AdminStore = NonNullable<ReturnType<typeof adminStore>>
+interface AdminSession { id:string; csrf:string; expires:number; lastUsed:number }
+const idle = 30 * 60_000
+const token = () => randomBytes(32).toString('base64url')
+
+/** 只在本机监听器构造。会话从不进入员工路由表，无 WebSocket 及上游访问路径。 */
+export function adminSessions(store:AdminStore) {
+  const sessions = new Map<string,AdminSession>()
+  const attempts:number[] = []
+  let signingIn = false
+  function valid(session:AdminSession) {
+    if (sessions.get(session.id) !== session) return false
+    if (Date.now()<Math.min(session.expires,session.lastUsed+idle)) return true
+    sessions.delete(session.id)
+    return false
+  }
+  function current(req:IncomingMessage) {
+    const session = sessions.get(cookie(req,sid))
+    return session && valid(session) ? session : undefined
+  }
+  function sweep() {
+    for (const session of sessions.values()) valid(session)
+  }
+  async function login(password:string,res:ServerResponse,id:string) {
+    const now = Date.now()
+    while (attempts.length && attempts[0]<=now-60_000) attempts.shift()
+    if (signingIn || attempts.length>=6) {
+      await store.audit(id,AuditAction.Login,AuditOutcome.Denied,Reason.TooFrequent)
+      throw new Rejected(Reason.TooFrequent)
+    }
+    attempts.push(now)
+    signingIn = true
+    try {
+      if (!await store.verify(password)) {
+        await store.audit(id,AuditAction.Login,AuditOutcome.Denied,Reason.Unauthenticated)
+        throw new Rejected()
+      }
+      await store.audit(id,AuditAction.Login,AuditOutcome.Success,null)
+      if (res.destroyed) return
+      const session:AdminSession = {id:token(),csrf:token(),expires:now+lifetime,lastUsed:now}
+      sessions.set(session.id,session)
+      res.setHeader('Set-Cookie',[sid+'='+session.id+'; HttpOnly; Path=/; SameSite=Strict',expireCookie(challenge)])
+      reply(res,null,'登录成功')
+    } finally { signingIn = false }
+  }
+  async function handle(req:IncomingMessage,res:ServerResponse,url:URL,id:string,session:AdminSession) {
+    if (url.pathname===authPaths.session && req.method==='GET') {
+      const data:SessionData = {username:'admin',csrf:session.csrf,canManageAgent:true}
+      return reply(res,data,'已检查登录状态')
+    }
+    const closing = url.pathname===authPaths.logout && req.method==='POST'
+    try {
+      if (url.pathname!==agentSettingsPath && !closing) throw new Rejected(Reason.Forbidden)
+      if (req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
+      if (url.search) throw new Rejected(Reason.InvalidField)
+      if (closing) {
+        if (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)) throw new Rejected(Reason.InvalidField)
+        sessions.delete(session.id)
+        res.setHeader('Set-Cookie',expireCookie(sid))
+        await store.audit(id,AuditAction.Logout,AuditOutcome.Success,null)
+        return reply(res,null,'已退出登录')
+      }
+      if (req.method!=='GET' && req.method!=='PATCH') throw new Rejected(Reason.InvalidField)
+      const change = req.method==='PATCH' ? await readInput(req) : undefined
+      if (req.method==='PATCH' && !isAgentSettings(change)) throw new Rejected(Reason.InvalidField)
+      if (!valid(session)) throw new Rejected()
+      session.lastUsed = Date.now()
+      const result = isAgentSettings(change) ? await store.save(id,change) : await store.read()
+      if (!valid(session)) throw new Rejected()
+      if (!result) return reply(res,null,'配置已更新，请核对最新时长',Reason.StaleVersion)
+      reply(res,result,change?'设置已保存':'查询成功')
+    } catch (error) {
+      const denied = error instanceof Rejected
+      await store.audit(id,closing?AuditAction.Logout:AuditAction.Operations,
+        denied?AuditOutcome.Denied:AuditOutcome.Error,denied?error.code:Reason.Unavailable)
+      throw error
+    }
+  }
+  return {current,sweep,login,handle,close:store.close}
+}

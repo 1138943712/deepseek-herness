@@ -463,6 +463,10 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
       }
       csrf = data.csrf
       if (data.username === null) showLogin(reason)
+      else if (data.canManageAgent === true && data.username === 'admin') {
+        // 管理员独立渲染，不加载员工工作区、缓存或文件。
+        location.replace('/portal')
+      }
       else if (typeof data.liveChat !== 'boolean') throw new Error(invalid)
       else if (identity === null) openWorkspace(data.username, data.liveChat)
     } catch (error) {
