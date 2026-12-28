@@ -4,7 +4,7 @@ import { parseScalar } from './task-input-rows.ts'
 const integer=String.raw`(?:\d{1,18}|[零一二三四五六七八九十百千两]{1,8})`
 const numeral=String.raw`(?:\d{1,18}(?:\.\d{1,8})?|[零一二三四五六七八九十百千两]{1,8})`
 const digit='[0-9零一二三四五六七八九两]'
-const currency=new RegExp('(?<![.0-9-])(?:('+numeral+')元|¥('+numeral+')(?:元)?)'+
+export const currency=new RegExp('(?<![.0-9-])(?:('+numeral+')元|¥('+numeral+')(?:元)?)'+
   '(?:('+digit+')角)?(?:零?('+digit+')分(?!钟|组|场))?|(?<![.0-9-])('+digit+')角(?:('+digit+')分)?','gu')
 
 function visible(text:string) {
@@ -18,7 +18,7 @@ function compact(text:string) {
     .replace(/[壹贰叁肆伍陆柒捌玖拾佰仟圆]/gu,c=>'一二三四五六七八九十百千元'['壹贰叁肆伍陆柒捌玖拾佰仟圆'.indexOf(c)])
 }
 
-function unquoted(question:string) {
+export function unquoted(question:string) {
   return compact(visible(question).replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu,''))
 }
 
@@ -63,7 +63,7 @@ export function lengthRule(question:string):{min:number;max:number}|undefined {
 }
 
 // 人民币统一换成八位定点元。角分各只取一位，避免把“20分钟”拼进上一笔金额。
-function yuan(match:RegExpExecArray) {
+export function yuan(match:RegExpExecArray) {
   const [,units,symbol,jiao,fen,onlyJiao,onlyFen]=match
   const whole=parseScalar(units??symbol??'0')
   const tenths=parseScalar(jiao??onlyJiao??'0')
@@ -72,7 +72,7 @@ function yuan(match:RegExpExecArray) {
   return amount(whole.quantity)+amount(tenths.quantity)/10n+amount(cents.quantity)/100n
 }
 
-function requirements(source:string) {
+export function requirements(source:string) {
   const itemCount=new RegExp('('+integer+')(?:项|笔)(?:具体|预算)?(?:开支|支出|费用|花费|成本|预算|明细)','u')
   const pieces=source.split(/[,;。!?\n]/u)
   let ceiling:bigint|undefined
