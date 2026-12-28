@@ -73,28 +73,35 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
   const v14=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14|t|t|t|t|t|4|t'
-  check((v14 || state==='1,2,3,4,5,6,7,8,9,10,11,12,13|t|t|t|t|t|4|t') &&
+  const v15=state==='1,2,3,4,5,6,7,8,9,10,11,12,13,14,15|t|t|t|t|t|4|t'
+  check((v15 || v14 || state==='1,2,3,4,5,6,7,8,9,10,11,12,13|t|t|t|t|t|4|t') &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
     '迁移历史或业务对象不匹配')
-  if(v14)check(sql(prefix,"SELECT to_regclass('app.agent_run') IS NOT NULL")==='t','缺少 Agent 断点表')
-  return v14 ? 14 : 13
+  if(v15 || v14)check(sql(prefix,"SELECT to_regclass('app.agent_run') IS NOT NULL")==='t','缺少 Agent 断点表')
+  if(v15)check(sql(prefix,`SELECT to_regclass('app.agent_policy') IS NOT NULL AND to_regclass('app.agent_step_event') IS NOT NULL
+    AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_run'::regclass AND attname='task_sources' AND NOT attisdropped)`)==='t',
+    '缺少 Agent 策略、步骤事件或任务来源')
+  return v15 ? 15 : v14 ? 14 : 13
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8,9,10,11,12,13,14].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8,9,10,11,12,13,14,15].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
   if(version>=6)tables.push('chat_usage')
   if(version>=11)tables.push('image_reference','image_quality')
   if(version>=14)tables.push('agent_run')
+  if(version>=15)tables.push('agent_policy','agent_step_event')
   if(version>=13)tables.push('agent_settings','agent_admin_audit')
   // 与旧恢复点比较时，仅省略旧数据升级后补入的默认值，保留新增步骤和自助请求。
   const statements=tables.map(table=>{
     let row='to_jsonb(t)'
+    if(table==='agent_run' && version>=15 && target<15)
+      row="CASE WHEN t.task_sources IS NULL THEN to_jsonb(t)-'task_sources' ELSE to_jsonb(t) END"
     if(table==='chat_usage' && version>=10 && target<10)
       row="CASE WHEN t.step_no=1 THEN to_jsonb(t)-'step_no' ELSE to_jsonb(t) END"
     if(table==='image_task' && version>=9 && target<9)
@@ -116,6 +123,15 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<15 && version>=15) {
+    check(result.agent_step_event.count===0 && result.agent_policy.count===1 &&
+      sql(prefix,`SELECT max_steps=8 AND budget_ms=90000 AND request_timeout_ms=45000 AND max_tokens=4096 AND
+        max_corrections=1 AND max_replans=2 AND read_retries=2 AND memory_enabled AND disabled_tools='{}' AND
+        config_version=(SELECT config_version FROM app.agent_settings) AND NOT EXISTS(SELECT FROM app.agent_run WHERE task_sources IS NOT NULL)
+        FROM app.agent_policy`)==='t','已有新策略、任务来源或步骤记录，禁止使用早于 v15 的快照恢复')
+    delete result.agent_policy
+    delete result.agent_step_event
+  }
   if(target<14 && version>=14) {
     check(result.agent_run.count===0,'已有 Agent 执行记录，请使用新恢复点')
     delete result.agent_run

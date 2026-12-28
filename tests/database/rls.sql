@@ -50,7 +50,8 @@ BEGIN
         THEN RAISE EXCEPTION '缺少表或列的注释 %.%', col.relname,col.attname; END IF;
         IF col.attname LIKE '%\_code' ESCAPE '\' THEN
             IF col.atttypid NOT IN ('smallint'::regtype,'integer'::regtype)
-                OR col.attnotnull <> (col.attname NOT IN ('reason_code','result_code','failure_code','request_scope_code'))
+                OR col.attnotnull <> (col.attname NOT IN ('reason_code','result_code','failure_code','request_scope_code')
+                    AND (col.relname,col.attname)<>('agent_step_event','tool_code'))
                 OR col.default_expr IS DISTINCT FROM (CASE WHEN (col.relname,col.attname) IN
                     (('image_task','aspect_ratio_code'),('image_task','engine_code'),('image_quality','status_code'))
                     THEN '10' ELSE NULL END)

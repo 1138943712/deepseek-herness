@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=15)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=14))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=14)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=13)
@@ -288,7 +290,8 @@ DO $$ BEGIN
            AND pg_get_constraintdef(oid)='PRIMARY KEY (employee_id, event_key, step_no)')
        OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_step_no' AND convalidated
-           AND pg_get_expr(conbin,conrelid)='((step_no >= 1) AND (step_no <= 5))')
+           AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15)
+             THEN '((step_no >= 1) AND (step_no <= 12))' ELSE '((step_no >= 1) AND (step_no <= 5))' END)
        OR NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
            AND indrelid='app.chat_usage'::regclass AND indisunique AND indisvalid AND indnkeyatts=2
            AND pg_get_indexdef(indexrelid,1,false)='employee_id'
@@ -399,7 +402,8 @@ DO $$ BEGIN
            AND NOT has_function_privilege('pilot_app',oid,'EXECUTE')
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
-           AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>3
+           AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>
+           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15) THEN 6 ELSE 3 END)
     THEN RAISE EXCEPTION 'Agent 配置、审计或独立管理角色权限不匹配'; END IF;
 END $$;
 
@@ -427,6 +431,44 @@ DO $$ BEGIN
        OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.agent_run'::regclass AND attnum>0
           AND NOT attisdropped AND NULLIF(btrim(col_description(attrelid,attnum)), '') IS NULL)
     THEN RAISE EXCEPTION 'Agent 断点、员工隔离、撤权清理或恢复权限不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=15) AS add_agent_policy \gset
+\if :add_agent_policy
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/015-agent-policy.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=15)
+       OR NOT EXISTS(SELECT FROM app.agent_policy p CROSS JOIN app.agent_settings s WHERE p.config_version<=s.config_version)
+       OR (SELECT count(*) FROM pg_class WHERE oid IN ('app.agent_policy'::regclass,'app.agent_step_event'::regclass)
+           AND relowner='pilot_owner'::regrole AND relrowsecurity AND obj_description(oid,'pg_class') IS NOT NULL)<>2
+       OR EXISTS (SELECT FROM pg_attribute WHERE attrelid IN ('app.agent_policy'::regclass,'app.agent_step_event'::regclass)
+          AND attnum>0 AND NOT attisdropped AND NULLIF(btrim(col_description(attrelid,attnum)), '') IS NULL)
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid IN ('app.chat_usage'::regclass,'app.agent_run'::regclass)
+           AND conname IN ('ck_agent_run_step','ck_chat_usage_step_no') AND convalidated
+           AND pg_get_expr(conbin,conrelid)='((step_no >= 1) AND (step_no <= 12))')<>2
+       OR NOT has_column_privilege('pilot_app','app.agent_run','task_sources','UPDATE')
+       OR has_any_column_privilege('pilot_app','app.agent_policy','SELECT,INSERT,UPDATE')
+       OR has_any_column_privilege('pilot_app','app.agent_step_event','SELECT,UPDATE')
+       OR EXISTS (SELECT FROM pg_class c WHERE c.oid IN ('app.agent_policy'::regclass,'app.agent_step_event'::regclass)
+          AND (has_table_privilege('pilot_app',c.oid,'DELETE,TRUNCATE,TRIGGER')
+            OR has_any_column_privilege('pilot_worker',c.oid,'SELECT,INSERT,UPDATE')
+            OR has_any_column_privilege('pilot_agent_admin',c.oid,'SELECT,INSERT,UPDATE')))
+       OR EXISTS (SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attnum>0 AND NOT attisdropped
+          AND has_column_privilege('pilot_app',attrelid,attnum,'INSERT') <>
+             (attname IN ('event_key','step_no','kind_code','tool_code','elapsed_ms')))
+       OR NOT EXISTS(SELECT FROM pg_policy WHERE polrelid='app.agent_step_event'::regclass
+          AND polname='agent_step_append' AND polwithcheck IS NOT NULL AND polcmd='a')
+       OR (SELECT count(*) FROM pg_proc WHERE oid IN ('app.agent_policy_snapshot()'::regprocedure,
+           'app.agent_policy_save(uuid,integer,integer,integer,integer,integer,integer,integer,integer,integer,boolean,smallint[])'::regprocedure,
+           'app.agent_overview()'::regprocedure,'app.agent_runtime_policy()'::regprocedure)
+           AND proowner='pilot_owner'::regrole AND prosecdef
+           AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE')=(proname<>'agent_runtime_policy')
+           AND has_function_privilege('pilot_app',oid,'EXECUTE')=(proname='agent_runtime_policy')
+           AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>4
+    THEN RAISE EXCEPTION 'Agent 策略、步骤、员工访问或管理汇总权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

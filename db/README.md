@@ -94,7 +94,7 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 
 [增量迁移 8](./migrations/008-image-template.sql) 为 `app.reserve_image` 增加第八个参数 `p_template_version`。七参数调用仍记录版本 1。版本 2 仅用于模拟或本人自助文生图。提交权、额度、原单、模板版本和审计在同一事务登记。历史任务保留原版本，应用角色不能直接修改它。升级时先备份，确认业务空闲，运行 `docker compose run --rm --no-deps migrate`，再启动新版入口和工作区。
 
-备份和隔离恢复可识别 v5 至 v14，旧快照须满足新增数据保护条件。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
+备份和隔离恢复可识别 v5 至 v15，旧快照须满足新增数据保护条件。运行 `sh scripts/test-image-db.sh` 检查原订单、双账号隔离、版本约束、并发和回退。切回旧入口并停止写入后，只有全部历史尝试均为版本 1 才能用[回退脚本](./rollback-image-template.sql)退到 v7。已有版本 2 时，保留数据库 v8 或更新版本，旧入口可继续使用七参数函数。
 
 ## 无回执任务的人工核对
 
@@ -131,3 +131,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [v14](./migrations/014-agent-recovery.sql)按员工和事件去重，执行权、步骤、计量和恢复数据必须一致。只接管待执行阶段。已登记且结果不明的步骤只核对原请求。过期、已交付、取消和失效任务清除断点，保留计量和去重记录。工作区凭据参与保护断点，轮换后旧断点无法继续。
 
 停写、核实未决任务并备份后，用 `docker compose run --rm --no-deps migrate` 顺序升级。恢复点对比遇到新执行记录、管理操作或设置变化会拒绝用旧快照覆盖。空执行表可用 [v14 回退脚本](./rollback-agent-recovery.sql)退至 v13，仅在没有管理审计且配置为初始值时才可用 [v13 回退脚本](./rollback-agent-settings.sql)退至 v12。已有数据时保留库并向前修复。隔离验证使用 `sh scripts/test-image-runtime.sh --agent-recovery`。
+
+## v15 执行策略与运行汇总
+
+[v15](./migrations/015-agent-policy.sql) 延续原设置版本、恢复时长和管理审计。每次新策略提交追加版本，旧版时长接口保留其他策略。运行角色仅在员工有效的事务内读取生效配置，可追加事件码、工具码、耗时。管理角色只能调用专用函数，按上海自然日读取七天汇总。来源密文最长 16384 字节，由网关在 30 分钟后清理，撤权或生效记忆变更会一并清空。
+
+停写、核实未决任务并备份后运行 `docker compose run --rm --no-deps migrate`。升级不改已有任务的预算、用量或进度。旧恢复点比对仅忽略初始策略与空来源字段，新增步骤事件、策略版本及来源均会阻止覆盖。回退前须确认没有新策略、步骤事件、断点密文、来源密文或超过旧限制的任务及账本，再用 [v15 回退脚本](./rollback-agent-policy.sql) 退至 v14。已有新数据时保留库并向前修复。隔离演练使用 `sh scripts/test-memory-db.sh` 和 `sh scripts/test-image-db.sh`。
