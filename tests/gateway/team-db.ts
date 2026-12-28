@@ -315,12 +315,60 @@ async function numericDelivery(a:Account,b:Account) {
   console.info('PASS 分项合计在复核前后重算，错误通过和错误修订都只给本地提示，正确修订可交付且隔离')
 }
 
+async function metered(a:Account,b:Account) {
+  const limits={sessionId:randomUUID(),eventId:randomUUID(),maxSteps:2}
+  await Promise.all([a,b].map(async(owner,i)=>{
+    const question='为青竹书社策划读书会方案和风险应对，写出青竹书社全名。'
+    const job=await setup(owner,question,false,limits)
+    const draft='青竹书社活动安排与风险应对'
+    let calls=0
+    const worker=job.worker(async()=>{
+      const hit=++calls+i,miss=10-hit
+      const response=calls===1 ? reply(['single',draft]):checked('pass',i?0:briefConstraints(question).clauses.length)
+      const usage={prompt_tokens:10,completion_tokens:4,prompt_cache_hit_tokens:hit,prompt_cache_miss_tokens:miss}
+      return Response.json({...await response.json(),id:randomUUID(),usage})
+    })
+    if(i) {
+      await assert.rejects(worker.run(job.turn))
+      await job.worker(()=>assert.fail('失败校验不能重发')).tick()
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+    } else {
+      assert.equal(await worker.run(job.turn),draft)
+      assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+    }
+    assert.equal(calls,2)
+    // 故意不加员工条件。相同消息键下 RLS 必须只暴露本账号两步，失败回执也要保留已知用量。
+    const {rows}=await owner.store.transaction(owner.binding,db=>db.query(`SELECT employee_id,status_code,
+      cache_hit_tokens,cache_miss_tokens,price_version,estimated_cost::text,cost
+      FROM app.chat_usage WHERE event_key=$1 ORDER BY step_no`,[job.eventKey]))
+    assert.equal(rows.length,2)
+    rows.forEach((row,index)=>{
+      const hit=index+1+i,miss=10-hit
+      assert.equal(row.employee_id,owner.binding.employeeId)
+      assert.equal(row.status_code,i && index ? 30:20)
+      assert.equal(row.cache_hit_tokens,hit)
+      assert.equal(row.cache_miss_tokens,miss)
+      assert.equal(row.cost,null)
+      if(new Date(Date.now()+8*3600_000).getUTCFullYear()>2027) {
+        assert.equal(row.price_version,null)
+        assert.equal(row.estimated_cost,null)
+      } else {
+        assert.ok([10,20].includes(row.price_version))
+        const units=(hit*2+miss*100+4*400)*(row.price_version===10?1:2)
+        assert.equal(row.estimated_cost,'0.'+String(units).padStart(8,'0')+'00')
+      }
+    })
+  }))
+  console.info('PASS 同消息双账号按步记录命中、未命中与估价，失败也保留计量，实付未知')
+}
+
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
   await autonomous(b,a)
   await limitsAndIsolation(a,b)
   await numericDelivery(a,b)
+  await metered(a,b)
   await teamTasks(a,b)
   await localTasks(a,b)
   for(const {store,binding} of [a,b])

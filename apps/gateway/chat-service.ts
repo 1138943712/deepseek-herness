@@ -128,9 +128,12 @@ export async function registerUsage(db:PoolClient,employee:string,event:string,v
 }
 
 export async function settleUsage(db:PoolClient,employee:string,event:string,usage:Usage,success:boolean,step=1) {
-  const updated=await db.query(`UPDATE app.chat_usage SET status_code=$3,input_tokens=$4,output_tokens=$5
+  const updated=await db.query(`UPDATE app.chat_usage SET status_code=$3,input_tokens=$4,output_tokens=$5,
+    cache_hit_tokens=$8,cache_miss_tokens=$9,price_version=$10,estimated_cost=$11,provider_request_id=$12
     WHERE employee_id=$1 AND event_key=$2 AND status_code=$6 AND step_no=$7`,[employee,event,
-    success ? ChatStatus.Completed : ChatStatus.Unconfirmed,usage.inputTokens,usage.outputTokens,ChatStatus.Registered,step])
+    success ? ChatStatus.Completed : ChatStatus.Unconfirmed,usage.inputTokens,usage.outputTokens,ChatStatus.Registered,step,
+    usage.meter?.hit??null,usage.meter?.miss??null,usage.meter?.priceVersion??null,
+    usage.meter?.estimatedCost??null,usage.meter?.providerRequestId??null])
   if(updated.rowCount!==1) throw Error('模型用量未确认')
 }
 
