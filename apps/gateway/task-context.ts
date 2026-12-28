@@ -37,9 +37,15 @@ const chooseDuplicate=/^(?:请|帮我)?(?:只|仅)?(?:保留|留下|选择?|取)
 const mergeDuplicate=/^(?:请|帮我)?合并(?:求和|相加)?$/u
 const prose=/(?:排序|分组|查重|去重|筛选|过滤)(?:算法|原理|实现)|解释一下|教程|怎么写|如何实现|(?:写|编|开发).{0,16}(?:算法|程序|脚本|文章|报告|工作汇总)/u
 
-export function privateRoster(text:string) {
+function privateRoster(text:string) {
   return /客户|顾客|联系人|收件|收货|买家|手机号|姓名|住址|个人资料|员工|同事/u.test(text) &&
     /清单|名单|名录|通讯录|登记表|查重|去重|制表|重复项|生成表格/u.test(text)
+}
+
+// 名单可能来自表格粘贴、连续行或普通聊天。统一在登记和历史解析前检查，不依赖冒号或协作前缀。
+export function rosterInput(raw:string) {
+  const text=raw.normalize('NFKC').replace(/\p{Cf}/gu,'')
+  return privateRoster(text.replace(/\s/gu,'')) && /[\s:、,;|]/u.test(text)
 }
 
 /** 解析未通过的带数量清单不能降级为自由撰稿，尤其是含客户信息、引用或不明来源的行。 */
@@ -154,7 +160,7 @@ function comparison(text:string):TaskInput|undefined {
 }
 
 function evaluate(raw:string,index:number,prior?:State):State|undefined {
-  if(raw.length>4000 || Array.from(raw).length>2000) return
+  if(raw.length>4000 || Array.from(raw).length>2000 || rosterInput(raw)) return
   const explicit=teamInstruction(raw)
   const text=(explicit??raw).normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim()
   if(!text || excluded.test(text) || prose.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯)|请记住)/u.test(text)) return

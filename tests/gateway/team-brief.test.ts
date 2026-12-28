@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { teamInstruction } from '../../apps/gateway/team-instruction.ts'
+import { localNotice } from '../../apps/gateway/chat-service.ts'
 import { writeBrief } from '../../apps/gateway/team-brief.ts'
 import { needsTaskHistory, parseTask, unparsedTeamList } from '../../apps/gateway/task-context.ts'
 import { intentRoute } from '../../apps/gateway/intent-route.ts'
@@ -35,6 +36,17 @@ test('仅本人独立指令启动文字协作；前缀不成为清单分组或�
   }
   for(const text of ['解释“多智能体协作：”','多智能体协作有什么用','“协作处理：方案”','以后协作处理：做表格'])
     assert.equal(teamInstruction(text),undefined)
+})
+test('登记前拦截未标冒号、含空白和已具备清单格式的个人名单，并截断后续引用',()=>{
+  for(const text of ['请帮我核对客户名单 合成甲、合成乙、合成甲，查重','员工名单 合成甲 合成乙 合成甲',
+    '员工甲12盒，员工乙7盒，查重','客户名单合成甲、合成乙','协作处理：买家名录｜合成甲｜合成乙',
+    '客\u200b户名\u200b单\t合成甲\t合成乙']) {
+    assert.match(localNotice(text,true,'synthetic-only')??'',/清单.*没有外发/u)
+    assert.equal(parseTask([text]),undefined)
+    assert.equal(parseTask([text,'继续'])?.input?.rows.length??0,0)
+  }
+  for(const text of ['为客户策划一场读书分享会，说明风险应对','如何实现员工名单去重算法？','甲12盒，乙7盒，查重'])
+    assert.equal(localNotice(text,true,'synthetic-only'),undefined)
 })
 test('提案仅接受完整单字段 JSON，不允许附加动作、重复字段或回传敏感内容',async()=>{
   assert.equal((await writeBrief(options('{"answer":"合成方案"}'),26,question)).value,'合成方案')

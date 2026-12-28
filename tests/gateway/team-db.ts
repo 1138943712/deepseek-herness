@@ -140,10 +140,16 @@ async function briefs(owner:Account,other:Account) {
 }
 
 async function autonomous(owner:Account,other:Account) {
-  const roster=await setup(owner,'请帮我核对客户名单：合成甲、合成乙、合成甲，查重',false)
-  assert.match(await roster.worker(async()=>assert.fail('无前缀也不应发送名单')).run(roster.turn),/没有外发/u)
-  assert.deepEqual(await roster.usage(),[])
-  assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,roster.marker,RunStage.Delivered)))
+  for(const message of ['请帮我核对客户名单：合成甲、合成乙、合成甲，查重',
+    '请帮我核对客户名单 合成甲、合成乙、合成甲，查重','员工甲12盒，员工乙7盒，查重','员工名单 合成甲 合成乙']) {
+    const roster=await setup(owner,message,false)
+    let requests=0
+    const reply=await roster.worker(async()=>{ requests++;assert.fail('无前缀也不应发送名单') }).run(roster.turn)
+    assert.match(reply,/没有外发/u)
+    assert.equal(requests,0)
+    assert.deepEqual(await roster.usage(),[])
+    assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,roster.marker,RunStage.Delivered)))
+  }
   const question='星河书屋想举办读书分享会，场地紧张且志愿者有限，请制定一份实施计划，说明怎样安排更稳妥，写出星河书屋全名。'
   for(const mode of ['single','review','parallel','bad','restart','changed']) {
     const text=mode==='parallel'?'为青松书社策划一场读书分享会，分为方案和风险应对两节，写出青松书社全名。':question

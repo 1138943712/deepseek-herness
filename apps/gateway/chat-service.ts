@@ -1,5 +1,5 @@
 import { teamRuntime } from './team-runtime.ts'
-import { privateRoster } from './task-context.ts'
+import { rosterInput } from './task-context.ts'
 import { autoBriefRoute } from './team-route.ts'
 import { runAssessment } from './team-auto.ts'
 import { teamInstruction } from './team-instruction.ts'
@@ -111,10 +111,13 @@ function needsOrderData(text:string) {
 
 export const unavailable = 'DeepSeek 对话未完成，请核对本轮状态。系统不会自动重发。'
 
+const rosterNotice='请去掉清单中的个人资料后再试，本轮没有外发。'
+
 export function localNotice(text: string, pureText: boolean, key: string): string | undefined {
   if (!pureText) return '普通对话只接收文字，本轮未向 DeepSeek 发送附件或消息。'
   if (!text.trim()) return '请输入 1 至 2000 字的纯文本，本轮未调用 DeepSeek。'
   if (blockedChat(text,key)) return '消息可能包含凭据或隐私数据，请移除后再发送。本轮没有外发对话。'
+  if (rosterInput(text)) return rosterNotice
   if (lookupPolicy(text)==='outside') return outsideLookup
 }
 
@@ -146,13 +149,10 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const employee = binding.employeeId
     const notice = localNotice(text,true,key)
     if (notice && turn.resumed) throw new UnverifiedTask(notice)
+    // 新消息在分配任务前返回。已经持有租约的文字请求仍需保存终态回执。
+    if(notice===rosterNotice && turn.recoveryVersion===3 && turn.lease && !turn.selected)
+      return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(notice,'forbidden')
     if (notice) return notice
-    // 未写协作前缀的客户名单也不能从自动研判退回普通对话后外发。
-    if(turn.recoveryVersion===3 && turn.lease && !turn.task && !turn.selected && privateRoster(text) &&
-        /[:：\n]/u.test(text) && /[、,，;；\n]/u.test(text)) {
-      return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(
-        '请去掉清单中的个人资料后再试，本轮没有外发。','forbidden')
-    }
     const brief=teamInstruction(text)
     if(brief!==undefined && !turn.task) {
       if(!turn.lease || turn.recoveryVersion!==3) return '当前会话不支持协作，请刷新页面后再试。'
