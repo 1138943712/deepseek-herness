@@ -2,6 +2,7 @@ import type { deliveryReasonCodes } from '../../packages/contracts/agent-setting
 import { renderStructured, structuredPlan } from './team-structured.ts'
 import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
 import { briefViolations, type BriefConstraints } from './team-constraints.ts'
+import { violatesFixedProcess } from './team-contradiction.ts'
 import { scheduleIssues } from './team-schedule.ts'
 
 // 仅用本轮任务类型选择固定模板。禁止将员工原文或具体数值拼进系统消息。
@@ -46,6 +47,7 @@ export function checkDelivery(question:string,constraints:BriefConstraints,answe
     if(code==='quantity_conflict' && issues.includes(labels.budget_limit)) continue
     issues.push(labels[code]??'需确认原始条件')
   }
+  if(violatesFixedProcess(question,answer)) issues.push('未遵守指定流程或顺序')
   return issues
 }
 

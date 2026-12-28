@@ -1,3 +1,4 @@
+import { contradictsFacts, violatesFixedProcess } from './team-contradiction.ts'
 import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
 import { briefConstraints, briefViolations } from './team-constraints.ts'
 import { scheduleIssues } from './team-schedule.ts'
@@ -41,10 +42,7 @@ function prose(body:string,names:readonly string[],plan:StructuredPlan) {
   for(const name of names) text=text.replaceAll(name,'')
   text=text.normalize('NFKC').replace(/[\s\p{Cf}*_`]/gu,'')
   if(/[\p{N}¥$%|]|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+(?:元|角|分[钟钱]|小时|名|位|人|场|批|轮|间|座|席|笔|项|点[整半]?|天)|^抱歉|我无法|无法提供|无法回答|请补充|已(?:完成|执行|支付|下单|扣款|提交)/u.test(text)) return false
-  if(plan.schedule && /(?:同时|同步|并行|并场)(?:使用|开放|进行|开场|接待|上课|举办|入场|开始)|(?:增加|增派|增招|补充|减少|撤掉|取消)(?:人员|人手|志愿者|场次|值守)|(?:延长|缩短|压缩|取消|省去)(?:每场|时长|时间|场次|换场|转场|间隔)|轮流值守|无需值守|不能全员|无法全员|名额不足|无法全部/u.test(text)) return false
-  if(plan.budget && /(?:追加|突破|调高|提高|增加|削减)(?:经费|预算)|(?:支出|开支|经费|预算)(?:充足|不足|足够)|超[支额]|结余|不超预算|预算内/u.test(text)) return false
-  return !/无法同时满足|可行|均可满足|全部满足|均能满足/u.test(text) &&
-    (plan.feasible || !/全员可|可(?:以)?全部|能够满足|满足全部|均可(?:参与|到场|参加)/u.test(text))
+  return !contradictsFacts(text,plan)
 }
 
 /** 服务端重建数字段并检查最终成稿。空串仅供纯核算；非空但无效的草稿不会被替换为成功。 */
@@ -54,7 +52,7 @@ export function renderStructured(question:string,body:string):string|undefined {
   const constraints=briefConstraints(question)
   const names=constraints.names
   if(names.some(name=>!/^[-·\p{L}\d ]{1,48}$/u.test(name))) return
-  if(body && (!body.trim() || !prose(body,names,plan))) return
+  if(body && (!body.trim() || !prose(body,names,plan) || violatesFixedProcess(question,body))) return
   const missing=names.filter(name=>!body.includes(name))
   const answer=[missing.join('、'),body.trim(),plan.block].filter(Boolean).join('\n')
   if(answer.length>12000 || briefViolations(constraints,answer).length || scheduleIssues(question,answer).length) return
