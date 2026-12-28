@@ -60,8 +60,8 @@ function reply(answer:unknown) {
   return envelope({answer})
 }
 
-function checked(decision:string,count:number,first='ok',answer='') {
-  return envelope({decision,...Object.fromEntries(Array.from({length:count},(_,i)=>['c'+(i+1),i?'ok':first])),answer})
+function checked(decision:string|undefined,count:number,first='ok',answer='') {
+  return envelope({...decision?{decision}:{},...Object.fromEntries(Array.from({length:count},(_,i)=>['c'+(i+1),i?'ok':first])),answer})
 }
 
 function envelope(payload:object) {
@@ -297,8 +297,8 @@ async function numericDelivery(a:Account,b:Account) {
       if(calls<=3) return reply(calls===3?draft:'建议')
       const data=JSON.parse(body.messages[1].content)
       assert.match(data.localCheck.join(' '),/合计/u)
-      const checks=Object.fromEntries(Array.from({length:count},(_,i)=>['c'+(i+1),i || mode==='pass'?'ok':'fixed']))
-      return envelope({...checks,answer:mode==='pass'?'':mode==='correct'?good:draft.replace('449','451')})
+      if(mode==='pass') return checked(undefined,count)
+      return checked(undefined,count,'fixed',mode==='correct'?good:draft.replace('449','451'))
     }).run(job.turn)
     assert.equal(calls,4)
     const receipt=await job.read()
@@ -316,6 +316,77 @@ async function numericDelivery(a:Account,b:Account) {
     assert.ok(await a.store.transaction(a.binding,db=>closeRun(db,a.binding,job.marker,RunStage.Delivered)))
   }
   console.info('PASS 分项合计在复核前后重算，错误通过和错误修订都只给本地提示，正确修订可交付且隔离')
+}
+
+// 两人同题、同会话号、同消息号。让首稿一律申请 review，只有可独立核算的单类任务直接交终审。
+async function calculatedBriefs(a:Account,b:Account) {
+  const budget='为溪泉书社拟定讲座方案并列出风险应对，预算上限为700元，列出三项开支和合计。'
+  const schedule='为溪泉书社制定读书会实施计划。共四十名读者参加，每间教室有20个座位，两间教室必须错时使用，主持人上午九点到十二点，每场60分钟，换场至少10分钟。请给出具体排班。'
+  const incomplete=schedule.replace('换场至少10分钟。请给出具体排班','换场时间待定。请说明取舍')
+  const pair=[29,30],parallel=[26,27,28,30]
+  for(const [question,mode,chain] of [
+    [budget,'restart',pair],[schedule,'normal',pair],[budget,'manual',parallel],[budget,'manualLimited',[]],
+    [budget+schedule,'mixed',parallel],[budget+'请从读者和主办方的视角分别评估。','perspectives',parallel],
+    [incomplete,'incomplete',[29,27,28,30]],[budget,'invalid',pair],[schedule,'reject',pair],
+  ] as const) {
+    const limits={sessionId:randomUUID(),eventId:randomUUID(),maxSteps:mode==='manualLimited'?3:4}
+    const count=briefConstraints(question).clauses.length
+    await Promise.all([a,b].map(async(owner,i)=>{
+      const other=i?a:b
+      const job=await setup(owner,question,mode==='manual'||mode==='manualLimited',limits)
+      const draft=(i?'南柳组':'北松组')+(mode==='incomplete'?'需先确定换场时间，再核对总时长。':'签到后入场听讲，设备异常时改用讲义。')
+      let calls=0
+      const request:typeof fetch=async(_,init)=>{
+        const body=JSON.parse(String(init?.body))
+        const data=JSON.parse(body.messages[1].content)
+        const template=chain[calls++]
+        assert.equal(body.tool_choice,'none')
+        assert.equal(body.tools,undefined)
+        assert.equal(data.question,question)
+        assert.ok(!String(init?.body).includes(i?'北松组':'南柳组'))
+        assert.equal(typeof data.facts==='string',mode!=='incomplete')
+        if(template===29) return envelope({mode:'review',answer:draft})
+        if(template!==30) return reply(draft)
+        assert.equal(data.draft,draft)
+        if(mode==='invalid') return checked(undefined,0)
+        if(mode==='reject') return checked(undefined,count,'fixed','主张追加3场。')
+        return checked(mode==='incomplete'?'pass':undefined,count)
+      }
+      const worker=job.worker(request)
+      if(mode==='restart') {
+        await assert.rejects(worker.run(job.turn,e=>{
+          if(e.kindCode===50 && e.operationCode===220 && e.phaseCode===20) throw Error('模拟首稿落库后中断')
+        }),/模拟首稿落库后中断/u)
+        assert.deepEqual(await job.usage(),[[29,20]])
+        await job.expire()
+        await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+      } else if(mode==='invalid') {
+        await assert.rejects(worker.run(job.turn))
+        await job.worker(async()=>assert.fail('终审协议错误不重发')).tick()
+      } else await worker.run(job.turn)
+      assert.equal(calls,chain.length,mode)
+      assert.deepEqual(await job.usage(),chain.map(n=>[n,n===30 && mode==='invalid'?30:20]))
+      assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
+      const receipt=await job.read()
+      assert.ok(receipt)
+      if(mode==='invalid') {
+        assert.equal(receipt.statusCode,RecoveryStatus.Stopped)
+        assert.doesNotMatch(receipt.reply,/南柳组|北松组/u)
+        return
+      }
+      if(mode==='manualLimited') assert.match(receipt.reply,/上限/u)
+      else if(mode==='reject') {
+        assert.match(receipt.reply,/一致性检查/u)
+        assert.doesNotMatch(receipt.reply,/追加|南柳组|北松组/u)
+      } else {
+        assert.ok(receipt.reply.startsWith(draft),mode)
+        if(question.includes(budget)) assert.match(receipt.reply,/合计630元.*结余70元/u)
+        if(question.includes(schedule)) assert.match(receipt.reply,/总用时130分钟.*余50分钟/u)
+      }
+      assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+    }))
+  }
+  console.info('PASS 同号双账号分别核对两步和四步模板、显式限额、首稿恢复及终审失败，稿件与回执双向隔离')
 }
 
 async function metered(a:Account,b:Account) {
@@ -371,6 +442,7 @@ try {
   await autonomous(b,a)
   await limitsAndIsolation(a,b)
   await numericDelivery(a,b)
+  await calculatedBriefs(a,b)
   await metered(a,b)
   await teamTasks(a,b)
   await localTasks(a,b)

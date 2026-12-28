@@ -11,6 +11,7 @@ import { finalizeBrief } from './team-numbers.ts'
 import { checkBrief, validBrief, type QualityDecision } from './team-quality.ts'
 import { declinesBriefTeam } from './team-route.ts'
 import { teamRuntime, type TeamContext } from './team-runtime.ts'
+import { structuredPlan } from './team-structured.ts'
 
 const plan=26,risk=27,editor=28,assess=29,quality=30
 const outcomes={
@@ -18,6 +19,14 @@ const outcomes={
   repair:{event:'quality_repair',operation:280},
   clarify:{event:'quality_clarify',operation:290},
 } as const
+
+// 仅单类任务可让本地核算替代额外的风险稿与合稿。用户明确要求分别评估时保留原有分工。
+function independentCalculation(question:string) {
+  const text=question.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'')
+  if(/多智能体|多角色|多方|协作|分工|多(?:个|种)?(?:视角|角度|立场|观点)|分(?:别|头)(?:从|给出|评估|分析|审查)|独立(?:风险)?(?:评估|分析|审查|复核)|交叉(?:复核|评估|验证)|(?:[两二三四2-9]|不同|各)(?:个|种)?(?:视角|角度|立场|角色)|从[^,;。!?]{1,18}[、与和及][^,;。!?]{1,18}(?:视角|角度|立场)/u.test(text)) return false
+  const local=structuredPlan(question)
+  return local?.kind==='budget' || local?.kind==='schedule'
+}
 
 /** 文字协作的两个入口共用交付边界。每次恢复都核对原文区间、已完成的模板链和本人执行权。 */
 export async function runWriting(context:TeamContext,question:string,route:'manual'|'parallel'|'assess') {
@@ -37,8 +46,9 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   if(!constraints.clauses.length) return decline('请补充需要协作的任务要求。','missing_context')
   const index=constraintIndex(question,constraints)
   const {batch}=teamRuntime(context,index)
-  // 自动分工预算不足四次时仅执行起草和校验。不交付未核对的草稿。
-  const first=route==='assess' || policy.maxSteps<4?assess:plan
+  // 旧并行任务可能已经提交了两份草稿。恢复第 3、4 步时仍按原入口和实际登记核对，不重走首稿。
+  const direct=route!=='manual' && independentCalculation(question)
+  const first=route==='assess' || policy.maxSteps<4 || direct && lease.step<=2?assess:plan
   let saved=lease.checkpoint
   if(lease.step>1 && (!record(saved) || saved.first!==first || !isDeepStrictEqual(saved.index,index)))
     throw new UnverifiedTask()
@@ -56,9 +66,9 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
       return checkpoint({plan,risks})
     })
   } else if(lease.step===1) {
-    await batch<Decision>([],[{template:assess,operation:220,run:o=>assessBrief(o,question)}],
+    await batch<Decision>([],[{template:assess,operation:220,run:o=>assessBrief(o,question,direct)}],
       async([decision],db)=>{
-        if(!decision.review || policy.maxSteps<4) return checkpoint({draft:decision.draft})
+        if(direct || !decision.review || policy.maxSteps<4) return checkpoint({draft:decision.draft})
         await recordAgentStep(db,eventKey,1,'auto_team')
         return checkpoint({plan:decision.draft})
       })
@@ -66,7 +76,7 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
 
   if(lease.step===2 && first===assess && fields(saved,['index','first','plan'])) {
     const draft=saved.plan
-    if(!validBrief(draft,key,1800) || policy.maxSteps<4) throw new UnverifiedTask()
+    if(route!=='assess' || !validBrief(draft,key,1800) || policy.maxSteps<4) throw new UnverifiedTask()
     await batch<string>([assess],[{template:risk,operation:200,run:o=>writeBrief(o,risk,question)}],
       async([risks])=>checkpoint({plan:draft,risks}))
   }
