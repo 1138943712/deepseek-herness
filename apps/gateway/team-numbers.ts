@@ -2,8 +2,15 @@ import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
 import { briefViolations, type BriefConstraints } from './team-constraints.ts'
 import { scheduleIssues } from './team-schedule.ts'
 
-// 起草、综合和校验沿用同一固定约定，员工原话只进入用户消息。
-export const scheduleGuidance='排班每场只写一次，逐行列场次、起止钟点、人数、场地和值守。换场和总用时用分钟表示。服从用户指定格式。'
+// 仅用本轮任务类型选择固定模板。禁止将员工原文或具体数值拼进系统消息。
+export function writingGuidance(question:string) {
+  const rules=['写活动方案时，已给出的专名即为本次显示全名，逐字使用即可。除非明确要求查证登记名，不要为此要求补充信息。']
+  if(/排班|排期|错时|错峰|换场|转场|每[场轮批]|时刻表|时间表|分批/u.test(question))
+    rules.push('排班每场只写一次，逐行列场次、起止钟点、人数、场地和值守。换场和总用时用分钟表示。核对每场容量、累计人数、值守及错时，区分总用时和可用时间。未知参数给出成立条件，勿假设两室等容或两场必够。')
+  if(/预算|经费|开支|支出|费用|成本/u.test(question))
+    rules.push('按要求逐笔列分项金额，每笔写作“项目名 数字元”，用顿号分隔，末尾单列“合计 数字元”。未要求时勿重复列合计、上限和余额。')
+  return rules.join('')+'用户指定的格式优先。'
+}
 
 const labels:Record<string,string>={
   missing_name:'缺少指定名称',invented_name:'出现原话未提供的全称',quantity_conflict:'资源数量超出原要求',

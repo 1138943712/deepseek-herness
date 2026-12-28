@@ -20,7 +20,10 @@ test('只将可复核的本地问题交给第四步，不引入另一轮数据�
         count++
         const request=JSON.parse(String(init?.body))
         assert.equal(request.tool_choice,'none')
-        assert.match(request.messages[0].content,/每场只写一次.*换场和总用时用分钟/u)
+        const instructions=request.messages[0].content
+        assert.equal(/每场只写一次.*换场和总用时用分钟/u.test(instructions),q===schedule)
+        assert.equal(/分项金额/u.test(instructions),q===budget)
+        if(q===budget) assert.doesNotMatch(instructions,/排班|场次|换场/u)
         const data=JSON.parse(request.messages[1].content)
         assert.match(data.localCheck.join(' '),rule)
         assert.ok(!data.localCheck.join(' ').includes(q))

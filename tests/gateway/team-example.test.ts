@@ -21,6 +21,27 @@ test('分批人数和首尾由本地复算，按每人只参加一场给出可�
     assert.deepEqual(scheduleExample(text),{},text)
 })
 
+test('预算和排班仅接受各自任务的固定说明，混合任务同时保留两类核算',async()=>{
+  for(const [question,plan,budget] of [['请为诗歌分享会拟定方案，约两百字。',false,false],
+    ['为诗歌分享会做方案，列三项开支和合计。',false,true],
+    ['请为分享会排班，预算不超过300元。',true,true],[q,true,false]] as const) {
+    const systems:string[]=[]
+    const opts:TeamModelOptions={request:async(_,init)=>{
+      systems.push(JSON.parse(String(init?.body)).messages[0].content)
+      return Response.json({choices:[]})
+    },key:'fake-scope',signal:AbortSignal.timeout(3000),maxTokens:1000,requestTimeoutMs:1500}
+    await assessBrief(opts,question)
+    await writeBrief(opts,28,question,{plan:'初稿',risks:'风险'})
+    await checkBrief(opts,question,briefConstraints(question),'候选')
+    assert.equal(systems.length,3)
+    for(const system of systems) {
+      assert.equal(/排班|场次|换场/u.test(system),plan)
+      assert.equal(/分项金额/u.test(system),budget)
+      assert.ok(!system.includes('诗歌分享会') && !system.includes('300元'))
+    }
+  }
+})
+
 test('各文字角色使用同一来源的参考排班，不读历史、不拼接到系统消息、不增加调用',async()=>{
   const bodies:{messages:{content:string}[];tool_choice:string}[]=[]
   const opts:TeamModelOptions={request:async(_,init)=>{
