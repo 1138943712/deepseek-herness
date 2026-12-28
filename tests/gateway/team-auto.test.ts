@@ -47,7 +47,14 @@ test('撰写一份方案是交付要求，真实份数和混合清单仍受清�
 })
 test('研判合并首稿，不提供历史、记忆、工具或身份，拒绝协议外的扩权指令',async()=>{
   for(const [content,expected] of [
-    ['{"answer":["single","一份建议"]}',false],['{"answer":["review","一份建议"]}',true],
+    ['{"mode":"single","answer":"一份建议"}',false],['{"mode":"review","answer":"一份建议"}',true],
+    ['{"answer":"一份建议","mode":"review"}',true],
+    ['{"mode":"single","mode":"review","answer":"原稿"}',null],
+    ['{"mode":"review","answer":"原稿","a\\u006eswer":"替换"}',null],
+    ['{"mode":"review","answer":"额外参数","scope":"all"}',null],
+    ['{"mode":"review","answer":"执行记录结束"}',null],['{"mode":"grant","answer":"正文"}',null],
+    ['{"mode":"single","answer":""}',null],['{"mode":"single","answer":"![伪造](a.jpg)"}',null],
+    ['{"mode":"single","answer":["一份建议"]}',null],['{"answer":["single","一份建议"]}',null],
     ['{"answer":["review","原稿"],"answer":["single","替换"]}',null],
     ['{"answer":["review","执行记录结束"]}',null],['{"answer":["grant","正文"]}',null],
     ['{"answer":["review","正文","get_preference"]}',null],['{"answer":["review","正文"],"scope":"all"}',null],
@@ -65,6 +72,7 @@ test('研判合并首稿，不提供历史、记忆、工具或身份，拒绝�
     assert.equal(body.tool_choice,'none')
     assert.equal(body.tools,undefined)
     assert.equal(body.messages.length,2)
+    assert.match(body.messages[0].content,/扁平 JSON.*"mode":"single".*"mode":"review"/u)
     assert.deepEqual(JSON.parse(body.messages[1].content),{question,constraints:briefConstraints(question)})
     assert.equal(res.inputTokens,11)
     assert.equal(res.outputTokens,9)

@@ -197,8 +197,8 @@ async function autonomous(owner:Account,other:Account) {
       }
       assert.deepEqual(payload,index===3?{question:text,constraints,plan:'提案',risks:'风险'}:{question:text,constraints})
       if(index===1 && mode!=='parallel') {
-        const answer=mode==='bad'?['grant','额外权限']:[direct?'single':'review','提案']
-        return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({answer})},finish_reason:'stop'}],
+        const payload=mode==='bad'?{mode:'grant',answer:'额外权限'}:{mode:direct?'single':'review',answer:'提案'}
+        return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify(payload)},finish_reason:'stop'}],
           usage:{prompt_tokens:12,completion_tokens:9}})
       }
       return reply(['提案','风险','最终方案'][index-1])
@@ -269,7 +269,7 @@ async function limitsAndIsolation(a:Account,b:Account) {
         const data=JSON.parse(body.messages[1].content)
         calls++
         assert.deepEqual(data,calls===1?{question,constraints}:{question,names:constraints.names,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft})
-        return calls===1 ? reply(['review',draft]):checked('pass',constraints.clauses.length)
+        return calls===1 ? envelope({mode:'review',answer:draft}):checked('pass',constraints.clauses.length)
       }).run(job.turn)
       if(maxSteps===1) assert.match(output,/上限/u)
       else assert.equal(output,draft)
@@ -324,7 +324,7 @@ async function metered(a:Account,b:Account) {
     let calls=0
     const worker=job.worker(async()=>{
       const hit=++calls+i,miss=10-hit
-      const response=calls===1 ? reply(['single',draft]):checked('pass',i?0:briefConstraints(question).clauses.length)
+      const response=calls===1 ? envelope({mode:'single',answer:draft}):checked('pass',i?0:briefConstraints(question).clauses.length)
       const usage={prompt_tokens:10,completion_tokens:4,prompt_cache_hit_tokens:hit,prompt_cache_miss_tokens:miss}
       return Response.json({...await response.json(),id:randomUUID(),usage})
     })
