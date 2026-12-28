@@ -10,7 +10,7 @@ export async function readChatStream(chunks: AsyncIterable<Uint8Array>, progress
   const decoder = new TextDecoder('utf-8',{fatal:true})
   let pending = '', bytes = 0
   let result: string | undefined
-  let count: number | undefined
+  let list: Extract<ChatProgress,{count:number}> | undefined
   const seen = new Set<number>()
   for await (const chunk of chunks) {
     if ((bytes += chunk.length) > 72000) throw Error('对话流超限')
@@ -22,15 +22,16 @@ export async function readChatStream(chunks: AsyncIterable<Uint8Array>, progress
       pending = pending.slice(end+2)
       const data = chatData(JSON.parse(raw))
       if ('reply' in data) {
-        if (count !== undefined && data.local) throw Error('查询模式异常')
+        if (list && data.local) throw Error('查询模式异常')
         result = raw
         continue
       }
-      if (data.kindCode === ChatStep.List) {
-        if (count !== undefined) throw Error('重复列表')
-        count = data.count
+      if ('count' in data) {
+        if (list) throw Error('重复列表')
+        list = data
       } else {
-        if (!count || data.index > count || seen.has(data.index)) throw Error('详情序号异常')
+        if (!list || (list.kindCode === ChatStep.List) !== (data.kindCode === ChatStep.Detail)
+          || data.index > list.count || seen.has(data.index)) throw Error('详情序号异常')
         seen.add(data.index)
       }
       progress(data)
@@ -66,7 +67,7 @@ export function gateway(path: string, body?: object, signal?: AbortSignal, progr
       const chunks: Buffer[] = []
       let size = 0
       res.on('data', (chunk: Buffer) => {
-        if ((size += chunk.length) > (chat ? 70000 : 20000)) res.destroy(new Error('响应超限'))
+        if ((size += chunk.length) > (chat || path === '/api/v1/agent/recover' ? 70000 : 20000)) res.destroy(new Error('响应超限'))
         else chunks.push(chunk)
       })
       res.once('error', reject)

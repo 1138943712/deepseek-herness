@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { imageReply, imageToolName } from '../../plugins/harness/image.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
-import { chatData, ChatStep, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
+import { chatData, interruptedChat as interrupted, progressText, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
 import { httpOutcome, metrics } from './monitor.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
@@ -112,7 +112,6 @@ function fail(response: ServerResponse, status: number): void {
 }
 
 type Resolve = (marker: string, signal: AbortSignal, progress?: (event: ChatProgress) => void) => Promise<ChatReply>
-const interrupted = '无法核实本轮对话结果，系统不会自动重发。'
 
 /** 仅递交一次性标识。工作区不能指派员工、模型、服务地址或任意待外发的历史。 */
 export const resolveChat: Resolve = async (marker,signal,progress) => {
@@ -121,12 +120,6 @@ export const resolveChat: Resolve = async (marker,signal,progress) => {
   const data = chatData(JSON.parse(result.body))
   if (!('reply' in data)) throw Error(interrupted)
   return data
-}
-
-function progressText(event: ChatProgress): string {
-  if (event.kindCode === ChatStep.List) return '查询生图记录 · 找到 ' + event.count + ' 条'
-  const target = event.index === 1 ? '最新一条' : '上一条'
-  return '核对' + target + '详情 · ' + (event.found ? '已查到' : '暂时无法核实')
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, firstContent: () => void,

@@ -1,127 +1,53 @@
-import { fields, record } from '../../packages/contracts/memory.ts'
+import { fields } from '../../packages/contracts/memory.ts'
 import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Binding } from './store.ts'
 import { lookupPlan, matchFocus, outsideLookup, taskKey, type LookupFocus, type LookupPlan, type Ordinal, type ReportTarget } from './chat-lookup.ts'
 import { lookupPolicy } from '../../packages/contracts/image-intent.ts'
 
+import { checkedCalls, defineQuery, definitions, proposedCalls, readBatch, validateBatch, type Definition, type ToolMessage } from './read-tools.ts'
+import { preferenceRegistry, type PreferenceAccess, type PreferenceCall } from './preference-tools.ts'
+
+export { proposedCalls, type ToolMessage }
 export const maxChatSteps = 5
 const list = 'list_recent_images'
 const detail = 'get_image_status'
 
-const indexes = [1, 2] as const
 type Access = 'list' | readonly Ordinal[]
-export interface ToolContext { messages: ToolMessage[]; access: Access; follow?: boolean }
-
-type ToolCall = { id: string; name: typeof list } | { id: string; name: typeof detail; index: Ordinal }
-interface ReadActions {
-  recent(): Promise<unknown>
-  status(index: Ordinal): Promise<unknown>
-}
-
-// 注册表只有两个只读能力。描述、参数约束与实际执行入口在一起，不接受模型指定的任意方法名。
-const registry = {
-  [list]: {
-    description: '列出本人当前会话的生图记录，最多返回两条，序号 1 最新。每轮只需查一次列表。',
-    parameters(access: Access) {
-      if (access === 'list') return { type: 'object', properties: {}, additionalProperties: false }
-    },
-    parse(id: string, args: unknown, access: Access): ToolCall | undefined {
-      if (access === 'list' && fields(args,[])) return {id,name:list}
-    },
-    read(actions: ReadActions) { return actions.recent() },
-  },
-  [detail]: {
-    description: '按本轮列表返回的序号核实任务详情，包括进度、归档或失败原因。',
-    parameters(access: Access) {
-      if (access !== 'list' && access.length) return {
-        type: 'object', additionalProperties: false, required: ['index'],
-        properties: { index: { type: 'integer', enum: [...access], description: '本轮尚未核实的序号' } },
-      }
-    },
-    parse(id: string, args: unknown, access: Access): ToolCall | undefined {
-      if (access === 'list' || !fields(args,['index'])) return
-      const index = access.find(value=>value===args.index)
-      if (index !== undefined) return {id,name:detail,index}
-    },
-    read(actions: ReadActions, index: Ordinal) { return actions.status(index) },
-  },
-}
-
-export function chatTools(access: Access) {
-  return Object.entries(registry).flatMap(([name,tool])=>{
-    const parameters = tool.parameters(access)
-    return parameters ? [{type:'function',function:{name,description:tool.description,parameters}}] : []
-  })
-}
-
-const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value)
-function known(name: unknown): name is keyof typeof registry {
-  return typeof name === 'string' && Object.hasOwn(registry,name)
-}
-
-/** 模型协议解析及读库前分别校验。整批检查成功后才允许首次读取。 */
-interface ProposedCall { id: string; name: unknown; args: unknown }
-function validateBatch(access: Access, calls: ProposedCall[], previous: Set<string>) {
-  if (!calls.length || calls.length > indexes.length) return
-  const ids = new Set(previous)
-  const targets = new Set<number>()
-  const checked: ToolCall[] = []
-  for (const {id,name,args} of calls) {
-    if (!validId(id) || ids.has(id) || !known(name)) return
-    const entry = registry[name].parse(id,args,access)
-    if (!entry) return
-    const target = entry.name === list ? 0 : entry.index
-    if (targets.has(target)) return
-    ids.add(id)
-    targets.add(target)
-    checked.push(entry)
-  }
-  return checked
-}
-
+export interface ToolContext { messages: ToolMessage[]; access: Access; follow?: boolean; memory?:PreferenceAccess }
+type ImageQuery = { id:string;name:typeof list } | { id:string;name:typeof detail;index:Ordinal }
+export type ToolCall = ImageQuery | PreferenceCall
 export interface ToolRequest { content: string | null; calls: ToolCall[] }
-interface AssistantMessage {
-  role: 'assistant'
-  content: string | null
-  tool_calls: { id: string; type: 'function'; function: { name: string; arguments: string } }[]
-}
-interface ToolReply { role: 'tool'; tool_call_id: string; content: string }
-export type ToolMessage = AssistantMessage | ToolReply
 
-/** 整批校验后才允许执行。只回传协议所需字段，丢弃服务商附带的其他内容。 */
-export function proposedCalls(message: Record<string, unknown>, key: string) {
-  const { content, tool_calls: calls } = message
-  if (content != null && (typeof content !== 'string' || content.length > 2000 || content.includes(key))) return
-  if (!Array.isArray(calls) || calls.length < 1 || calls.length > 2) return
-  const proposed: ProposedCall[] = []
-  for (const call of calls) {
-    // 非流式响应也可能带有批内序号，回传时只保留调用标识、类型和函数。
-    if (!record(call) || (Object.hasOwn(call, 'index') && call.index !== proposed.length)
-      || call.type !== 'function'
-      || !validId(call.id) || call.id.includes(key) || !fields(call.function, ['name', 'arguments'])) return
-    const { name, arguments: raw } = call.function
-    if (typeof raw !== 'string' || raw.length > 128) return
-    let args: unknown
-    try { args = JSON.parse(raw) } catch { return }
-    // 两种工具都只有零个或一个整数字段，拒绝 JSON.parse 会覆盖的同名参数。
-    if (raw.indexOf(':') !== raw.lastIndexOf(':')) return
-    proposed.push({id:call.id,name,args})
-  }
-  return proposed
+function imageRegistry(access:Access):Definition<ImageQuery>[] {
+  if (access==='list') return [{
+    name:list,
+    description:'列出本人当前会话的生图记录，最多返回两条，序号 1 最新。每轮只需查一次列表。',
+    parameters:{type:'object',properties:{},additionalProperties:false},
+    parse:(id,args)=>fields(args,[])?{id,name:list}:undefined,
+    target:()=>0,
+  }]
+  if (!access.length) return []
+  return [defineQuery<ImageQuery,Ordinal>(detail,'按本轮列表返回的序号核实任务详情，包括进度、归档或失败原因。',
+    'index',access,(id,index)=>({id,name:detail,index}),call=>call.name===detail?call.index:0)]
+}
+
+export function chatTools(access: Access,memory?:PreferenceAccess) {
+  return memory ? definitions(preferenceRegistry(memory)) : definitions(imageRegistry(access))
 }
 
 export function toolRequest(message: Record<string, unknown>, key: string, context: ToolContext): ToolRequest | undefined {
   const proposed = proposedCalls(message,key)
   if (!proposed) return
   const ids = new Set(context.messages.flatMap(item => item.role === 'tool' ? [item.tool_call_id] : []))
-  const checked = validateBatch(context.access,proposed,ids)
+  const checked = context.memory ? validateBatch(preferenceRegistry(context.memory),proposed,ids)
+    : validateBatch(imageRegistry(context.access),proposed,ids)
   if (checked) return { content: null, calls: checked }
 }
 
 type Recent = ReturnType<ImageApi['recentForChat']>
 type Detail = ReturnType<ImageApi['statusForChat']>
-interface ImageReader<Db> {
+export interface ImageReader<Db> {
   recentForChat(db: Db, who: Binding, session: string): Recent
   statusForChat(db: Db, who: Binding, session: string, taskId: string): Detail
 }
@@ -138,7 +64,7 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     if (!plan) return 'list'
     return plan.allowed.filter(index => !details.has(index))
   }
-  function readers(db: Db, progress: ChatProgress[]): ReadActions {
+  function readers(db: Db, progress: ChatProgress[]) {
     async function recent() {
       snapshot = await images.recentForChat(db, binding, sessionKey)
       plan = focusKey ? matchFocus(focusKey,snapshot) : lookupPlan(question,snapshot)
@@ -201,26 +127,15 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
     if (!target && details.size === 1) return line(details.has(1) ? 1 : 2)
     return rows.map((_, i) => line(i + 1)).join('\n')
   }
-  async function run(db: Db, request: ToolRequest, signal: AbortSignal) {
-    const calls = validateBatch(access(),request.calls.map(({id,name,...args})=>({id,name,args})),usedIds)
+  async function run(db: Db, request: {content:string|null;calls:unknown}, signal: AbortSignal) {
+    const calls = checkedCalls(imageRegistry(access()),request.calls,usedIds)
     if (!calls) throw Error('本轮未开放该查询')
     const progress: ChatProgress[] = []
     const actions = readers(db,progress)
-    const messages: ToolMessage[] = [{
-      role: 'assistant',
-      content: null,
-      tool_calls: calls.map(({ id, name, ...args }) => ({
-        id, type: 'function', function: { name, arguments: JSON.stringify(args) },
-      })),
-    }]
-    for (const call of calls) {
-      signal.throwIfAborted()
-      usedIds.add(call.id)
-      const result = call.name === list ? await registry[list].read(actions) : await registry[detail].read(actions,call.index)
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) })
-    }
+    const messages=await readBatch(calls,usedIds,signal,call=>
+      call.name===list ? actions.recent() : actions.status(call.index))
     const done = snapshot?.length === 0 || plan?.notice || ((plan?.target || snapshot?.length===1) && !access().length)
-    return { messages, progress, done: done ? report() : undefined }
+    return { messages, progress, calls, done: done ? report() : undefined }
   }
-  return { run, report, access, focus }
+  return { run, report, access, focus, taskKeys:()=>snapshot?.map(row=>taskKey(row.taskId)) ?? [] }
 }

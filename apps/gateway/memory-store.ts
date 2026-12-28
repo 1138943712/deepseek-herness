@@ -26,21 +26,25 @@ function decode(row: Current): Current {
 }
 export function present({opposeCount,lastUsed,...entry}: Current): Memory { return entry }
 
-export function ranked(rows:Current[],text:string,analysis:ReturnType<typeof analyze>) {
+export function ranked(rows:Current[],text:string,analysis:ReturnType<typeof analyze>,
+  supplement?:{topics:readonly number[]; known:readonly Memory[]}) {
   const specificity = (x:Current) => [x.category,x.platform,x.shop,x.purpose,x.product].filter(Boolean).length
   const score = (x:Current) => {
     const recent = Math.max(Date.parse(x.confirmedAt),x.lastUsed ? Date.parse(x.lastUsed) : 0)
     return (x.supportCount+1)/(x.supportCount+x.opposeCount+2) * (recent < Date.now()-180*86400000 ? 0.5 : 1)
   }
-  const ordered = rows.filter(x => x.statusCode===Status.Active && relevant(x,text,analysis))
+  const ordered = rows.filter(x => x.statusCode===Status.Active && relevant(x,text,analysis,supplement?.topics)
+    && (!supplement || validateEdit(x.topicCode,x.ruleText)===x.ruleText))
     .sort((x,y) => specificity(y)-specificity(x) || score(y)-score(x) ||
       Date.parse(y.confirmedAt)-Date.parse(x.confirmedAt) || x.memoryId.localeCompare(y.memoryId))
   const chosen:Current[] = []
-  let length = 0
+  const known = supplement?.known ?? []
+  let length = known.reduce((sum,row)=>sum+row.ruleText.length,0)
   for (const row of ordered) {
     const max = row.kindCode===Kind.Warning ? 3 : 6
-    if (chosen.some(x => x.topicCode===row.topicCode) ||
-        chosen.filter(x=>x.kindCode===row.kindCode).length>=max || length+row.ruleText.length>1200) continue
+    const included = [...known,...chosen]
+    if (included.some(x => x.topicCode===row.topicCode) ||
+        included.filter(x=>x.kindCode===row.kindCode).length>=max || length+row.ruleText.length>1200) continue
     chosen.push(row)
     length+=row.ruleText.length
   }
@@ -157,18 +161,36 @@ export function memoryStore(db: PoolClient, employee:string, requestId:string) {
     await audit(id)
     return detail(ref.memoryId)
   }
-  async function recall(event:EventKey,text:string,analysis:ReturnType<typeof analyze>,imageOnly=false,track=true) {
+  async function active(analysis:ReturnType<typeof analyze>, topics?:readonly number[]) {
     if (analysis.skip) return []
     const {category,platform,shop,purpose,product}=analysis.scope
     const rows=await db.query<Current>('SELECT '+columns+' '+source+` WHERE v.employee_id=$1 AND v.status_code=20
       AND v.category IN ('',$2) AND v.platform IN ('',$3) AND v.shop IN ('',$4)
-      AND v.purpose IN ('',$5) AND v.product IN ('',$6)`,[employee,category,platform,shop,purpose,product])
-    const selected=ranked(rows.rows.map(decode),text,analysis).filter(x=>!imageOnly||x.kindCode!==Kind.Personal)
+      AND v.purpose IN ('',$5) AND v.product IN ('',$6)
+      AND ($7::smallint[] IS NULL OR (v.kind_code=$8 AND v.topic_code=ANY($7)))`,
+      [employee,category,platform,shop,purpose,product,topics??null,Kind.Personal])
+    return rows.rows.map(decode)
+  }
+  /** 主动补查共用范围、顺序和预算。查看不增加使用次数。 */
+  async function preferences(scope:Scope,overrides:number[],topics:readonly number[],known:readonly Memory[]) {
+    if (!topics.length) return []
+    const analysis={scope,overrides,candidates:[],skip:false,image:false,refresh:false}
+    return ranked(await active(analysis,topics),'',analysis,{topics,known}).map(present)
+  }
+  /** 只登记成功回答中采用的详情，旧版本或已停用规则不可写入。 */
+  async function adopt(event:EventKey,ref:Reference,version:number) {
+    await run(`INSERT INTO app.memory_use(employee_id,event_key,memory_id,version_no,template_version)
+      SELECT employee_id,$2,memory_id,version_no,$5 FROM app.memory_version
+      WHERE employee_id=$1 AND memory_id=$3 AND version_no=$4 AND status_code=20
+      ON CONFLICT DO NOTHING`,event.eventKey,ref.memoryId,ref.versionNo,version)
+  }
+  async function recall(event:EventKey,text:string,analysis:ReturnType<typeof analyze>,imageOnly=false,track=true) {
+    const selected=ranked(await active(analysis),text,analysis).filter(x=>!imageOnly||x.kindCode!==Kind.Personal)
     if (track) for (const item of selected) {
       await run(`INSERT INTO app.memory_use(employee_id,event_key,memory_id,version_no,template_version)
         VALUES ($1,$2,$3,$4,1) ON CONFLICT DO NOTHING`,event.eventKey,item.memoryId,item.versionNo)
     }
     return selected.map(present)
   }
-  return {lock,claim,current,detail,list,learn,mutate,recall,audit}
+  return {lock,claim,current,detail,list,learn,mutate,recall,audit,preferences,adopt}
 }

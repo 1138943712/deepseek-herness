@@ -11,7 +11,7 @@ import {selection} from './image-selection.ts'
 import {needsImageDetails,parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import {readPolicy} from './image-policy.ts'
 import type {ImageApi} from './image-api.ts'
-import {analyze,type Scope} from '../../packages/contracts/memory-rules.ts'
+import {analyze,ignoresMemory,isMemoryInquiry,type Scope} from '../../packages/contracts/memory-rules.ts'
 import type {DeepSeekKeys} from './deepseek.ts'
 import {chatService, type Turn, unavailable, localNotice} from './chat-service.ts'
 import {changeMemory,readInput} from './memory-api.ts'
@@ -113,11 +113,12 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
           ticket.notice='已保存 '+items.length+' 项记忆。'
         }
       } else {
-        ticket.refs=direct || selected ? [] : (await memory.recall(event,text,analysis)).map(ref)
+        const inquiry=!!chat && isMemoryInquiry(text)
+        ticket.refs=direct || selected || inquiry ? [] : (await memory.recall(event,text,analysis)).map(ref)
         if(chat) {
-          const omitHistory=(analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
+          const omitHistory=inquiry || ignoresMemory(text) || (analysis.overrides.length>0 && /这次|这张|本次|本张|这一次|这回|临时|仅这|只这|今天/u.test(text)) ||
             /(?:不用|不要用|不使用|不参考|忽略|跳过).{0,10}(?:记忆|偏好|这条)|(?:这次|本次|这张)(?:先)?不用/u.test(text)
-          ticket.chat={binding,...event,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
+          ticket.chat={binding,...event,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
         }
       }

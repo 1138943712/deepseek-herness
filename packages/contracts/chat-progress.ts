@@ -1,18 +1,35 @@
 import { fields } from './memory.ts'
 
-/** 私有对话流只传已执行的查询。10 为列表，20 为本轮序号对应的详情。 */
-export const ChatStep = { List: 10, Detail: 20 } as const
+export const interruptedChat = '无法核实本轮对话结果，系统不会自动重发。'
+
+/** 只传已完成的查询，10/20 为生图列表/详情，30/40 为个人偏好列表/详情。 */
+export const ChatStep = { List: 10, Detail: 20, MemoryList: 30, MemoryDetail: 40 } as const
 export type ChatProgress =
   | { kindCode: typeof ChatStep.List; count: number }
   | { kindCode: typeof ChatStep.Detail; index: 1 | 2; found: boolean }
+  | { kindCode: typeof ChatStep.MemoryList; count: number }
+  | { kindCode: typeof ChatStep.MemoryDetail; index: number; found: boolean }
 export interface ChatReply { reply: string; local: boolean }
 
 export function isChatProgress(event: unknown): event is ChatProgress {
-  if (fields(event,['kindCode','count']) && event.kindCode === ChatStep.List) {
-    return event.count === 0 || event.count === 1 || event.count === 2
+  if (fields(event,['kindCode','count'])) {
+    if (event.kindCode === ChatStep.List) return event.count === 0 || event.count === 1 || event.count === 2
+    return event.kindCode === ChatStep.MemoryList && typeof event.count === 'number'
+      && Number.isInteger(event.count) && event.count >= 0 && event.count <= 6
   }
-  return fields(event,['kindCode','index','found']) && event.kindCode === ChatStep.Detail
-    && (event.index === 1 || event.index === 2) && typeof event.found === 'boolean'
+  if (!fields(event,['kindCode','index','found']) || typeof event.found !== 'boolean') return false
+  if (event.kindCode === ChatStep.Detail) return event.index === 1 || event.index === 2
+  return event.kindCode === ChatStep.MemoryDetail && typeof event.index === 'number'
+    && Number.isInteger(event.index) && event.index >= 1 && event.index <= 6
+}
+
+/** 仅呈现本轮序号和数量，消息记录中不展示工具内部编号与偏好原文。 */
+export function progressText(event: ChatProgress): string {
+  if (event.kindCode === ChatStep.List) return '查询生图记录 · 找到 ' + event.count + ' 条'
+  if (event.kindCode === ChatStep.MemoryList) return '查询个人偏好 · 找到 ' + event.count + ' 条'
+  const target = event.kindCode === ChatStep.MemoryDetail ? '第 ' + event.index + ' 条偏好'
+    : event.index === 1 ? '最新一条' : '上一条'
+  return '核对' + target + '详情 · ' + (event.found ? '已查到' : '暂时无法核实')
 }
 
 /** /api/v1/chat 的 JSON 答复和 SSE 的每个 data 帧共用同一结构。 */

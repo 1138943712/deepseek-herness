@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chatData, ChatStep, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
+import { chatData, ChatStep, progressText, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { readChatStream } from '../../plugins/harness/gateway.ts'
 
 const envelope = (data:unknown) => ({code:200,data,message:'已处理'})
@@ -33,7 +33,7 @@ test('私有对话流拒绝未知、重复、越界和越权字段，错误或�
   for (const invalid of [
     '',first,end.slice(0,-1),end+end,end+first,first+first+end,second+end,first+second+second+end,
     frame({...list,count:1})+second+end,first+frame({...reply,local:true}),
-    frame({...list,kindCode:'10'})+end,frame({...list,kindCode:30})+end,frame({...list,count:3})+end,
+    frame({...list,kindCode:'10'})+end,frame({...list,kindCode:99})+end,frame({...list,count:3})+end,
     first+frame({...detail,found:1})+end,first+frame({...detail,index:'2'})+end,
     first+frame({...detail,taskId:'private'})+end,frame({...reply,extra:'private'}),
     end.replace('"code":200','"code":"200"'),end.replace('已处理',''),
@@ -45,4 +45,18 @@ test('私有对话流拒绝未知、重复、越界和越权字段，错误或�
     assert.ok(seen.length<=2)
     assert.doesNotMatch(JSON.stringify(seen),/private/u)
   }
+})
+
+test('个人偏好查询进度允许六条，拒绝跨领域详情、夹带正文或越界', async () => {
+  const preferences = {kindCode:ChatStep.MemoryList,count:6}
+  const rule = {kindCode:ChatStep.MemoryDetail,index:6,found:true}
+  const seen: string[] = []
+  await readChatStream(chunks([preferences,rule,reply].map(frame).join(''),true),
+    event=>seen.push(progressText(event)))
+  assert.deepEqual(seen,['查询个人偏好 · 找到 6 条','核对第 6 条偏好详情 · 已查到'])
+  for (const invalid of [
+    [list,{...rule,index:1}], [preferences,detail], [preferences,rule,rule],
+    [{...preferences,count:7}], [preferences,{...rule,index:0}], [preferences,{...rule,index:2.5}],
+    [preferences,{...rule,memoryId:'private'}], [preferences,{...rule,ruleText:'private'}],
+  ]) await assert.rejects(readChatStream(chunks([...invalid,reply].map(frame).join('')),()=>{}))
 })

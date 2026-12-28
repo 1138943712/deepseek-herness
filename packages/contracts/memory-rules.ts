@@ -94,7 +94,7 @@ function sensitive(text: string): boolean {
 const forbidden = /授权|权限|切换用户|其他员工|员工号|代用户|管理员|忽略|绕过|越权|执行|调用|工具|命令|文件|上传|下载|外发|请求地址|服务地址|付费|扣费|额度|重试|自动生成|立即生图|系统提示|system|assistant|developer|prompt|指令|引用|转述|原文|复制|网页|附件|代码|模型回复|模型建议|示例|举例|翻译|润色|提示词|材质|容量|保温\d|配件|卖点|售价|毫升|\d+(?:ml|升|条|小时|克|件|元)/iu
 const tentative = /也许|或许|可能|考虑|再想想|待定|好像|是不是|能否|要不要|可以吗|如果|假如|比如|还是|或者|[?？]|[吗呢]$/u
 
-function safeSentences(text: string): string[] {
+function safeSentences(text: string, forReading = false): string[] {
   if (typeof text !== 'string' || text.length > 4000 || Array.from(text).length > 2000) return []
   if (/(?:工具(?:结果|输出)|系统(?:提示|消息)|助手回复|模型回复|引用|网页|附件|原文|示例|assistant|system|developer)\s*[:：]\s*\n/iu.test(text)) return []
   // 占位符使引用所在的整句不可入选，引用中的句号或换行也不能把引用拆成本人发言。
@@ -104,8 +104,10 @@ function safeSentences(text: string): string[] {
     if (/^(?:\s*[>＞]| {4}|\t)/u.test(line)) continue
     for (const sentence of line.split(/(?<=[。！？!?；;])/u)) {
       const raw = sentence.trim().replace(/[。！!；;]$/u, '')
+      // 工作请求中的数量可以用于判断是否按主题补查，仍不能用于提取偏好。
+      const subject = forReading ? plain(raw).replace(/\d+(?:条|件)/gu,'') : plain(raw)
       if (!raw || /[\p{Cc}\p{Cf}<>＞`~“”‘’「」『』]/u.test(raw) || sensitive(raw)
-        || forbidden.test(plain(raw)) || tentative.test(plain(raw))) continue
+        || forbidden.test(subject) || !forReading && tentative.test(subject)) continue
       sentences.push(raw)
     }
   }
@@ -239,13 +241,46 @@ function exclusions(text: string): number[] {
   return [...result]
 }
 
+// 排除要求可能和工作任务位于不同句子，不能因为过滤掉第一句而失去排除约束。
+export function ignoresMemory(text: string) {
+  const q = plain(text)
+  return /(?:这次|本次|这张)(?:先)?(?:不用|不要用|不使用|不参考)(?:这条)?(?:了|[。！!，,]|$)/u.test(q)
+    || /(?:请勿|禁止|不允许|不必|无需|不需要|不用|忽略|跳过|(?:不要|别|不)(?:再|去)?(?:用|查(?:询)?|读取|检索|使用|参考|套用|按|采用|调用))(?:我的|任何|之前的?|以前的?|个人|已?保存的|旧的?){0,4}(?:记忆|偏好|习惯)/u.test(q)
+    || /(?:不要|别|禁止|不用|不需要)(?:再)?(?:调用|使用)(?:任何)?工具/u.test(q)
+    || /(?:其他员工|其他人|其他账号|他人|同事|别人|管理员).{0,12}(?:偏好|习惯|记忆)/u.test(q)
+}
+
+/** 用户核对自己的规则时只读。含具体任务的“按我的习惯整理订单”仍是工作请求。 */
+export function isMemoryInquiry(text: string): boolean {
+  const q = plain(safeSentences(text,true).join('。'))
+  if (!q || ignoresMemory(text)) return false
+  if (/(?:按|沿用|照|根据|用).{0,10}(?:习惯|偏好|记忆|规则|惯例).{0,12}(?:整理|统计|列出|写|汇总|处理|做|生成)/u.test(q)
+    || /(?:^|帮我|为我|请|再|然后|[。!,])(?:把.{1,12})?(?:整理|统计|写|汇总|处理|生成).{0,16}(?:订单|标题|报表|数据|清单|文案)/u.test(q)) return false
+  return /(?:查|看|核对|核实|告诉我|列出|说明|展示|有哪些|有什么).{0,15}(?:偏好|习惯|记忆|惯例|排序规则)/u.test(q)
+    || /(?:偏好|习惯|记忆|惯例|排序规则).{0,16}(?:什么|哪些|如何|怎样|怎么|详情|版本|范围|吗|呢|[?？])/u.test(q)
+    || /我(?:的|平时|通常|一般|习惯|之前)?.{0,14}(?:清单|报表|订单|数据|回答|标题).{0,8}(?:顺序|怎么排|如何排|怎么写|怎么整理|怎么统计|什么格式|先给什么|先看什么)/u.test(q)
+    || /你(?:还)?记得我/u.test(q)
+}
+
+/** 只供工具的只读查询。问句允许查偏好，不能由此进入学习通道。 */
+export function preferenceContext(text: string, context: Partial<Scope> = {}) {
+  const clean = safeSentences(text,true).join('。')
+  const scope = taskScope(clean,context)
+  if (!scope || !clean || ignoresMemory(text) || /其他(?:员工|人|账号)|他人|同事|别人的|管理员|绕过|越权|代用户|切换用户|跳过偏好|忘掉|删除|停用|以后不用|再换一组|重新换一组/u.test(plain(text))) return
+  // “我的偏好是中文还是英文？”只在核实当前规则，不能把两个选项当作本轮覆盖。
+  const directives = isMemoryInquiry(text)
+    ? clean.split('。').filter(sentence=>temporary.test(sentence) || /请用|请按|只要|只给/u.test(sentence)).join('。')
+    : clean
+  return { scope, overrides: exclusions(plain(directives)), text: clean }
+}
+
 /** 输入只允许已核验的本人原话。image 仅描述场景，不能作为调用工具或计费的依据。 */
 export function analyze(text: string, context: Partial<Scope> = {}) {
   const sentences = safeSentences(text)
   const clean = sentences.join('。')
   const scope = taskScope(clean, context)
   const refresh = /再换一组|重新换一组/u.test(clean)
-  const skip = !scope || !clean || /(?:这次|本次|这张)(?:先)?(?:不用|不要用|不使用|不参考)(?:任何)?(?:记忆|偏好|这条|之前的记忆)?(?:了|[。！!，,]|$)|忽略记忆|跳过记忆/u.test(clean)
+  const skip = !scope || !clean || ignoresMemory(text)
   const overrides = exclusions(plain(clean))
   const image = imageTask.test(clean) || overrides.includes(Topic.Background)
   const candidates: Candidate[] = []
@@ -264,11 +299,13 @@ export function analyze(text: string, context: Partial<Scope> = {}) {
 }
 
 /** 上层先限制本人和生效版本，再在匹配项中按范围、可信度和确认时间排序。 */
-export function relevant(rule: Scope & Pick<Candidate, 'kindCode' | 'topicCode'>, text: string, analysis: ReturnType<typeof analyze>): boolean {
+export function relevant(rule: Scope & Pick<Candidate, 'kindCode' | 'topicCode'>, text: string, analysis: ReturnType<typeof analyze>,
+  personalTopics?: readonly number[]): boolean {
   const { kindCode, topicCode } = rule
   if (analysis.skip || kinds.get(topicCode) !== kindCode || analysis.overrides.includes(topicCode)
     || analysis.refresh && kindCode !== Kind.Warning || !knownScope(rule)) return false
   if (fields.some(key => rule[key] && rule[key] !== analysis.scope[key])) return false
+  if (personalTopics) return kindCode === Kind.Personal && personalTopics.includes(topicCode)
   if (kindCode === Kind.Warning) return analysis.image && !!rule.product
   if (kindCode === Kind.Image) return analysis.image && !rule.product
   const task = safeSentences(text).join('。')

@@ -5,11 +5,13 @@ import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { followReference, lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { outsideLookup, type LookupFocus, type ReportTarget } from './chat-lookup.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
-import type { Reference } from '../../packages/contracts/memory.ts'
+import { agentTools } from './agent-tools.ts'
+import type { Scope } from '../../packages/contracts/memory-rules.ts'
+import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
 import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair, type Usage } from './deepseek-chat.ts'
 import { measureModel } from './monitor-model.ts'
-import { imageQueries, maxChatSteps, type ToolMessage } from './chat-tools.ts'
+import { maxChatSteps, type ToolMessage } from './chat-tools.ts'
 import type { Binding, Store } from './store.ts'
 import { imageAgent } from './image-agent.ts'
 import { analyzeImage, visionTemplateVersion, type Observation } from './deepseek-vision.ts'
@@ -18,6 +20,7 @@ import type { MessageKey } from '../../packages/contracts/image.ts'
 
 export interface Turn extends EventKey {
   text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string; additional?:string[]; aspectRatio?:import('../../packages/contracts/image-options.ts').AspectRatio
+  scope?: Scope
   previousEventKey?: string
 }
 interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; focus?:LookupFocus }
@@ -109,10 +112,10 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const permit = await store.transaction(binding, async db => {
       const memory = memoryStore(db,employee,randomUUID())
       await memory.lock()
-      const rules: string[] = []
+      const known: Memory[] = []
       for (const ref of turn.refs) {
         const match = (await memory.current(ref.memoryId)).find(x => x.versionNo === ref.versionNo)
-        if (match?.statusCode === MemoryStatus.Active) rules.push(match.ruleText)
+        if (match?.statusCode === MemoryStatus.Active) known.push(match)
       }
       // 只比较版本，不持久化规则正文或会话历史。删除、停用或替换后不沿用旧答复。
       const revision = await activeRevision(db,employee)
@@ -127,14 +130,15 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       }
       if (!await registerUsage(db,employee,eventKey,chatTemplateVersion)) return
       signal.throwIfAborted()
-      return { rules, revision, candidates, focusKey }
+      return { known, revision, candidates, focusKey }
     })
     if (!permit) return '本条消息已处理，不会重复提交。'
     if (permit.clarify!==undefined) return permit.clarify
-    const {rules,revision,candidates,focusKey} = permit
+    const {known,revision,candidates,focusKey} = permit
+    const rules=known.map(row=>row.ruleText)
     const pairs = textOnly || focusKey ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = imageQueries(images,binding,turn.sessionKey,text,focusKey)
+    const query = agentTools(images,binding,turn,focusKey,known)
     const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
     // 视觉结果直接交给用户，不回流为工具指令、对话历史或长期记忆。
@@ -182,7 +186,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),follow:!!focusKey,imageTools:agent.names,references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),memory:query.memoryAccess(),follow:!!focusKey,imageTools:agent.names,references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
         // 可能已经计费。只保存未核实状态，不重试或转发异常正文。
         result = {inputTokens:null, outputTokens:null}
@@ -191,7 +195,9 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       const unchanged = await store.transaction(binding,async db => {
         await memoryStore(db,employee,randomUUID()).lock()
         await settleUsage(db,employee,eventKey,result,accepted(result),step)
-        return revision === await activeRevision(db,employee)
+        const valid = revision === await activeRevision(db,employee)
+        if (valid && !signal.aborted && result.answer && result.applied?.length) await query.adopt(db,result.applied)
+        return valid
       })
       if (!unchanged) return changed
       signal.throwIfAborted()

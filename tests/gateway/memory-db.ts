@@ -105,9 +105,31 @@ async function check(db: PoolClient) {
   assert.equal((await store.detail(background.memoryId)).supportCount, 2)
   assert.equal((await store.detail(background.memoryId)).useCount, 2)
 
+  stage = '本人按主题补查、查看不计数、按原事件和版本去重'
+  const work = '把这几笔订单整理一下'
+  const { scope, overrides } = analyze(work)
+  const requested = [MemoryTopic.Order]
+  const job = event('new-session','organize')
+  assert.ok(await store.claim(job))
+  assert.deepEqual(await store.recall(job, work, analyze(work)), [])
+  const found = await store.preferences(scope, overrides, requested, [])
+  assert.equal(found.length, 1)
+  assert.equal(found[0].memoryId, order.memoryId)
+  assert.equal(found[0].useCount, 1)
+  assert.deepEqual(await store.preferences(scope, overrides, requested, found), [])
+  assert.deepEqual(await store.preferences(scope, requested, requested, []), [])
+  assert.deepEqual(await store.preferences(analyze(main).scope, [], [MemoryTopic.Background], []), [])
+  assert.equal((await store.detail(order.memoryId)).useCount, 1)
+  for (let i = 0; i < 2; i++) await store.adopt(job, order, 15)
+  assert.equal((await store.detail(order.memoryId)).useCount, 2)
+
   stage = 'M01 同一连接切换 A 和 B，复用同号事件'
   store = await activate(db, b)
   assert.equal((await store.list(page)).total, 0)
+  assert.deepEqual(await store.preferences(scope, overrides, requested, []), [])
+  assert.ok(await store.claim(job))
+  await store.adopt(job, order, 15)
+  assert.equal((await db.query('SELECT 1 FROM app.memory_use WHERE event_key=$1',[job.eventKey])).rowCount, 0)
   assert.deepEqual(await recall(store, main), [])
   await assert.rejects(store.detail(order.memoryId), denied(Reason.NotFound))
   await assert.rejects(store.mutate({ ...order, action: 'remove' }), denied(Reason.NotFound))
@@ -152,6 +174,10 @@ async function check(db: PoolClient) {
   assert.deepEqual(counts.rows[0], { versions: 0, evidence: 0, uses: 0, withdrawals: 2, retained: 1 })
   const edited = await store.mutate({ ...order, action: 'edit', ruleText: '先列明细' })
   assert.equal(edited?.versionNo, order.versionNo + 1)
+  const stale = event('new-session','stale')
+  assert.ok(await store.claim(stale))
+  await store.adopt(stale, order, 15)
+  assert.equal((await db.query('SELECT 1 FROM app.memory_use WHERE event_key=$1',[stale.eventKey])).rowCount, 0)
   assert.equal(topic(await recall(store, listTask), MemoryTopic.Order)?.ruleText, '清单先列明细')
 
   stage = 'M02 同一会话不重复计分，另一会话确认'
