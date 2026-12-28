@@ -82,7 +82,7 @@ async function contextCases() {
       const call=n===1 ? {name:'list_personal_preferences',arguments:'{"topic":"order"}'} :
         {name:'get_preference',arguments:'{"index":1}'}
       const message={role:'assistant',...n<=2 ? {content:null,tool_calls:[{type:'function',id:'id_'+n,function:call}]} :
-        {content:JSON.stringify({action:'chat',answer:'共46盒',applied:[1]})}}
+        {content:JSON.stringify({action:'chat',answer:'甲17盒，乙29盒。合计46盒。',applied:[1]})}}
       return Response.json({choices:[{message,finish_reason:n<=2?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:4}})
     }
     const first=chatService(store,'test-only',images,model)
@@ -112,7 +112,7 @@ async function contextCases() {
     await worker.tick()
     const result=await receipt(marker)
     if(mode==='first'||mode==='tool') {
-      assert.equal(result?.reply,'共46盒')
+      assert.equal(result?.reply,'合计46盒。\n甲17盒，乙29盒。')
       assert.equal(sent.length,3)
       await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered))
     } else {
@@ -211,7 +211,7 @@ async function verifiedSocketCases() {
 
 async function socketCases() {
   const request=globalThis.fetch
-  let calls=0, adopted=false
+  let calls=0, adopted=false, unverifiable=false
   const first=Promise.withResolvers<void>()
   const finish=Promise.withResolvers<void>()
   globalThis.fetch=async(_,init)=>{
@@ -225,7 +225,7 @@ async function socketCases() {
     }
     first.resolve()
     await finish.promise
-    const message={role:'assistant',content:JSON.stringify({action:'chat',answer:'模拟已交付',applied:[],matched:adopted?[1]:[]})}
+    const message={role:'assistant',content:JSON.stringify({action:'chat',answer:adopted && !unverifiable?'甲17盒，乙29盒。合计46盒。':'模拟已交付',applied:[],matched:adopted?[1]:[]})}
     return Response.json({choices:[{message,finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:1}})
   }
   const server=serveMemory(store,images,{chat:'fixture-only'})
@@ -257,8 +257,9 @@ async function socketCases() {
     assert.match(JSON.parse((await action('recover',marker)).body).data.reply,/已送达/u)
     assert.equal((await gateway('/api/v1/agent/recover',{marker,employeeId:'102'})).status,400)
     assert.equal(calls,2)
-    for(const mode of ['skipped','cancel','delivered']) {
+    for(const mode of ['skipped','cancel','unverified','delivered']) {
       adopted=mode!=='skipped'
+      unverifiable=mode==='unverified'
       const marker=await record('请整理清单，甲17盒，乙29盒。')
       const uses=()=>store.transaction(binding,async db=>(await db.query(
         'SELECT template_version FROM app.agent_run JOIN app.memory_use USING(employee_id,event_key) WHERE marker=$1',[marker])).rows)

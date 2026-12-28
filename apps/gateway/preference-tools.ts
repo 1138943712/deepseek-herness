@@ -158,7 +158,7 @@ export function preferenceQueries(turn:PreferenceTurn,known:readonly Memory[],av
     for (const index of indexes) await store.adopt(turn,rows[index-1],template)
   }
   const refs=()=>rows?.map(({memoryId,versionNo})=>({memoryId,versionNo})) ?? []
-  return {access,run,adopt,refs}
+  return {access,run,adopt,refs,ruleAt:(index:number)=>supplied.has(index)?rows?.[index-1]:undefined}
 }
 
 export function preferenceReader(db:PoolClient,employee:string) {

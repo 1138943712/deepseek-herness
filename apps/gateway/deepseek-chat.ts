@@ -6,10 +6,10 @@ import { chatTools, maxChatSteps, proposedCalls, toolRequest, type ToolContext, 
 import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
-export const chatTemplateVersion = 18
+export const chatTemplateVersion = 19
 export interface Pair { question: string; answer: string }
 export interface Usage { inputTokens: number | null; outputTokens: number | null }
-type Context = ToolContext & { taskData?:string; imageTools?:readonly ImageTool[]; references?:number }
+type Context = ToolContext & { taskData?:string; order?:'summary'|'details'; imageTools?:readonly ImageTool[]; references?:number }
 export interface Completion extends Usage {
   answer?: string; image?: ImageCall; tools?: ToolRequest; report?: { target?: ReportTarget }; applied?:number[]; matched?:number[]
 }
@@ -65,6 +65,9 @@ export async function completeChat(key: string, question: string, rules: string[
       ? '已核实本轮全部适用偏好，无需补查。按本人本次要求直接完成，回复一个 JSON 对象，不要输出内部编号或调用过程。'
       : preferences(context.memory.topics))
     if (!inquiry && (supplied.length || rules.length)) {
+      if(context.order) messages[0].content+='\n本轮已核实清单顺序。若用户没有临时指定其他要求，'+
+        (context.order==='summary'?'答复第一行先给汇总，先写合计数，再逐项给明细。':'答复先逐项列明细，合计数放在最后。')+
+        '有数量时将合计单独写一行，保留单位。只有答案确实遵循顺序才标记采用。'
       const matched=rules.map((_,i)=>i+1)
       const example={action:'chat',answer:'给用户的完整文字回答',applied:supplied,...rules.length ? {matched} : {}}
       if(supplied.length) messages[0].content+='\n工具已核实的偏好 index 为 '+JSON.stringify(supplied)+'，填入 applied。'

@@ -1,4 +1,6 @@
 import type { PoolClient } from 'pg'
+import { MemoryTopic } from '../../packages/contracts/memory-codes.ts'
+import { checkOrder } from './answer-order.ts'
 import { fields, type Memory, type Reference } from '../../packages/contracts/memory.ts'
 import { digest } from './memory-store.ts'
 import { chatTemplateVersion } from './deepseek-chat.ts'
@@ -9,7 +11,7 @@ import type { Binding } from './store.ts'
 export class StaleToolReceipt extends Error {}
 interface Batch { calls:ToolCall[]; receipt:string }
 export interface AgentCheckpoint { turnKey:string; batches:Batch[] }
-interface Turn extends PreferenceTurn {refs:Reference[]}
+interface Turn extends PreferenceTurn {refs:Reference[];taskData?:string}
 
 /** 每个回合独享工具权限、批次和序号。恢复时重新读取原员工记录，逐步核实后再解锁下一步。 */
 export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:Turn,focusKey?:string,known:readonly Memory[]=[],available?:readonly number[]) {
@@ -70,9 +72,25 @@ export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:T
     return [...indexes.map(n=>refs[n-1]),...matched.map(n=>known[n-1])]
       .map(({memoryId,versionNo})=>({memoryId,versionNo}))
   }
+  function orderHint() {
+    const access=memoryAccess()
+    if(!access || access.inquiry) return
+    const order=[...known,...access.supplied.map(i=>preferences.ruleAt(i))].find(row=>row?.topicCode===MemoryTopic.Order)
+    if(order?.ruleText.startsWith('清单先给汇总')) return 'summary' as const
+    if(order?.ruleText.startsWith('清单先列明细')) return 'details' as const
+  }
+  function prepareAnswer(answer:string,indexes:readonly number[]=[],matched:readonly number[]=[]) {
+    const refs=used(indexes,matched)
+    if(!refs.length) return {answer,used:refs}
+    const order=[...indexes.map(i=>preferences.ruleAt(i)),...matched.map(i=>known[i-1])]
+      .find(row=>row?.topicCode===MemoryTopic.Order)
+    if(!order) return {answer,used:refs}
+    const result=checkOrder(turn.text,answer,order.ruleText,turn.taskData)
+    return {answer:result.answer,used:result.used?refs:refs.filter(ref=>ref.memoryId!==order.memoryId)}
+  }
   async function adopt(db:PoolClient,indexes:readonly number[]=[],matched:readonly number[]=[]) {
     const store=preferenceReader(db,binding.employeeId)
     for(const ref of used(indexes,matched)) await store.adopt(turn,ref,chatTemplateVersion)
   }
-  return {access,memoryAccess,run,checkpoint,restore,adopt,used,report:image.report,focus:image.focus}
+  return {access,memoryAccess,run,checkpoint,restore,adopt,prepareAnswer,orderHint,report:image.report,focus:image.focus}
 }

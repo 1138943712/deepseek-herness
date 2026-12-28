@@ -231,7 +231,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),taskData:turn.taskData,
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),taskData:turn.taskData,order:query.orderHint(),
             memory:query.memoryAccess()??directMemory,follow:!!focusKey,imageTools:turn.lease ? [] : agent.names,
             references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
@@ -241,7 +241,8 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       const guard=step===1 && (result.answer || result.image) && (focusKey || requiresImageEvidence(text,count>0))
       const lease=turn.lease
       const outcome=await store.transaction(binding,async db=>{
-        await memoryStore(db,employee,randomUUID()).lock()
+        const memory=memoryStore(db,employee,randomUUID())
+        await memory.lock()
         await settleUsage(db,employee,eventKey,result,accepted(result),step)
         if (revision!==await activeRevision(db,employee)) return {invalid:true}
         if (signal.aborted || !accepted(result)) {
@@ -255,11 +256,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           return {replies}
         }
         // 跳过必要查询的直答不能进入历史，更不能执行写工具。
-        const answer=guard ? query.report() : result.report ? query.report(result.report.target) : result.answer
-        if(answer) {
-          const used=guard ? [] : query.used(result.applied,result.matched)
+        const draft=guard ? query.report() : result.report ? query.report(result.report.target) : result.answer
+        if(draft) {
+          const {answer,used}=guard ? {answer:draft,used:[]} : query.prepareAnswer(draft,result.applied,result.matched)
           signal.throwIfAborted()
-          if(!lease && used.length) await query.adopt(db,result.applied,result.matched)
+          if(!lease) for(const ref of used) await memory.adopt(turn,ref,chatTemplateVersion)
           await persistStep(db,turn,step,remaining(),{answer,used,template:chatTemplateVersion})
           signal.throwIfAborted()
           return {answer}
