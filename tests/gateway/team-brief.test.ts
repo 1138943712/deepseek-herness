@@ -75,3 +75,19 @@ test('撰写数据按角色隔离，前两角色不得接收另一份草稿，�
   assert.equal((await writeBrief(config,28,question,{plan:'一',risks:'密码=abc'})).failure,'forbidden')
   assert.equal((await writeBrief(config,27,'密码=abc')).failure,'forbidden')
 })
+
+test('综合角色以用户指定篇幅为先，默认简洁核算资源和换场，不截断输出预算',async()=>{
+  const original='制定两场分享会方案和风险应对，每场限时一小时。请写约八百字。'
+  const config=options('')
+  let sent:{max_tokens:number;messages:{content:string}[]}|undefined
+  const result=await writeBrief({...config,request:async(_,init)=>{
+    sent=JSON.parse(String(init?.body))
+    return Response.json({choices:[{message:{role:'assistant',content:'{"answer":"合成终稿"}'},finish_reason:'stop'}]})
+  }},28,original,{plan:'方案',risks:'风险'})
+  assert.equal(result.value,'合成终稿')
+  assert.ok(sent)
+  assert.equal(sent.max_tokens,config.maxTokens)
+  assert.equal(JSON.parse(sent.messages[1].content).question,original)
+  assert.match(sent.messages[0].content,/未指定篇幅.{0,10}450 字/u)
+  assert.match(sent.messages[0].content,/换场/u)
+})
