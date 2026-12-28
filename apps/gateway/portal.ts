@@ -297,9 +297,10 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     const envelope: unknown = await response.json().catch(() => null)
     signal.throwIfAborted()
     if (!record(envelope) || typeof envelope.message !== 'string' || !envelope.message.trim()
-      || !('data' in envelope) || typeof envelope.code !== 'number' || Object.keys(envelope).length !== 3) throw new Error(invalid)
+      || !('data' in envelope) || typeof envelope.code !== 'number' || Object.keys(envelope).length !== 3)
+      throw Object.assign(new Error(invalid), { status: response.status })
     if (!response.ok || envelope.code !== 200 || binary) {
-      throw Object.assign(new Error(envelope.message), { code: envelope.code })
+      throw Object.assign(new Error(envelope.message), { code: envelope.code, status: response.status })
     }
     return envelope.data
   }

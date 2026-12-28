@@ -33,6 +33,8 @@ try {
   const stops:unknown[]=[]
   let release=Promise.withResolvers<void>()
   let stopped=false
+  let readFault:503|403|401|undefined
+  let failedReads=0
   let loggedIn=true,ready=false,finishing=false,archived=false
   await page.route('**/*',async route=>{
     const req=route.request()
@@ -57,6 +59,12 @@ try {
         if(pathname==='/api/v1/session') return json({username:loggedIn?'fixture':null,csrf:'fixture',liveChat:true})
         if(pathname===agentReceiptsPath && req.headers()['x-csrf-token']==='fixture' && loggedIn) {
           const id=searchParams.get('sessionId')
+          if(id==='original' && readFault) {
+            failedReads++
+            if(readFault===503 && failedReads===2) return route.abort('connectionfailed')
+            if(readFault===401) loggedIn=false
+            return route.fulfill({status:readFault,contentType:'text/plain',body:'fixture'})
+          }
           if(id==='original' && archived) {
             archiveCalls.push(searchParams.toString())
             if(searchParams.size===1) return json(Array.from({length:20},(_,i)=>({
@@ -169,11 +177,61 @@ try {
   await frame.getByRole('button',{name:'原会话'}).click()
   await frame.getByText(/本轮已取消/u).waitFor()
   assert.deepEqual(stops,[payload,payload,payload])
+
+  // 原单查询遇到 503、断网和再次 503。保留原状态，重新查询只发 GET。
+  stopped=false
+  ready=false
+  await page.reload()
+  await stop.waitFor()
+  readFault=503
+  const recheck=frame.getByRole('button',{name:'重新查询'})
+  const verifiedAt=frame.locator('[data-agent-check] time')
+  await frame.getByText(/暂时无法更新/u).waitFor()
+  const timestamp=await verifiedAt.getAttribute('datetime')
+  assert.ok(!Number.isNaN(Date.parse(timestamp??'')))
+  assert.ok(await stop.isVisible())
+  await frame.getByText(/自动查询已暂停/u).waitFor()
+  assert.equal(failedReads,3)
+  assert.ok(await stop.isVisible())
+  assert.match(await view.innerText(),/恢复中/u)
+  assert.equal(await verifiedAt.getAttribute('datetime'),timestamp)
+  assert.ok((await verifiedAt.innerText()).trim())
+  readFault=undefined
+  ready=true
+  const checked=page.waitForRequest(req=>req.url().endsWith('?sessionId=original') && req.method()==='GET')
+  await recheck.press('Enter')
+  await checked
+  await frame.getByText(/合成答复/u).waitFor()
+  assert.equal(await recheck.count(),0)
+  assert.equal(await stop.count(),0)
+  assert.equal(stops.length,3)
+
+  // 当前会话切走，或返回缺少 JSON 错误体的无权响应时，也必须清空旧回执。
+  for(const code of [403,401] as const) {
+    readFault=undefined
+    await page.reload()
+    await view.waitFor()
+    readFault=code
+    await frame.getByRole('button',{name:'断流'}).click()
+    if(code===403) {
+      await view.waitFor({state:'detached'})
+      assert.equal(await frame.locator('[data-agent-check]').count(),0)
+      await frame.getByRole('button',{name:'其他会话'}).click()
+      assert.equal(await view.count(),0)
+    } else {
+      await page.locator('#gate').waitFor()
+      assert.equal(await page.locator('#workspace').count(),0)
+    }
+  }
+  readFault=undefined
+  loggedIn=true
+  await page.reload()
+  await view.waitFor()
   await page.locator('#logout').click()
   await page.locator('#gate').waitFor()
   assert.equal(await page.locator('#workspace').count(),0)
   assert.deepEqual(unexpected,[])
-  console.log('原会话恢复视图通过桌面和移动端、轮次归属、转义、断流重查、历史翻页、停止任务与迟到回执、切换与退出测试')
+  console.log('原会话恢复视图通过桌面和移动端、历史翻页、连续断网保留核实时间、手动只读重查、401/403 清屏、停止任务与迟到回执、切换与退出测试')
 } finally {
   await browser.close()
 }

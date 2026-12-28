@@ -111,12 +111,55 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
   const signal=AbortSignal.any([local.signal,session])
   let timer:number|undefined,queued=false,refresh=false,epoch=0,active='',failures=0,attempts=0,missing=0
   let before:number|undefined,loading=false
+  let lastChecked:Date|undefined,paused=false
   const answers=new Map<string,InlineReceipt>()
   const views=new Map<HTMLElement,HTMLElement>()
   const snapshots=new WeakMap<HTMLElement,string>()
   const toggles=new Map<HTMLElement,HTMLButtonElement>()
   const stopping=new Set<string>()
   const uncertain=new Set<string>()
+  const notice=doc.createElement('aside')
+  const noticeText=doc.createElement('span')
+  const checkedTime=doc.createElement('time')
+  const recheck=doc.createElement('button')
+  notice.dataset.agentCheck=''
+  notice.setAttribute('role','status')
+  notice.style.cssText='margin:10px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font:inherit'
+  recheck.type='button'
+  recheck.textContent='重新查询'
+  recheck.style.cssText='padding:6px 12px;min-height:40px;cursor:pointer;font:inherit;color:inherit;border:1px solid currentColor;border-radius:8px;background:none'
+  notice.append(noticeText,checkedTime,recheck)
+  recheck.onclick=event=>{
+    event.stopPropagation()
+    if(!paused || loading || signal.aborted || !notice.isConnected) return
+    const owner=notice.closest<HTMLElement>('[data-conversation-session]')
+    if(!active || owner?.dataset.conversationSession!==active) return
+    window.clearTimeout(timer)
+    attempts=failures=0
+    void update(epoch)
+  }
+  function showCheckState() {
+    if(!active || !paused && !failures) { notice.remove();return }
+    const target=views.values().next().value ?? Array.from(doc.querySelectorAll<HTMLElement>('[data-conversation-session]'))
+      .find(node=>node.dataset.conversationSession===active && !node.closest('[data-sidebar-chat],[hidden]') && node.getClientRects().length)
+    if(!target) { notice.remove();return }
+    const message=(paused?'自动查询已暂停。':'暂时无法更新，正在重新连接。')+
+      (lastChecked?'上次查询成功于':'尚未取得任务状态。')
+    if(noticeText.textContent!==message) noticeText.textContent=message
+    checkedTime.toggleAttribute('hidden',!lastChecked)
+    if(lastChecked && checkedTime.dateTime!==lastChecked.toISOString()) {
+      checkedTime.dateTime=lastChecked.toISOString()
+      checkedTime.textContent=lastChecked.toLocaleString()
+    }
+    recheck.toggleAttribute('hidden',!paused)
+    recheck.disabled=loading
+    if(notice.parentNode!==target) target.append(notice)
+  }
+  function noAccess(error:unknown) {
+    if(!error || typeof error!=='object') return false
+    return ('status' in error && (error.status===401 || error.status===403)) ||
+      ('code' in error && (error.code===40101 || error.code===40301))
+  }
   // 不移动宿主元素，避免破坏上游的流式渲染和选区。
   function fold(area?:HTMLElement) {
     for(const [log,button] of toggles) {
@@ -146,6 +189,17 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     for(const view of views.values()) view.remove()
     views.clear()
   }
+  function clearPrivateState() {
+    window.clearTimeout(timer)
+    lastChecked=undefined
+    before=undefined
+    paused=false
+    failures=0
+    answers.clear()
+    uncertain.clear()
+    clearViews()
+    notice.remove()
+  }
   async function stop(node:HTMLElement,row:InlineReceipt,id:string) {
     const sessionId=active
     const {eventId,turn}=row
@@ -160,7 +214,13 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
       const data=await request('agent-receipts/stop',{signal,method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({sessionId,eventId,turn})})
       confirmed=data===null
-    } catch {
+    } catch(error) {
+      if(!signal.aborted && active===sessionId && noAccess(error)) {
+        clearPrivateState()
+        ++epoch
+        loading=false
+        return
+      }
       // 写入结果不明时只查原记录，不自动重发停止请求。
     } finally {
       stopping.delete(id)
@@ -220,11 +280,13 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
       mounted.add(node)
     }
     for(const [node,view] of views) if(!mounted.has(node)) { view.remove();views.delete(node) }
+    showCheckState()
   }
 
   async function update(version:number,older=false) {
-    if(signal.aborted || version!==epoch || !active) return
+    if(signal.aborted || version!==epoch || !active || loading) return
     loading=true
+    showCheckState()
     try {
       const cursor=older && before ? '&before='+before : ''
       const value=await request('agent-receipts?sessionId='+encodeURIComponent(active)+cursor,{signal})
@@ -232,6 +294,8 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
       if(!Array.isArray(value) || value.length>20 || !value.every(valid)) throw Error('原会话状态无效')
       if(older && before && value.some(item=>item.turn>=before!)) throw Error('原会话分页无效')
       failures=0
+      paused=false
+      lastChecked=new Date()
       if(!older) answers.clear()
       before=value.length===20?Math.min(...value.map(item=>item.turn)):undefined
       for(const row of value) answers.set(row.eventId,row)
@@ -242,17 +306,20 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
         if(missing<=0) return
         missing--
       }
-    } catch {
+    } catch(error) {
       if (signal.aborted || version!==epoch) return
-      answers.clear()
-      clearViews()
-      before=undefined
-      if(++failures>=3) return
+      if(noAccess(error) || error && typeof error==='object' && 'status' in error && error.status===404) {
+        clearPrivateState()
+        return
+      }
+      if(++failures>=3) { paused=true;return }
+      paused=false
     } finally {
-      if(version===epoch) loading=false
+      if(version===epoch) {loading=false;showCheckState()}
     }
     window.clearTimeout(timer)
-    if (++attempts<90) timer=window.setTimeout(()=>void update(version),attempts<15?1800:10000)
+    if (++attempts<90) timer=window.setTimeout(()=>void update(version,older && failures>0),attempts<15?1800:10000)
+    else {paused=true;showCheckState()}
   }
   function sync(force=false,justInterrupted=false) {
     if(signal.aborted) return
@@ -262,14 +329,14 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     const selected=area?.dataset.conversationSession??''
     if(selected!==active || force) {
       window.clearTimeout(timer)
-      if(selected!==active) { active=selected;answers.clear();uncertain.clear();clearViews() }
+      if(selected!==active) { clearPrivateState();active=selected }
       before=undefined
       loading=false
       attempts=failures=0
       missing=justInterrupted?2:0
       const version=++epoch
       if(active) timer=window.setTimeout(()=>void update(version),250)
-    } else if(before && !loading && area && Array.from(area.querySelectorAll<HTMLElement>('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]'))
+    } else if(before && !loading && !paused && !failures && area && Array.from(area.querySelectorAll<HTMLElement>('[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]'))
       .some(row=>Number(row.dataset.chatTurn)<before!)) {
       void update(epoch,true)
     }
@@ -294,6 +361,6 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
     attributeFilter:['data-conversation-session','data-chat-node-key','data-chat-turn','hidden']})
   win.addEventListener('pagehide',()=>local.abort(),{once:true,signal})
   doc.addEventListener('visibilitychange',()=>{if(!doc.hidden) sync(true)},{signal})
-  signal.addEventListener('abort',()=>{epoch++;observer.disconnect();fold();window.clearTimeout(timer);answers.clear();clearViews()},{once:true})
+  signal.addEventListener('abort',()=>{epoch++;observer.disconnect();fold();clearPrivateState()},{once:true})
   sync()
 }
