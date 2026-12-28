@@ -1,3 +1,4 @@
+import {qualityNext} from './image-quality.ts'
 import {aspectOf} from '../../packages/contracts/image-options.ts'
 import {randomUUID} from 'node:crypto'
 import sharp from 'sharp'
@@ -325,6 +326,16 @@ export function startImages(store:Store) {
       console.error('生图作业需复核',/^[A-Z0-9]{5}$/.test(code)?code:'内部异常')
     } finally {busy=false}
   }
+  // 成品先交付。慢速质检独立领取，任何异常都不得改写生图状态或重新发单。
+  let checking=false
+  async function check() {
+    if(checking) return
+    checking=true
+    try { await qualityNext(store,defaults.chatKey,defaults.root) }
+    catch { console.error('成品质检状态需核对') }
+    finally { checking=false }
+  }
+  setInterval(()=>void check(),4000).unref()
   setInterval(()=>void tick(),2000).unref()
   return ()=>void tick()
 }

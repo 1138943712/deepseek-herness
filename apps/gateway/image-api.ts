@@ -157,6 +157,8 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   for(let n=1;n<versions.length;n++) await db.query(
     'INSERT INTO app.image_reference(employee_id,task_id,position_no,asset_id,sha256) VALUES($1,$2,$3,$4,$5)',
     [id,task,n+1,input.referenceAssetIds[n],versions[n]])
+  if(routed && scope===ImageScope.SelfService) await db.query(
+    'INSERT INTO app.image_quality(employee_id,task_id,criteria) VALUES($1,$2,$3)',[id,task,input.instruction])
   return {task:await get(db,id,task),created:true}
 }
 
