@@ -29,6 +29,16 @@ END $$;
 \ir image.sql
 \ir chat.sql
 \ir image-scope.sql
+\ir image-studio.sql
+\ir ../../db/rollback-image-studio.sql
+\ir ../../db/rollback-image-studio.sql
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>10
+       OR to_regclass('app.image_reference') IS NOT NULL OR to_regclass('app.image_quality') IS NOT NULL
+       OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+           AND attname IN ('aspect_ratio_code','archive_recovery_count') AND NOT attisdropped)
+    THEN RAISE EXCEPTION 'v11 回退不完整'; END IF;
+END $$;
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-chat-steps.sql
 DO $$ BEGIN
@@ -114,6 +124,7 @@ END $$;
 \ir rls.sql
 \ir memory.sql
 -- 带有 v1 数据的升级单独演练。数据只留在专用测试集群中，不触及真实部署。
+\ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
@@ -137,6 +148,7 @@ DO $$ BEGIN
 END $$;
 UPDATE app.employee_binding SET status_code=10 WHERE employee_id=101;
 \ir memory.sql
+\ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
@@ -153,6 +165,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'v3 升级丢失 v2 记忆'; END IF;
 END $$;
 \ir review.sql
+\ir ../../db/rollback-image-studio.sql
 \ir ../../db/rollback-chat-steps.sql
 \ir ../../db/rollback-image-review.sql
 \ir ../../db/rollback-image-template.sql
@@ -169,7 +182,7 @@ COMMIT;
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
-       OR (SELECT count(*) FROM app.schema_migration) <> 10
+       OR (SELECT count(*) FROM app.schema_migration) <> 11
     THEN RAISE EXCEPTION '升级丢失 v3 整理记录'; END IF;
 END $$;
-\echo 'PASS 安装、重入、v10 到 v1 独立回退、重装、带数据升级和隔离测试'
+\echo 'PASS 安装、重入、v11 到 v1 独立回退、重装、带数据升级和隔离测试'

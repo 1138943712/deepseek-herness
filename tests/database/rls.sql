@@ -40,8 +40,9 @@ BEGIN
     THEN RAISE EXCEPTION '样例编号被占用或账号未启用'; END IF;
     FOR col IN
         SELECT t.relname, a.attname, obj_description(t.oid,'pg_class') AS table_note,
-               col_description(t.oid,a.attnum) AS note, a.attnotnull, a.atttypid, a.atthasdef
+               col_description(t.oid,a.attnum) AS note, a.attnotnull, a.atttypid, pg_get_expr(d.adbin,d.adrelid) AS default_expr
         FROM pg_class t JOIN pg_attribute a ON a.attrelid = t.oid
+        LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
         WHERE t.relnamespace = 'app'::regnamespace AND t.relkind = 'r'
           AND a.attnum > 0 AND NOT a.attisdropped
     LOOP
@@ -50,7 +51,8 @@ BEGIN
         IF col.attname LIKE '%\_code' ESCAPE '\' THEN
             IF col.atttypid NOT IN ('smallint'::regtype,'integer'::regtype)
                 OR col.attnotnull <> (col.attname NOT IN ('reason_code','result_code','failure_code','request_scope_code'))
-                OR col.atthasdef
+                OR col.default_expr IS DISTINCT FROM (CASE WHEN (col.relname,col.attname) IN
+                    (('image_task','aspect_ratio_code'),('image_quality','status_code')) THEN '10' ELSE NULL END)
                 OR col.note !~ '[0-9]+='
             THEN RAISE EXCEPTION '枚举类型、空值、默认值或注释不符 %.%', col.relname,col.attname; END IF;
         END IF;

@@ -55,26 +55,32 @@ export function databaseVersion(prefix:string[]) {
     EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
       AND attname='reviewed_at' AND NOT attisdropped),
     EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.chat_usage')
-      AND attname='step_no' AND NOT attisdropped)
+      AND attname='step_no' AND NOT attisdropped),
+    (to_regclass('app.image_reference') IS NOT NULL)::int +
+    (to_regclass('app.image_quality') IS NOT NULL)::int +
+    (SELECT count(*) FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+      AND attname IN ('aspect_ratio_code','archive_recovery_count') AND NOT attisdropped)
     FROM app.schema_migration`)
-  if(state==='1,2,3,4,5|f|f|f|f|f')return 5
-  if(state==='1,2,3,4,5,6|t|f|f|f|f')return 6
-  if(state==='1,2,3,4,5,6,7|t|t|f|f|f')return 7
-  if(state==='1,2,3,4,5,6,7,8|t|t|t|f|f')return 8
-  if(state==='1,2,3,4,5,6,7,8,9|t|t|t|t|f')return 9
-  check(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t','迁移历史或业务对象不匹配')
-  return 10
+  if(state==='1,2,3,4,5|f|f|f|f|f|0')return 5
+  if(state==='1,2,3,4,5,6|t|f|f|f|f|0')return 6
+  if(state==='1,2,3,4,5,6,7|t|t|f|f|f|0')return 7
+  if(state==='1,2,3,4,5,6,7,8|t|t|t|f|f|0')return 8
+  if(state==='1,2,3,4,5,6,7,8,9|t|t|t|t|f|0')return 9
+  if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0')return 10
+  check(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4','迁移历史或业务对象不匹配')
+  return 11
 }
 
 // 试点库较小。每个表对完整行排序后在库内归并，仅导出总数和摘要。防止只比较行数遗漏替换与撤权。
 export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
-  check([5,6,7,8,9,10].includes(target)&&target<=version,'恢复点版本不兼容')
+  check([5,6,7,8,9,10,11].includes(target)&&target<=version,'恢复点版本不兼容')
   const tables=['schema_migration','employee_binding','asset','asset_check','audit_event',
     'memory_event','memory_evidence','memory_review','memory_usage','memory_use','memory_version','memory_withdrawal',
     'image_attempt','image_task','image_evidence','image_quota']
   if(version>=6)tables.push('chat_usage')
+  if(version>=11)tables.push('image_reference','image_quality')
   // 与旧恢复点比较时，仅省略旧数据升级后补入的默认值，保留新增步骤和自助请求。
   const statements=tables.map(table=>{
     let row='to_jsonb(t)'
@@ -84,6 +90,8 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
       row="CASE WHEN t.reviewed_at IS NULL THEN to_jsonb(t)-'reviewed_at' ELSE to_jsonb(t) END"
     if(table==='image_task' && version>=7 && target<7)
       row="CASE WHEN t.request_scope_code IS NULL THEN ("+row+")-'request_scope_code' ELSE "+row+" END"
+    if(table==='image_task' && version>=11 && target<11)
+      row="CASE WHEN t.aspect_ratio_code=10 AND t.archive_recovery_count=0 THEN ("+row+")-'aspect_ratio_code'-'archive_recovery_count' ELSE "+row+" END"
     return "SELECT '"+table+"',count(*),encode(sha256(convert_to("+
       "coalesce(jsonb_agg("+row+" ORDER BY "+row+"),'[]'::jsonb)::text,'UTF8')),'hex') FROM app."+table+" t"+
       (table==='schema_migration'?' WHERE t.version_no<='+target:'')
@@ -95,6 +103,11 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<11 && version>=11) {
+    check(!result.image_reference.count && !result.image_quality.count,'已有附加参考图或质检，禁止使用早于 v11 的快照恢复')
+    delete result.image_reference
+    delete result.image_quality
+  }
   if(target===5 && version>=6) {
     check(result.chat_usage.count===0,'已有普通对话尝试，禁止用 v5 快照恢复')
     delete result.chat_usage
@@ -105,6 +118,7 @@ export function idle(prefix:string[]) {
   const version=databaseVersion(prefix)
   const status=sql(prefix,`SELECT current_setting('server_version_num')::int/10000=18
     ${version>=6?'AND NOT EXISTS(SELECT FROM app.chat_usage WHERE status_code=10)':''}
+    ${version>=11?'AND NOT EXISTS(SELECT FROM app.image_quality WHERE status_code IN (10,20))':''}
     AND (SELECT count(*) FROM app.employee_binding WHERE (employee_id,slot_code) IN ((101,10),(102,20)))=2
     AND NOT EXISTS(SELECT FROM app.image_task t WHERE stage_code<>50
       ${version>=9?'AND (t.reviewed_at IS NULL OR EXISTS (SELECT FROM app.image_evidence e JOIN app.image_attempt a USING(employee_id,attempt_id) WHERE a.employee_id=t.employee_id AND a.task_id=t.task_id))':''})

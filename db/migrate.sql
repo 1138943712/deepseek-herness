@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=10)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=9))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=9)
@@ -287,6 +289,47 @@ DO $$ BEGIN
            AND pg_get_indexdef(indexrelid,2,false)='event_key'
            AND pg_get_expr(indpred,indrelid)='(status_code = 10)')
     THEN RAISE EXCEPTION '对话请求步骤、主键或单笔待核实保护不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11) AS add_image_studio \gset
+\if :add_image_studio
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/011-image-studio.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=11)
+       OR (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
+           WHERE c.oid IN ('app.image_reference'::regclass,'app.image_quality'::regclass)
+             AND c.relowner='pilot_owner'::regrole AND c.relrowsecurity
+             AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL AND p.polcmd='*'
+             AND p.polroles=ARRAY['pilot_app'::regrole::oid])<>2
+       OR (SELECT count(*) FROM pg_policy
+           WHERE polrelid IN ('app.image_reference'::regclass,'app.image_quality'::regclass))<>2
+       OR (SELECT count(*) FROM pg_attribute a JOIN pg_attrdef d
+           ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+           WHERE a.attrelid='app.image_task'::regclass AND a.attnotnull AND NOT a.attisdropped
+             AND (a.attname,a.atttypid,pg_get_expr(d.adbin,d.adrelid)) IN
+                 (('aspect_ratio_code','smallint'::regtype,'10'),('archive_recovery_count','integer'::regtype,'0'))
+             AND col_description(a.attrelid,a.attnum) IS NOT NULL)<>2
+       OR NOT has_column_privilege('pilot_app','app.image_task','aspect_ratio_code','INSERT')
+       OR has_column_privilege('pilot_app','app.image_task','aspect_ratio_code','UPDATE')
+       OR NOT has_column_privilege('pilot_app','app.image_task','archive_recovery_count','UPDATE')
+       OR has_column_privilege('pilot_app','app.image_task','archive_recovery_count','INSERT')
+       OR has_any_column_privilege('pilot_worker','app.image_reference','SELECT,INSERT,UPDATE')
+       OR has_any_column_privilege('pilot_worker','app.image_quality','SELECT,INSERT,UPDATE')
+       OR has_table_privilege('pilot_app','app.image_reference','DELETE,TRUNCATE')
+       OR has_table_privilege('pilot_app','app.image_quality','DELETE,TRUNCATE')
+       OR has_any_column_privilege('pilot_app','app.image_reference','UPDATE')
+       OR has_column_privilege('pilot_app','app.image_quality','criteria','UPDATE')
+       OR has_column_privilege('pilot_app','app.image_quality','status_code','INSERT')
+       OR NOT has_column_privilege('pilot_app','app.image_quality','status_code','UPDATE')
+       OR (SELECT count(*) FROM pg_trigger WHERE tgenabled IN ('A','O') AND (tgrelid,tgname) IN (
+           ('app.image_task'::regclass,'image_options_guard'),('app.image_task'::regclass,'image_task_cancel_quality'),
+           ('app.employee_binding'::regclass,'employee_binding_cancel_quality'),
+           ('app.image_reference'::regclass,'image_reference_guard'),
+           ('app.image_quality'::regclass,'image_quality_registration'),('app.image_quality'::regclass,'image_quality_guard')))<>6
+    THEN RAISE EXCEPTION '附加参考图、比例、归档恢复或质检保护不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

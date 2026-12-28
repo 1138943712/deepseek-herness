@@ -142,10 +142,10 @@ async function drill() {
     check(JSON.stringify(fingerprint(prefix))===JSON.stringify(point.tables),'还原内容不一致')
     idle(prefix)
     run('run','--rm','-T','--no-deps','migrate')
-    check(databaseVersion(prefix)===10,'未完成 v10 迁移')
+    check(databaseVersion(prefix)===11,'未完成 v11 迁移')
     fresh(point.tables,compare(prefix))
     check(query('SELECT app.prune_memory()')==='0','发现需清理的过期记忆，隔离等待复核')
-    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v10 迁移检查通过')
+    console.log('恢复',Object.keys(point.tables).length,'张表并逐表核对行数和摘要，v11 迁移检查通过')
     for(const name of volumes){
       stage='还原和比对 '+name
       const target=name.startsWith('home')?'/home/node':name.startsWith('assets')?'/opt/private-assets':'/opt/image-ledger'
@@ -244,7 +244,8 @@ async function drill() {
     console.log('双账号同号文件断开时本人返回 503、另一人仍可用，恢复后摘要一致，双向错误审计和日志脱敏通过')
     const after=compare(prefix)
     if(snapshotVersion>=6)check(after.chat_usage.sha===reference.chat_usage.sha,'演练改变了对话用量')
-    for(const name of ['image_task','image_attempt','image_quota','asset','memory_version','memory_withdrawal']){
+    for(const name of ['image_task','image_attempt','image_quota','asset','memory_version','memory_withdrawal',
+      ...(snapshotVersion>=11?['image_reference','image_quality']:[])]){
       check(after[name].sha===reference[name].sha,'演练改变了受保护内容')
     }
     console.log('A、B 轮流停用，另一人正常，重启后禁用仍有效，重新启用后旧会话继续被拒绝。无新增提交。')
