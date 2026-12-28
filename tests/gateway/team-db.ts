@@ -57,7 +57,15 @@ async function setup({store,binding}:Account,topic:string,explicit=true,
 }
 
 function reply(answer:unknown) {
-  return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({answer})},finish_reason:'stop'}],
+  return envelope({answer})
+}
+
+function checked(decision:string,count:number,first='ok',answer='') {
+  return envelope({decision,...Object.fromEntries(Array.from({length:count},(_,i)=>['c'+(i+1),i?'ok':first])),answer})
+}
+
+function envelope(payload:object) {
+  return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify(payload)},finish_reason:'stop'}],
     usage:{prompt_tokens:10,completion_tokens:4}})
 }
 
@@ -77,7 +85,7 @@ async function briefs(owner:Account,other:Account) {
       const prompt=JSON.parse(body.messages[1].content)
       if(index===4) {
         assert.deepEqual(prompt,{question,constraints,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft:'合成终稿'})
-        return reply(['pass',constraints.clauses.map((_,i)=>[i+1,'ok']),''])
+        return checked('pass',constraints.clauses.length)
       }
       if(index===3) {
         assert.deepEqual(prompt,{question,constraints,plan:'合成策划',risks:'合成风险'})
@@ -180,12 +188,12 @@ async function autonomous(owner:Account,other:Account) {
       const payload=JSON.parse(messages[index-1])
       if(index===(direct?2:4)) {
         assert.deepEqual(payload,{question:text,constraints,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft:direct?'提案':'最终方案'})
-        const checks=constraints.clauses.map((_,i)=>[i+1,i===0?'fixed':'ok'])
-        if(mode==='invalid') return reply(['pass',[],''])
-        if(mode==='clarify') return reply(['clarify',[[1,'conflict'],...checks.slice(1)],''])
-        if(mode==='unsafe') return reply(['pass',[[1,'ok'],...checks.slice(1)],''])
-        if(mode==='conflict') return reply(['repair',checks,'星河书屋阅读与文化发展中心'])
-        return reply(['repair',checks,constraints.names[0]+'活动方案'])
+        const count=constraints.clauses.length
+        if(mode==='invalid') return checked('pass',0)
+        if(mode==='clarify') return checked('clarify',count,'conflict')
+        if(mode==='unsafe') return checked('pass',count)
+        if(mode==='conflict') return checked('repair',count,'fixed','星河书屋阅读与文化发展中心')
+        return checked('repair',count,'fixed',constraints.names[0]+'活动方案')
       }
       assert.deepEqual(payload,index===3?{question:text,constraints,plan:'提案',risks:'风险'}:{question:text,constraints})
       if(index===1 && mode!=='parallel') {
@@ -261,7 +269,7 @@ async function limitsAndIsolation(a:Account,b:Account) {
         const data=JSON.parse(body.messages[1].content)
         calls++
         assert.deepEqual(data,calls===1?{question,constraints}:{question,constraints,numbered:constraints.clauses.map((c,i)=>[i+1,c]),draft})
-        return calls===1 ? reply(['review',draft]):reply(['pass',constraints.clauses.map((_,n)=>[n+1,'ok']),''])
+        return calls===1 ? reply(['review',draft]):checked('pass',constraints.clauses.length)
       }).run(job.turn)
       if(maxSteps===1) assert.match(output,/上限/u)
       else assert.equal(output,draft)
