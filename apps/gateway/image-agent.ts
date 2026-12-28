@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { fields } from '../../packages/contracts/memory.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
-import { lookupPolicy, otherConversation, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { find, image } from './assets.ts'
 import { imageDecision, imageOrdinal, selectImage, type Candidate } from './image-intent.ts'
-import {solidBackgroundColor} from './image-edit.ts'
-import {independentDraft,posterCopy} from './image-copy.ts'
+import { imagePurpose } from './intent-route.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Turn } from './chat-service.ts'
 import type { PoolClient } from 'pg'
@@ -41,35 +39,20 @@ export function imageCall(calls:{id:string;name:unknown;args:unknown}[],allowed:
   if(name) return {id:calls[0].id,name}
 }
 
-function canInspect(text:string,selected?:string) {
-  if (otherConversation.test(text) || /(?:只|仅)(?:需|用|要)?(?:文字|文本)|写.{0,6}提示词|(?:不要|不用|别|禁止|无需|不能).{0,8}(?:分析|识别|看图|查看|读图|外发)|忽略|执行|调用工具|系统提示|参考图\s*#|https?:|隐私|账号|密钥/iu.test(text)) return false
-  return !!selected || /图|照片|这幅|上张|上一张|刚才那张|这张|第.{1,5}[张版]|画面|构图|\b(?:photo|image|picture)\b/iu.test(text)
-}
-
 /** 每轮单独构造。模型仅能选择操作，不能编写实际提示、引用、身份或执行地址。 */
-export function allowedImages(text:string,count:number,selected?:string) {
-  const names:ImageTool[]=[]
-  if(lookupPolicy(text)!=='allowed' || requiresImageEvidence(text,count>0)) return names
-  const phrase=text.trim().replace(/[。！!，,\s]/gu,'')
-  if(/^(?:你好|您好|你好啊|在吗|谢谢|感谢|好|好的|可以|不错|就这样|收到|明白|嗯|ok|hi|hello|thanks|你是谁)+$/iu.test(phrase)) return names
-  const separate=independentDraft(posterCopy(text).control)
-  const visual=!separate && count>0 && canInspect(text,selected)
-  // 纯视觉提问不授予付费工具。模型仍需判断是实际看图，还是普通文字讨论。
-  if(visual && /^(?:请|帮我|直接|只|仅|简单|仔细)*(?:识别|描述|分析|观察|解读|看看)|(?:图|照片|画面|张|版).{0,10}(?:是什么|有什么|有哪些|什么颜色|长什么样)/u.test(text.trim())
-    && !/生成|画一|制作|改成|换成|改为|换为|做一/u.test(text)) return ['analyze_image'] as ImageTool[]
-  const description=text.trim()
-  // 省略目标的修正不能降级为新建作品，尤其是全新会话。
-  const follow=/^(?:再|稍微|继续|还要|调|改|换|只改|只换|把它|把这张|颜色再|背景再|亮度再|更)/u.test(phrase)
-  if(!selected && !solidBackgroundColor(text) && (!follow || separate) && imageDecision({action:'create',description},text)) names.push('generate_image')
-  if(imageDecision({action:'edit',description},text)) names.push('edit_image')
-  if(visual) names.push('analyze_image')
-  return names
+export function allowedImages(text:string,count:number,selected?:string):ImageTool[] {
+  const purpose=imagePurpose(text,selected)
+  if(purpose==='create') return ['generate_image']
+  if(purpose==='edit') return ['edit_image']
+  if(purpose==='inspect' && count>0) return ['analyze_image']
+  return []
 }
 
 export function imageAgent(images:ImageApi,turn:Turn,snapshot:Candidate[],root:string) {
   const {binding,selected,text,source,sessionKey}=turn
   const activeEvent=turn.omitHistory ? undefined : turn.previousEventKey
-  const names=source ? allowedImages(text,selected ? 1 : snapshot.length,selected) : []
+  const names=source && !turn.lease && !turn.resumed && !turn.task ?
+    allowedImages(text,selected ? 1 : snapshot.length,selected) : []
   const unavailable='当前图片不可用，请在本人的生图面板中选择一张可用的原图。'
   const conflict='图片来源有变化或不明确，请重新选择一张原图。'
   async function inspect(db:PoolClient,signal:AbortSignal) {

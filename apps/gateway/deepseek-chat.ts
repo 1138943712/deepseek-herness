@@ -181,10 +181,11 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   request: typeof fetch, json: boolean, maxTokens: number, context?: Context
 ): Promise<Usage & {content?:string; tools?:ToolRequest; image?:ImageCall}> {
   const trace = context?.messages
-  const allowed = imageTurn(context) ? context?.imageTools ?? [] : []
-  const choices = context && context.messages.filter(message => message.role === 'assistant').length < (context.policy?.maxSteps??maxChatSteps) - 1
-    ? [...(imageTurn(context) ? [] : chatTools(context.access,context.memory)), ...imageDefinitions(allowed)] : []
-  const tools=choices.filter(tool=>!context?.policy || context.policy.tools[tool.function.name])
+  // 图片由当前本人消息单独授权，只读策略的工具表并不包含图片动作。两种工具绝不混用。
+  const hasNextStep=context && context.messages.filter(message=>message.role==='assistant').length < (context.policy?.maxSteps??maxChatSteps)-1
+  const allowed = hasNextStep && imageTurn(context) ? context.imageTools ?? [] : []
+  const tools = allowed.length ? imageDefinitions(allowed) : hasNextStep ?
+    chatTools(context.access,context.memory).filter(tool=>!context.policy || context.policy.tools[tool.function.name]) : []
   const {msg,reason,inputTokens,outputTokens}=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs)
   const result={inputTokens,outputTokens}
   if(!msg) return result

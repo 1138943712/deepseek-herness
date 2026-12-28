@@ -142,6 +142,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if (notice && turn.resumed) throw new UnverifiedTask(notice)
     if (notice) return notice
     const textOnly = lookupPolicy(text)==='disabled'
+    const noPrior=memoryDirectives(text).discardHistory
     signal.throwIfAborted()
     const policy=turn.policy
     const limit=policy?.maxSteps??maxChatSteps
@@ -164,11 +165,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if(policy?.memoryEnabled===false && memoryDirectives(text).inquiry) return clarify('管理员已关闭本轮个人记忆查询。')
       if(turn.task) return {known,revision,candidates:[],focusKey:undefined,
         available:policy?.memoryEnabled?await remainingTopics(memory,turn,known):[]}
-      if(turn.recoveryVersion!==3) history.prepareTask(turn,revision)
+      if(!noPrior && turn.recoveryVersion!==3) history.prepareTask(turn,revision)
       const reference = followReference(text)
-      const focusKey = turn.lease?.focusKey ?? (reference && history.previous(turn,revision)?.[reference])
+      const focusKey = noPrior ? undefined : turn.lease?.focusKey ?? (reference && history.previous(turn,revision)?.[reference])
       if (reference==='other' && !focusKey) return clarify('无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。')
-      const candidates = textOnly ? [] : await images.candidates(db,binding,turn.sessionKey,
+      const candidates = textOnly || noPrior ? [] : await images.candidates(db,binding,turn.sessionKey,
         requiresImageEvidence(text,true) ? '' : text)
       signal.throwIfAborted()
       if (reference==='current' && !focusKey && candidates.length && /它|那张|这张/u.test(text)) {
@@ -179,7 +180,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if ('clarify' in permit) return permit.clarify
     const {known,revision,candidates,focusKey} = permit
     const rules=known.map(row=>row.ruleText)
-    const pairs = turn.task || policy?.memoryEnabled===false || textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
+    const pairs = noPrior || turn.task || policy?.memoryEnabled===false || textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
     const query = agentTools(images,binding,turn,focusKey,known,permit.available,limit,policy?.memoryEnabled,policy?.tools.get_preference)
     if(turn.task && policy && turn.lease) return runTask(store,turn,query,key,request,signal,remaining,progress)

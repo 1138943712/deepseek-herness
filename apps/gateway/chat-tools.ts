@@ -3,6 +3,7 @@ import { ChatStep, type ChatProgress } from '../../packages/contracts/chat-progr
 import type { ImageApi } from './image-api.ts'
 import type { Binding } from './store.ts'
 import { lookupPlan, matchFocus, outsideLookup, taskKey, type LookupFocus, type LookupPlan, type Ordinal, type ReportTarget } from './chat-lookup.ts'
+import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import { lookupPolicy } from '../../packages/contracts/image-intent.ts'
 
 import { checkedCalls, defineQuery, definitions, proposedCalls, readBatch, validateBatch, type Definition, type ToolMessage } from './read-tools.ts'
@@ -58,7 +59,7 @@ export function imageQueries<Db>(images: ImageReader<Db>, binding: Binding, sess
   let plan: LookupPlan | undefined
   const details = new Map<number, Awaited<Detail>>()
   const usedIds = new Set<string>()
-  const policy = lookupPolicy(question)
+  const policy = memoryDirectives(question).discardHistory ? 'disabled' : lookupPolicy(question)
   function access(): Access {
     if (policy !== 'allowed') return []
     if (!plan) return 'list'

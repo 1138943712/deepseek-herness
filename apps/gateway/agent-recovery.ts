@@ -1,6 +1,7 @@
 import { retryRead } from './task-read.ts'
 import { isAgentPolicy, type AgentPolicy } from '../../packages/contracts/agent-settings.ts'
 import { readAgentPolicy,recordAgentStep } from './agent-settings-runtime.ts'
+import { intentRoute } from './intent-route.ts'
 import { needsTaskHistory,parseTask,maxTaskMessages } from './task-context.ts'
 import { StaleToolReceipt } from './agent-tools.ts'
 import { selection } from './image-selection.ts'
@@ -11,7 +12,7 @@ import type { PoolClient } from 'pg'
 import { RunStage as Stage, RecoveryStatus, isAgentSource, isRecoveryData, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
 import { isChatProgress, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { fields, memoryId, positive, record, type Input, type Reference } from '../../packages/contracts/memory.ts'
-import { priorTaskData, type Scope } from '../../packages/contracts/memory-rules.ts'
+import { memoryDirectives, priorTaskData, type Scope } from '../../packages/contracts/memory-rules.ts'
 import type { Binding, Store } from './store.ts'
 import { digest, memoryStore } from './memory-store.ts'
 import type { Turn } from './chat-service.ts'
@@ -130,11 +131,13 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
   const phase3=turn.recoveryVersion===3
   if(phase3) turn.policy??=await readAgentPolicy(db)
   const remaining=turn.policy?.budgetMs??50000
-  const requiresPrior=(!phase3 || !parseTask([turn.text]) && !needsTaskHistory(turn.text)) && !!turn.previousEventKey && !turn.omitHistory &&
+  const route=phase3 ? intentRoute(turn.text,turn.selected) : undefined
+  if(route==='image') throw new UnverifiedTask()
+  const requiresPrior=route!=='task' && !!turn.previousEventKey && !turn.omitHistory &&
     /刚才|接着|上面|上次|前面|上一(?:个|条|次|份)|继续|照旧|刚说|如上|照着|前文|按原来|它|另一张/u.test(turn.text)
   const revision=await activeRevision(db,binding.employeeId)
-  if(phase3) turn.sources=await taskSources(db,turn,revision,input.sessionId)
-  else prepare?.(turn,revision)
+  if(phase3) turn.sources=route==='task' ? await taskSources(db,turn,revision,input.sessionId) : []
+  else if(!memoryDirectives(turn.text).discardHistory) prepare?.(turn,revision)
   const owner=randomUUID()
   const inputHash=digest(input.sessionId,input.eventId,input.text)
   const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
@@ -403,6 +406,10 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       if(!current || !isAgentSource(current) || turn.eventKey!==digest('chat',current.sessionId,current.eventId) ||
         turn.lease?.inputHash!==digest(current.sessionId,current.eventId,current.text)) throw new UnverifiedTask()
       if(turn.recoveryVersion===3) {
+        const route=intentRoute(turn.text,turn.selected)
+        // 旧断点不能因新路由获得图片执行权，禁止在新策略不再允许时读取历史来源。
+        if(route==='image' || turn.sources?.length && (route!=='task' || !needsTaskHistory(turn.text)))
+          throw new UnverifiedTask()
         const history=await Promise.all((turn.sources??[]).map(async ref=>{
           const prior=await verifiedRead(ref.eventId)
           if(prior===undefined) throw Error('暂时无法核实清单来源')
@@ -411,7 +418,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
             throw new UnverifiedTask()
           return prior.text
         }))
-        turn.task=parseTask([...history,turn.text])
+        turn.task=route==='task' ? parseTask([...history,turn.text]) : undefined
       }
       if(turn.prior) {
         const prior=await source(marker,turn.prior.eventId).catch(()=>undefined)
@@ -467,6 +474,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
         refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true,recoveryVersion:data.recoveryVersion,
         policy:data.policy,sources:data.sources,source:{sessionId:input.sessionId,sourceMessageId:input.eventId,outputIndex:1}}
+      if(data.prior && memoryDirectives(turn.text).discardHistory) throw new UnverifiedTask()
       if(data.prior) {
         const original=await source(marker,data.prior.eventId).catch(()=>undefined)
         if(original===undefined) return

@@ -17,5 +17,13 @@ export function posterCopy(text:string) {
 
 /** 明确要求与上图无关时，只允许新建。单独的“再浅些”仍是修正。 */
 export function independentDraft(text:string) {
-  return /^(?:请|帮我|给我|请帮我)?再(?:画|做|生成)(?:一|1)?[张幅个]?[^\s，。！？,]{1,80}[，,]?(?:与|和)(?:上图|上一张图?|原图)无关[。！!]?$/u.test(text.trim())
+  const value=text.trim().replace(/\s/gu,'')
+  return /^(?:请|帮我|给我|请帮我)?再(?:给我|帮我)?(?:画|做|生成|创作)(?:一|1)?[张幅个]?(?:[^\s，。！？,]{1,80}[，,]?(?:与|和)(?:上图|上一?张图?|原图)无关|(?:与|和)(?:上图|上一?张图?|原图)无关的[^\s，。！？,]{1,80})[。！!]?$/u.test(value)
+}
+
+/** 前半句明确要求新作时，后半句“背景换成橙色”是构图要求。指代已有图片仍按原图处理。 */
+export function newArtwork(text:string) {
+  const value=text.normalize('NFKC').replace(/\s/gu,'')
+  return /^(?:请|帮我|给我|为我|帮忙|直接|麻烦){0,4}(?:生成|画|制作|做|创作|绘制|设计|来)(?:一|1)?[张幅].+/u.test(value) &&
+    !/原图|底图|参考|上图|上一|这张|那张|[第前后].{0,3}[张版]|刚才|之前|以前|沿用|同样|照着|它|修改|改图/u.test(value)
 }

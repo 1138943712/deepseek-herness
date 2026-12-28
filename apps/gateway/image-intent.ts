@@ -2,7 +2,7 @@ import { fields } from '../../packages/contracts/memory.ts'
 import { isImageInput, type ImageInput } from '../../packages/contracts/image.ts'
 import { blocksImageSubmission, otherConversation } from '../../packages/contracts/image-intent.ts'
 
-import {independentDraft,posterCopy} from './image-copy.ts'
+import {independentDraft,newArtwork,posterCopy} from './image-copy.ts'
 
 export type ImageAction = 'create' | 'edit'
 export interface ImageDecision { action: ImageAction; description: string }
@@ -65,7 +65,8 @@ export function imageDecision(value: unknown, text: string): ImageDecision | und
   const {control}=posterCopy(text)
   if(independentDraft(control) && value.action==='edit') return
   if (value.action === 'create' && !independentDraft(control) && (newest.test(control) || referencesOtherImage(control)
-    || /这张图|那张图|原图|再来一张|修改|改图|换个背景|换成|改成|改为/u.test(control))) return
+    || /这张图|那张图|原图|再来一张|修改|改图/u.test(control)
+    || !newArtwork(control) && /换个背景|换成|改成|改为/u.test(control))) return
   return {action:value.action, description:value.description}
 }
 

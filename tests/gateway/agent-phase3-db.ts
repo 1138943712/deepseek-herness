@@ -338,19 +338,32 @@ async function sockets(owner:Account) {
   const original=globalThis.fetch
   const sessionId=randomUUID()
   const messages=new Map<string,Input>()
+  let priorReads=0,imageReads=0
   let marker='',input:Input
   const source=createServer((req,res)=>void (async()=>{
     let raw=''
     for await(const part of req) raw+=part
     const ref=JSON.parse(raw)
     if(req.url!=='/api/v1/agent/source' || marker!==ref.marker) return res.writeHead(410).end()
+    if(ref.priorEventId) priorReads++
     const data=ref.priorEventId?messages.get(ref.priorEventId):input
     res.end(JSON.stringify({code:200,message:'已核对',data}))
   })()).listen('/run/relay/agent.sock')
   await once(source,'listening')
   const mock=model('aggregate_data','finish','aggregate_data','finish','aggregate_data','finish','calculate','finish')
-  globalThis.fetch=mock.request
-  const bridge=serveMemory(owner.store,imageApi(owner.store,()=>assert.fail('禁止生图')),{chat:'mock-only'})
+  let active=mock
+  globalThis.fetch=(url,init)=>active.request(url,init)
+  const images=imageApi(owner.store,()=>assert.fail('禁止生图'))
+  const bridge=serveMemory(owner.store,{
+    ...images,
+    async candidates(...args) {
+      imageReads++
+      if(active===mock) return images.candidates(...args)
+      return [{assetId:'807',sha256:'a'.repeat(64),mode:20}]
+    },
+    async recentForChat(...args) { imageReads++;return images.recentForChat(...args) },
+    async statusForChat(...args) { imageReads++;return images.statusForChat(...args) },
+  },{chat:'mock-only'})
   try {
     await once(bridge,'listening')
     for(const [text,expected] of [[first,'46盒'],['再加丙8盒','54盒'],['乙改成27盒','52盒'],['计算 (17+27+8)*3','156']]) {
@@ -368,6 +381,38 @@ async function sockets(owner:Account) {
     }
     mock.verify()
     console.info('PASS 工作区真实登记与私有流，短清单、修改和算式不开放图片工具，展示进度逐项一致')
+    // 使用文字结束回执，只验证 v3 入口实际下发的权限，不执行图片工具或创建任何生图任务。
+    for(const [text,name] of [
+      ['来个霓虹雨夜里的纸飞机','generate_image'],
+      ['给我生成一张海报，背景换成橙色','generate_image'],
+      ['再浅一点','edit_image'],
+      ['把上一张图的背景改为白色','edit_image'],
+      ['识别上一张图里的主体和颜色','analyze_image'],
+      ['不要读历史。查一下上一张图生成好了吗',''],
+    ]) {
+      active=model('finish')
+      marker=randomUUID()
+      input={text,sessionId,eventId:randomUUID()}
+      const before=[priorReads,imageReads]
+      assert.equal((await gateway('/turn',{...input,pureText:true,recoveryVersion:3,marker})).status,204,text)
+      assert.equal((await gateway('/api/v1/chat',{marker})).status,200,text)
+      assert.equal(active.requests.length,1,text)
+      const [body]=active.requests
+      assert.deepEqual(body.tools?.map(tool=>tool.function.name)??[],name?[name]:[],text)
+      if(name) {
+        const run=await owner.store.transaction(owner.binding,db=>db.query(
+          'SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND event_key=$2',
+          [owner.binding.employeeId,digest('chat',sessionId,input.eventId)]))
+        assert.equal(run.rowCount,0,text)
+        assert.equal((await gateway('/api/v1/agent/recover',{marker})).status,404,text)
+      } else {
+        assert.deepEqual([priorReads,imageReads],before)
+        assert.deepEqual(body.messages.filter(item=>item.role!=='system'),[{role:'user',content:text}])
+        assert.equal((await gateway('/api/v1/agent/delivered',{marker})).status,200)
+      }
+      messages.set(input.eventId,input)
+    }
+    console.info('PASS v3 原生生图、改图和识图各有独立权限，未登记文字断点，禁读时不取旧消息和图片')
   } finally {
     globalThis.fetch=original
     bridge.close()

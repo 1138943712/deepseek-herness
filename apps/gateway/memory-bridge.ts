@@ -1,4 +1,4 @@
-import { parseTask, needsTaskHistory } from './task-context.ts'
+import { intentRoute } from './intent-route.ts'
 import { readAgentPolicy } from './agent-settings-runtime.ts'
 import {allowedImages} from './image-agent.ts'
 import {closeRun,createRun,recoverReceipt,recoveryWorker} from './agent-recovery.ts'
@@ -121,15 +121,17 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       } else {
         const policy=memoryDirectives(text)
         const inquiry=!!chat && policy.inquiry
-        const limits=chat && recoveryVersion===3 && !direct && !selected ? await readAgentPolicy(db) : undefined
+        const limits=chat && recoveryVersion===3 ? await readAgentPolicy(db) : undefined
         ticket.refs=direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
           const omitHistory=inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
           ticket.chat={binding,...event,policy:limits,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
-          if(!direct && !selected && pureText && isAgentMarker({marker}) &&
-             (recoveryVersion===3 && (!!parseTask([choice.instruction]) || needsTaskHistory(choice.instruction)) ||
-               !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length)) {
+          // 不给图片操作登记可重放的文字断点。普通对话、查单和清单仍须校验原消息。
+          const recoverable=recoveryVersion===3
+            ? intentRoute(choice.instruction,choice.selected)!=='image'
+            : !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length
+          if(!direct && !selected && pureText && isAgentMarker({marker}) && recoverable) {
             ticket.chat.lease=await createRun(db,ticket.chat,marker,input,chat.prepareTask)
           }
         }
