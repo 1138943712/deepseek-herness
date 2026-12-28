@@ -67,10 +67,12 @@ export function makeRow(label:string,value:string,group?:string):TaskRow|undefin
 const explicit=new RegExp('^(.{1,64}?)\\s*(?:[:=×]|数量(?:为|是)?|有|共|\\s)\\s*('+numberSource+'\\s*'+unitSource+'?)$','iu')
 const compact=new RegExp('^([\\p{Script=Han}a-zA-Z_. ]{1,64}?)('+numberSource+')\\s*('+unitSource+')?','iu')
 const grouped=/^(.{1,64}?)\s*:\s*(?=[\p{Script=Han}a-zA-Z])/u
+const identifierField=/^(?:(?:商品|产品|物料|货品)?(?:货号|编号|编码|代码|条码|型号)|sku(?:码)?)$/iu
 
 function readPart(text:string,group:string|undefined,rows:TaskRow[]) {
   const match=explicit.exec(text)
   if(match) {
+    if(identifierField.test(match[1].trim())) return 'unquantified'
     const row=makeRow(match[1].trim(),match[2],group)
     if(row) rows.push(row)
     return !!row
@@ -78,7 +80,10 @@ function readPart(text:string,group:string|undefined,rows:TaskRow[]) {
   for(let rest=text; rest;) {
     const next=compact.exec(rest)
     if(!next || !next[3] && (next[0]!==rest || !/\d/u.test(next[2]))) return false
-    const row=makeRow(next[1].trim(),next[2]+(next[3]??''),group)
+    const label=next[1].trim()
+    // 货号字段的值、字母直接连写的数字都可能属于标识；数量须另有分隔或单位。
+    if(identifierField.test(label) || !next[3] && /[a-z]/iu.test(label)) return 'unquantified'
+    const row=makeRow(label,next[2]+(next[3]??''),group)
     if(!row) return false
     rows.push(row)
     rest=rest.slice(next[0].length).trim().replace(/^(?:和|及|还有|以及)\s*/u,'')
@@ -147,7 +152,9 @@ export function readRows(text:string):TaskRow[]|'invalid' {
       incomplete=true
       continue
     }
-    if(!readPart(part,group,rows)) {
+    const parsed=readPart(part,group,rows)
+    if(parsed==='unquantified') return 'invalid'
+    if(!parsed) {
       const label=startsRow.exec(part)?.[1]
       malformed ||= !!label && validLabel(label) && (hasCount.test(part) || /[:=]\s*[+-]?\d/u.test(part))
       incomplete=true
