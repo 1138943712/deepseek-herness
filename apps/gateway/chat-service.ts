@@ -28,6 +28,8 @@ export interface Turn extends EventKey {
   previousEventKey?: string
   prior?: {eventId:string;hash:string}
   taskData?:string
+  recoveryVersion?:2
+  verifySource?:()=>Promise<void>
 }
 interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; material?:{eventId:string;text:string}; focus?:LookupFocus }
 const maxSessions = 64
@@ -201,6 +203,9 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     }
     const start=turn.lease?.step ?? 1
     for (let step = start; step <= maxChatSteps; step++) {
+      signal.throwIfAborted()
+      // 工作区的取消记录先于通知落盘。核对放在事务外，随后登记与领取步骤仍是同一事务。
+      await turn.verifySource?.()
       signal.throwIfAborted()
       const ready = await store.transaction(binding,async db => {
         await memoryStore(db,employee,randomUUID()).lock()

@@ -1,4 +1,5 @@
 /** sh scripts/test-image-runtime.sh --agent-recovery：只在一次性 PostgreSQL 验证，所有模型回执由本地构造。 */
+import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { serveMemory } from '../../apps/gateway/memory-bridge.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
@@ -125,6 +126,86 @@ async function contextCases() {
     }
   }
   console.info('PASS 首步前及工具后冷启动均保留订单数量，拒绝串会话、修改和暂缺来源，无旧指令或旧回答')
+}
+
+
+/** 工作区确认消息丢失时，第二次请求仍必须重新读取用户原事件。 */
+async function verifiedSocketCases() {
+  const originalFetch=globalThis.fetch
+  let calls=0,reads=0
+  let state:'ok'|'cancel'|'lost'|'changed'='ok'
+  let source={sessionId:randomUUID(),eventId:randomUUID(),text:'请核实我平时整理订单的顺序。'}
+  let marker=randomUUID()
+  const server=createServer((req,res)=>void (async()=>{
+    assert.equal(req.url,'/api/v1/agent/source')
+    let body=''
+    for await(const part of req) body+=part
+    assert.deepEqual(JSON.parse(body),{marker})
+    ++reads
+    if(state==='cancel') return res.writeHead(410).end()
+    if(state==='lost') return res.writeHead(503).end()
+    const data=state==='changed'?{...source,text:'已换成另一项任务'}:source
+    return res.end(JSON.stringify({code:200,message:'已核验',data}))
+  })()).listen('/run/relay/agent.sock')
+  await once(server,'listening')
+  globalThis.fetch=async()=>{
+    ++calls
+    if(calls===1) state='cancel' // 工作区已写下取消，网关没有收到 /cancel。
+    const message=calls===1 ? {role:'assistant',content:null,tool_calls:[{id:'first',type:'function',
+      function:{name:'list_personal_preferences',arguments:'{"topic":"order"}'}}]} :
+      {role:'assistant',content:JSON.stringify({action:'chat',answer:'已确认',applied:[]})}
+    return Response.json({choices:[{message,finish_reason:calls===1?'tool_calls':'stop'}],usage:{prompt_tokens:5,completion_tokens:1}})
+  }
+  const service=serveMemory(store,images,{chat:'fixture-only'})
+  try {
+    await once(service,'listening')
+    const post=(op:string,body:object={marker})=>gateway('/api/v1/agent/'+op,body)
+    const record=async()=>{
+      marker=randomUUID()
+      source={...source,eventId:randomUUID()}
+      assert.equal((await gateway('/turn',{...source,marker,pureText:true,recoveryVersion:2})).status,204)
+    }
+    const chat=()=>gateway('/api/v1/chat',{marker})
+    await record()
+    assert.equal((await chat()).status,503)
+    assert.equal(reads,2)
+    assert.equal(calls,1)
+    assert.equal((await receipt(marker))?.statusCode,RecoveryStatus.Stopped)
+    assert.equal((await post('cancel')).status,200)
+    assert.equal((await post('cancel')).status,200)
+    assert.equal((await post('cancel',{marker:randomUUID()})).status,404)
+    state='changed'
+    await record()
+    assert.equal((await chat()).status,503)
+    assert.equal(calls,1)
+    state='lost'
+    await record()
+    assert.equal((await chat()).status,503)
+    assert.equal((await receipt(marker))?.statusCode,RecoveryStatus.Working)
+    assert.equal(calls,1)
+    state='ok'
+    await expire(marker)
+    const worker=recoveryWorker(store,chatService(store,'fixture-only',images).respond)
+    worker.close()
+    await worker.tick()
+    assert.equal(calls,2)
+    const {sessionId,eventId,text}=source
+    const key={marker,sessionId,eventId,inputHash:digest(sessionId,eventId,text)}
+    for(const wrong of [{eventId:randomUUID()},{sessionId:randomUUID()},{inputHash:digest('wrong')}])
+      assert.equal((await post('recover',{...key,...wrong})).status,404)
+    assert.equal((await post('recover',{...key,extra:1})).status,400)
+    const result=await post('recover',key)
+    assert.equal(result.status,200)
+    assert.equal(JSON.parse(result.body).data.statusCode,RecoveryStatus.Completed)
+    assert.equal((await post('delivered')).status,200)
+    assert.equal((await post('delivered')).status,200)
+    assert.equal((await post('cancel')).status,404)
+    assert.equal(calls,2)
+    console.info('PASS 工作区先取消且通知丢失后零追加请求，改写和短暂离线均拦截，恢复核对原消息，确认可重复')
+  } finally {
+    globalThis.fetch=originalFetch
+    await Promise.all([server,service].map(s=>new Promise<void>(resolve=>s.close(()=>resolve()))))
+  }
 }
 
 
@@ -320,7 +401,7 @@ async function afterChange() {
 }
 try {
   if(process.argv.includes('--policy-changed')) await afterChange()
-  else {await beforeChange();await socketCases()}
+  else {await beforeChange();await socketCases();await verifiedSocketCases()}
 } finally {
   await Promise.all([store.close(),other.close()])
 }

@@ -45,7 +45,7 @@ execute_tests() {
   if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ]; then suite=image-quality-db.ts; fi
   docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
-  -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" --tmpfs /run/memory:rw,mode=0700,uid=1000 \
+  -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" --tmpfs /run/memory:rw,mode=0700,uid=1000 --tmpfs /run/relay:rw,mode=0700,uid=1000 \
   -v "$work/memory_token:/run/secrets/memory_token:ro" \
   -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" -v "$work/db_app:/run/secrets/db_app:ro" \
   -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \

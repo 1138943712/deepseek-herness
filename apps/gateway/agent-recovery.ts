@@ -15,6 +15,7 @@ import type { Turn } from './chat-service.ts'
 /** 只有经核验的工作区才能回读本人原消息。断点不包含原问题、历史聊天和规则正文。 */
 export interface AgentLease {
   marker:string
+  inputHash?:string
   owner:string
   revision:string
   step:number
@@ -25,6 +26,7 @@ export interface AgentLease {
 }
 export class UnverifiedTask extends Error {}
 interface Data {
+  recoveryVersion?:2
   requiresPrior?:boolean
   prior?:Turn['prior']
   refs: Reference[]
@@ -33,7 +35,7 @@ interface Data {
   checkpoint?:unknown
 }
 function isData(raw:unknown): raw is Data {
-  if(!record(raw) || !Array.isArray(raw.refs) || raw.refs.length>10 ||
+  if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
   if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
   if(raw.prior!==undefined && (!fields(raw.prior,['eventId','hash']) || typeof raw.prior.eventId!=='string'
@@ -79,14 +81,15 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
   const revision=await activeRevision(db,binding.employeeId)
   prepare?.(turn,revision)
   const owner=randomUUID()
+  const inputHash=digest(input.sessionId,input.eventId,input.text)
   const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
       memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint)
     SELECT $1,$2,$3,$4,$5,$6,10,1,50000,$7,clock_timestamp()+interval '15 seconds',
       clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8 FROM app.agent_settings WHERE singleton=1`,
-    [binding.employeeId,eventKey,marker,binding.version,revision,digest(input.sessionId,input.eventId,input.text),
-     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior,prior:turn.prior})])
+    [binding.employeeId,eventKey,marker,binding.version,revision,inputHash,
+     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion})])
   if(result.rowCount!==1) throw Error('未取得断点恢复配置')
-  return {marker,owner,revision,step:1,remaining:50000,progress:[]}
+  return {marker,inputHash,owner,revision,step:1,remaining:50000,progress:[]}
 }
 
 /** 只允许同一执行者领取未登记的下一步。必须与 chat_usage 的唯一登记在同一短事务中。 */
@@ -109,7 +112,7 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const {eventKey,binding}=turn
   const next=out.answer ? step : step+1
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
-  const data:Data={prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  const data:Data={recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
   const payload=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
@@ -248,7 +251,39 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
     if(running.has(marker)) throw Error('本轮已有执行者')
     const controller=new AbortController()
     running.set(marker,controller)
-    try {return await respond(turn,controller.signal,progress)}
+    async function verifySource() {
+      controller.signal.throwIfAborted()
+      const current=await source(marker).catch(()=>undefined)
+      if(current===undefined) throw Error('暂时无法核实原消息')
+      if(!current || !isAgentSource(current) || turn.eventKey!==digest('chat',current.sessionId,current.eventId) ||
+        turn.lease?.inputHash!==digest(current.sessionId,current.eventId,current.text)) throw new UnverifiedTask()
+      if(turn.prior) {
+        const prior=await source(marker,turn.prior.eventId).catch(()=>undefined)
+        if(prior===undefined) throw Error('暂时无法核实订单来源')
+        if(!prior || !isAgentSource(prior) || prior.sessionId!==current.sessionId || prior.eventId!==turn.prior.eventId ||
+          digest(prior.sessionId,prior.eventId,prior.text)!==turn.prior.hash || priorTaskData(prior.text)!==turn.taskData)
+          throw new UnverifiedTask()
+      }
+      controller.signal.throwIfAborted()
+    }
+    try {
+      if(turn.recoveryVersion!==2) return await respond(turn,controller.signal,progress)
+      const answer=await respond({...turn,verifySource},controller.signal,progress)
+      await verifySource()
+      return answer
+    } catch(error) {
+      if(error instanceof UnverifiedTask && turn.recoveryVersion===2) {
+        // 只终止本执行者未发送的步骤，或刚完成而原消息已撤销的待交付结果。
+        await store.transaction(turn.binding,async db=>{
+          const {rows:[row]}=await db.query(`SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND marker=$2
+            AND auth_version=$3 AND (execution_id=$4 OR stage_code=30) FOR UPDATE`,
+            [turn.binding.employeeId,marker,turn.binding.version,turn.lease!.owner])
+          if(row?.stage_code===Stage.WaitingDelivery) await closeRun(db,turn.binding,marker,Stage.Cancelled)
+          if(row?.stage_code===Stage.Ready) await closeRun(db,turn.binding,marker,Stage.Invalidated,turn.lease!.owner)
+        })
+      }
+      throw error
+    }
     finally {running.delete(marker)}
   }
   async function tick() {
@@ -266,10 +301,10 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         || row.budget_ms<=0 || !Array.isArray(row.progress) || !row.progress.every(isChatProgress)) throw Error()
       const data=context(binding,eventKey,revision,step).open(row.checkpoint)
       if(!isData(data) || data.requiresPrior && !data.prior || (step>1)!==(data.checkpoint!==undefined)) throw Error()
-      const lease:AgentLease={marker,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
+      const lease:AgentLease={marker,inputHash:row.input_hash,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
         checkpoint:data.checkpoint,focusKey:data.focusKey}
       const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
-        refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true}
+        refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true,recoveryVersion:data.recoveryVersion}
       if(data.prior) {
         const original=await source(marker,data.prior.eventId).catch(()=>undefined)
         if(original===undefined) return

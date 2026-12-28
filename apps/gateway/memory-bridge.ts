@@ -49,10 +49,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     for(const [k,v] of recent) if(v.expires<=Date.now()) recent.delete(k)
   },30000).unref()
 
-  function record(marker:string,input:Input,pureText:boolean) {
-    return tickets.register(marker,()=>prepare(marker,input,pureText))
+  function record(marker:string,input:Input,pureText:boolean,recoveryVersion?:2) {
+    return tickets.register(marker,()=>prepare(marker,input,pureText,recoveryVersion))
   }
-  async function prepare(marker:string,input:Input,pureText:boolean) {
+  async function prepare(marker:string,input:Input,pureText:boolean,recoveryVersion?:2) {
     const binding=await store.current()
     if(!binding) throw Error('绑定不可用')
     const {text,sessionId,eventId}=input
@@ -122,7 +122,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         ticket.refs=direct || selected || inquiry ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
           const omitHistory=inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
-          ticket.chat={binding,...event,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
+          ticket.chat={binding,...event,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
           if(!direct && !selected && pureText && isAgentMarker({marker}) &&
              !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length) {
@@ -163,14 +163,29 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       return {notice:ticket.notice,label:ticket.inspect?'已记录':'本轮采用',rules}
     })
   }
-  async function receipt(path:string,marker:string) {
+  async function receipt(path:string,marker:string,source?:{sessionId:string;eventId:string;inputHash:string}) {
+    const cancel=path==='/api/v1/agent/cancel'
+    // 即使连接池暂时不可用，先中止当前实例的调用。工作区持久化取消意图并重试确认。
+    if(cancel) recovery?.cancel(marker)
     const binding=await store.current()
     if(!binding) return
-    if(path==='/api/v1/agent/recover') return store.transaction(binding,db=>readReceipt(db,binding,marker))
-    const cancel=path==='/api/v1/agent/cancel'
-    const closed=await store.transaction(binding,db=>closeRun(db,binding,marker,cancel?RunStage.Cancelled:RunStage.Delivered))
-    if(cancel) recovery?.cancel(marker)
-    return closed ? null : undefined
+    return store.transaction(binding,async db=>{
+      if(path==='/api/v1/agent/recover') {
+        if(source) {
+          const match=await db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND auth_version=$2
+            AND marker=$3 AND event_key=$4 AND input_hash=$5`,[binding.employeeId,binding.version,marker,
+            digest('chat',source.sessionId,source.eventId),source.inputHash])
+          if(match.rowCount!==1) return
+        }
+        return readReceipt(db,binding,marker)
+      }
+      const target=cancel?RunStage.Cancelled:RunStage.Delivered
+      if(await closeRun(db,binding,marker,target)) return null
+      const {rows:[row]}=await db.query('SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND marker=$2 AND auth_version=$3',
+        [binding.employeeId,marker,binding.version])
+      // 已提交但确认包丢失时幂等应答。取消重试不得把已结束的任务重新激活。
+      if(row && (row.stage_code===target || cancel && row.stage_code>=RunStage.Unconfirmed)) return null
+    })
   }
   return {record,context,receipt,enabled:!!chat,close:()=>{clearInterval(timer);recovery?.close()}}
 }
@@ -196,8 +211,13 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       if(req.url && ['/api/v1/agent/recover','/api/v1/agent/cancel','/api/v1/agent/delivered'].includes(req.url)) {
         res.setHeader('Cache-Control','no-store')
         res.setHeader('Content-Type','application/json')
-        if(!isAgentMarker(input)) return void res.writeHead(400).end(JSON.stringify({code:40001,data:null,message:'参数错误'}))
-        const data=await service.receipt(req.url,input.marker)
+        const source=req.url==='/api/v1/agent/recover' && fields(input,['marker','sessionId','eventId','inputHash'])
+          && isAgentMarker({marker:input.marker}) && identifier(input.sessionId) && identifier(input.eventId)
+          && typeof input.inputHash==='string' && /^[a-f0-9]{64}$/.test(input.inputHash)
+          ? {marker:String(input.marker),sessionId:input.sessionId,eventId:input.eventId,inputHash:input.inputHash} : undefined
+        const ref=source??(isAgentMarker(input)?input:undefined)
+        if(!ref) return void res.writeHead(400).end(JSON.stringify({code:40001,data:null,message:'参数错误'}))
+        const data=await service.receipt(req.url,ref.marker,source)
         if(data===undefined) return void res.writeHead(404).end(JSON.stringify({code:40401,data:null,message:'未找到原任务'}))
         return void res.writeHead(200).end(JSON.stringify({code:200,data,message:'已核对原任务'}))
       }
@@ -235,12 +255,13 @@ export function serveMemory(store:Store,images:ImageApi,keys:DeepSeekKeys) {
           if(res.headersSent) res.end('data: '+failure+'\n\n')
           else res.writeHead(503,{'Content-Type':'application/json'}).end(failure)
         }
-      } else if(req.url==='/turn' && fields(input,['sessionId','eventId','text','marker','pureText']) &&
+      } else if(req.url==='/turn' && (fields(input,['sessionId','eventId','text','marker','pureText']) ||
+        fields(input,['sessionId','eventId','text','marker','pureText','recoveryVersion']) && input.recoveryVersion===2) &&
         typeof input.pureText==='boolean' &&
         identifier(input.marker) && identifier(input.sessionId) && identifier(input.eventId) &&
         typeof input.text==='string' && Array.from(input.text).length<=2000) {
         const {sessionId,eventId,text}=input
-        await service.record(input.marker,{sessionId,eventId,text},input.pureText)
+        await service.record(input.marker,{sessionId,eventId,text},input.pureText,input.recoveryVersion===2?2:undefined)
         res.writeHead(204).end()
       } else if(req.url==='/context' && fields(input,['marker']) && identifier(input.marker)) {
         const data=await service.context(input.marker,new AbortController().signal,false)
