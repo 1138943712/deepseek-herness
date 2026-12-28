@@ -42,7 +42,7 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
 
   /** 历史消息保留原协议，显示时只折叠用户消息开头的参考编号。 */
   function fold(doc: Document, root: Element) {
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const walker = doc.createTreeWalker(root.querySelector('[data-message-bubble]') ?? root, NodeFilter.SHOW_TEXT)
     const text = walker.nextNode()
     const value = text?.nodeValue
     if (!text || !value) return
@@ -96,10 +96,13 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
       draft = new AbortController()
       attach(win, doc, card, next, draft.signal)
     }
-    const user = '[data-chat-flow-kind="user"]'
+    const user = '[data-chat-flow-kind="user"],[data-chat-flow-kind="steering"]'
     const observer = new MutationObserver(changes => {
-      refresh()
+      if (!editor?.isConnected || changes.some(change => change.type === 'attributes')) refresh()
       for (const change of changes) {
+        const parent = change.target instanceof win.Element ? change.target : change.target.parentElement
+        const row = parent?.closest(user)
+        if (row) fold(doc, row)
         for (const child of change.addedNodes) {
           if (!(child instanceof win.Element)) continue
           if (child.matches(user)) fold(doc, child)
@@ -113,7 +116,7 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
       style.remove()
     }, { once: true })
     doc.querySelectorAll(user).forEach(row => fold(doc, row))
-    observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ['data-conversation-session', 'contenteditable'] })
+    observer.observe(doc.body, { childList: true, characterData: true, subtree: true, attributeFilter: ['data-conversation-session', 'contenteditable'] })
     refresh()
   }
 
@@ -238,7 +241,7 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
       return true
     }
     function upload(files: File[]) {
-      if (signal.aborted || loading || sending || !files.length) return
+      if (signal.aborted || loading || sending || !files.length || !editor.isContentEditable) return
       if (files.length + refs.length > limit) return notice('最多 ' + limit + ' 张，请重新选择。', true)
       void load(async () => {
         for (const file of files) {
@@ -258,6 +261,16 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
     input.onchange = () => { upload(Array.from(input.files ?? [])); input.value = '' }
     const inside = (event: Event) => event.target instanceof win.Node && card.contains(event.target)
     const stop = (event: Event) => { event.preventDefault(); event.stopImmediatePropagation() }
+    // 原附件菜单也允许选图。纯图片统一进入受控素材库，文档等附件仍由工作区处理。
+    win.addEventListener('change', event => {
+      const source = event.target
+      if (!inside(event) || source === input || !(source instanceof win.HTMLInputElement) || source.type !== 'file') return
+      const files = Array.from(source.files ?? [])
+      if (!files.length || !files.every(file => file.type.startsWith('image/'))) return
+      stop(event)
+      source.value = ''
+      upload(files)
+    }, capture)
     win.addEventListener('paste', event => {
       if (!inside(event)) return
       const files = Array.from(event.clipboardData?.files ?? [])
@@ -271,9 +284,13 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
     card.addEventListener('dragleave', () => delete bar.dataset.over, capture)
     win.addEventListener('drop', event => {
       delete bar.dataset.over
-      if (!inside(event)) return
+      if (!inside(event) || doc.querySelector('[role="dialog"][aria-modal="true"]')) return
       const files = Array.from(event.dataTransfer?.files ?? [])
-      if (files.some(file => file.type.startsWith('image/'))) { stop(event); upload(files) }
+      if (!files.some(file => file.type.startsWith('image/'))) return
+      stop(event)
+      // 拦截 drop 后，通知上游释放已在 dragenter 阶段显示的全屏拖放遮罩。
+      win.dispatchEvent(new win.DragEvent('dragend'))
+      upload(files)
     }, capture)
 
     // 通过编辑器公开的文本输入事件更新其内部草稿，不读写系统剪贴板。
@@ -320,8 +337,14 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
     win.addEventListener('click', event => {
       if (inside(event) && event.target instanceof win.Element && event.target.closest('button[aria-busy]') && editor.innerText.trim()) intercept(event)
     }, capture)
+    // 候选词确认和快捷键交还工作区。Safari 在 compositionend 后仍可能紧跟一次 Enter。
+    let composingUntil = 0
+    editor.addEventListener('compositionend', () => { composingUntil = Date.now() + 10 }, capture)
     win.addEventListener('keydown', event => {
-      if (event.target === editor && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) intercept(event)
+      if (event.target !== editor || event.key !== 'Enter' || event.shiftKey || event.altKey || event.getModifierState('AltGraph')
+        || (event.ctrlKey && event.metaKey) || event.isComposing || event.keyCode === 229 || Date.now() < composingUntil
+        || editor.hasAttribute('data-composer-composing') || card.querySelector('[role="listbox"][aria-activedescendant]')) return
+      intercept(event)
     }, capture)
     render()
   }

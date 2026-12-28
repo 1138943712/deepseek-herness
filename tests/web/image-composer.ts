@@ -39,11 +39,15 @@ const workspace = `
   <main data-conversation-session="one">
     <div data-composer-card>
       <div data-composer-input contenteditable="true" style="min-height:30px"></div>
+      <input type="file" id="nativeFile" hidden>
       <button aria-busy="false">发送消息</button>
     </div>
   </main>
   <script type="module">
     const input = document.querySelector('[data-composer-input]')
+    document.querySelector('#nativeFile').onchange = () => { document.body.dataset.native = 'true' }
+    document.addEventListener('dragenter', () => { document.body.dataset.dragging = 'true' })
+    window.addEventListener('dragend', () => { delete document.body.dataset.dragging })
     ${lexical ? lexicalEditor : plain}
     const submit = () => {
       const item = document.createElement('p')
@@ -53,7 +57,7 @@ const workspace = `
       empty()
     }
     document.querySelector('[aria-busy]').onclick = submit
-    input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey) submit() }
+    input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.altKey) submit() }
   </script>
 `
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -116,12 +120,14 @@ try {
       const transfer = new DataTransfer()
       transfer.items.add(new File([Uint8Array.from(atob(base64), symbol => symbol.charCodeAt(0))], 'paste.jpeg', { type: 'image/jpeg' }))
       const init = { bubbles: true, cancelable: true }
+      if (type === 'drop') input.dispatchEvent(new DragEvent('dragenter', { ...init, dataTransfer: transfer }))
       input.dispatchEvent(type === 'paste' ? new ClipboardEvent('paste', { ...init, clipboardData: transfer })
         : new DragEvent('drop', { ...init, dataTransfer: transfer }))
     }, { type: kind, base64: image.toString('base64') })
     await refs.nth(kind === 'paste' ? 1 : 2).waitFor()
   }
   assert.equal(ids.length, 3)
+  assert.equal(await frame.locator('body').getAttribute('data-dragging'), null)
   assert.ok(await frame.getByRole('button', { name: '＋ 参考图' }).isDisabled())
   assert.ok(await frame.locator('[data-image-composer]').evaluate(el => el.scrollWidth <= el.clientWidth))
   await refs.nth(1).getByTitle(/向前移动/u).click()
@@ -129,6 +135,8 @@ try {
   await ratio.selectOption('16:9')
   await editor.focus()
   await page.keyboard.insertText('把主图配色改成图二')
+  await editor.press('Alt+Enter')
+  assert.equal(await sent.count(), 0)
   await editor.press('Enter')
   await sent.first().waitFor()
   assert.equal(await sent.first().getAttribute('data-raw'), '【参考图 #' + ids[1] + '】【参考图 #' + ids[0] + '】【比例 16:9】把主图配色改成图二')
@@ -144,8 +152,9 @@ try {
   await editor.focus()
   await page.keyboard.insertText('正常聊天')
   reject = true
-  await upload.setInputFiles(file)
+  await frame.locator('#nativeFile').setInputFiles(file)
   await status.filter({ hasText: '素材无权访问' }).waitFor()
+  assert.equal(await frame.locator('body').getAttribute('data-native'), null)
   await submit.click()
   assert.equal(await sent.count(), 2)
   await frame.getByRole('button', { name: '清除提示' }).click()
