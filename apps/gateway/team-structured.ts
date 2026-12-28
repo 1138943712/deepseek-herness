@@ -54,6 +54,11 @@ function prose(body:string,names:readonly string[],plan:StructuredPlan) {
 export function renderStructured(question:string,body:string):string|undefined {
   const plan=structuredPlan(question)
   if(!plan || body.length>12000) return
+  // 完整照抄且另起一段的核算块只展示一次。一个金额或时刻不同就按普通正文拒绝。
+  if(body.endsWith('\n'+plan.block)) {
+    body=body.slice(0,-plan.block.length).trimEnd()
+    if(!body) return
+  }
   const constraints=briefConstraints(question)
   const names=constraints.names
   if(names.some(name=>!/^[-·\p{L}\d ]{1,48}$/u.test(name))) return

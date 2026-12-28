@@ -130,3 +130,15 @@ test('混合任务同时核算两个问题，不以截断、删除错误句或�
     '改成１００人。','茶点费200元。','不可行。','前期宣传。\n|费用|人数|\n|---|---|'])
     assert.equal(renderStructured(q,body),undefined,body)
 })
+
+test('另段逐字重复的计算结果可去重，任何不同、部分拷贝或省略正文都不放行',()=>{
+  const q='请制定一份讲座方案，预算上限为500元，列出三项开支及合计。'
+  const plan=structuredPlan(q)
+  assert.ok(plan)
+  const body='签到后围绕主题分享，话筒故障时主持人调整听众位置。'
+  const answer=body+'\n'+plan.block
+  assert.equal(renderStructured(q,answer),answer)
+  assert.equal(renderStructured(q,answer.replace('450元','449元')),undefined)
+  assert.equal(renderStructured(q,answer.slice(0,-1)),undefined)
+  assert.equal(renderStructured(q,'\n'+plan.block),undefined)
+})
