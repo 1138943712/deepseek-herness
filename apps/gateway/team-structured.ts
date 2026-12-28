@@ -3,11 +3,12 @@ import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
 import { briefConstraints, briefViolations } from './team-constraints.ts'
 import { scheduleIssues } from './team-schedule.ts'
 import { computeBudget, budgetBlock, type Budget } from './team-structured-budget.ts'
+import { conditionalSchedule } from './team-conditional.ts'
 import { computeSchedule, scheduleBlock, type Schedule } from './team-structured-schedule.ts'
 
 export interface StructuredPlan {
-  kind:'budget'|'schedule'|'combined'
-  feasible:boolean
+  kind:'budget'|'schedule'|'combined'|'conditional'
+  feasible:boolean|undefined
   budget?:Budget
   schedule?:Schedule
   block:string
@@ -15,7 +16,7 @@ export interface StructuredPlan {
   bodyMax:number
 }
 
-/** 本轮原话是唯一数据源。混合题必须同时算清，未知项、特殊格式交还常规答复流程。 */
+/** 本轮原话是唯一数据源。混合题同时算清；仅明确的等容倍数关系可给条件式，其余不明确项交还常规流程。 */
 export function structuredPlan(question:string):StructuredPlan|undefined {
   if(!question || question.length>4000) return
   const text=question.normalize('NFKC').replace(/\s/gu,'')
@@ -25,6 +26,10 @@ export function structuredPlan(question:string):StructuredPlan|undefined {
   const times=/排班|排期|错时|错峰|每[场轮批]|时刻表|时间表|分批|场次|换场|转场/u.test(text)
   const budget=money?computeBudget(question):undefined
   const schedule=times?computeSchedule(question):undefined
+  if(times && !money && !schedule && !lengthRule(question)) {
+    const block=conditionalSchedule(question)
+    if(block) return {kind:'conditional',feasible:undefined,block,bodyMin:0,bodyMax:450}
+  }
   if(money && !budget || times && !schedule || !budget && !schedule) return
   const block=[budget?budgetBlock(budget):'',schedule?scheduleBlock(schedule):''].filter(Boolean).join('\n')
   const length=visibleLength(block)

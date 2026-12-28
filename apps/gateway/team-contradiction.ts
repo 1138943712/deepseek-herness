@@ -56,6 +56,9 @@ function budgetConflict(s:string,budget:NonNullable<StructuredPlan['budget']>) {
 }
 
 export function contradictsFacts(body:string,plan:StructuredPlan) {
+  if(plan.kind==='conditional')
+    return clauses(body).some(s=>scheduleConflict(s,true) || scheduleConflict(s,false) ||
+      /可行|无法同时满足|一定|保证全员|必然|已确定|均可满足|无条件|上午|下午|中午|傍晚|晚上|早上|清晨|点钟/u.test(s))
   return clauses(body).some(s=>assertion(s,plan.feasible?/不可行|无法同时满足|不能同时满足|不具备可行性/gu:/可行|均可满足|全部满足|均能满足|完全满足/gu,true) ||
     !!plan.schedule && scheduleConflict(s,plan.schedule.feasible) ||
     !!plan.budget && budgetConflict(s,plan.budget))
