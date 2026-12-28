@@ -4,6 +4,7 @@ import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enum
 import { lookupPolicy, otherConversation, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { find, image } from './assets.ts'
 import { imageDecision, imageOrdinal, selectImage, type Candidate } from './image-intent.ts'
+import {solidBackgroundColor} from './image-edit.ts'
 import {independentDraft,posterCopy} from './image-copy.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Turn } from './chat-service.ts'
@@ -59,7 +60,7 @@ export function allowedImages(text:string,count:number,selected?:string) {
   const description=text.trim()
   // 省略目标的修正不能降级为新建作品，尤其是全新会话。
   const follow=/^(?:再|稍微|继续|还要|调|改|换|只改|只换|把它|把这张|颜色再|背景再|亮度再|更)/u.test(phrase)
-  if(!selected && (!follow || separate) && imageDecision({action:'create',description},text)) names.push('generate_image')
+  if(!selected && !solidBackgroundColor(text) && (!follow || separate) && imageDecision({action:'create',description},text)) names.push('generate_image')
   if(imageDecision({action:'edit',description},text)) names.push('edit_image')
   if(visual) names.push('analyze_image')
   return names
