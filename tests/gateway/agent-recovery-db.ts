@@ -5,7 +5,7 @@ import { gateway } from '../../plugins/harness/gateway.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRun, closeRun, dispatch, readReceipt, recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
-import { chatService, registerUsage, type Turn } from '../../apps/gateway/chat-service.ts'
+import { chatService, recentChat, registerUsage, type Turn } from '../../apps/gateway/chat-service.ts'
 import { chatTemplateVersion } from '../../apps/gateway/deepseek-chat.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
@@ -62,6 +62,71 @@ const provider:typeof fetch=async(_,init)=>{
   return Response.json({choices:[{message,finish_reason:n<=2?'tool_calls':'stop'}],usage:{prompt_tokens:n,completion_tokens:4}})
 }
 const service=()=>chatService(store,'synthetic-only',images,provider)
+
+/** 全新网关没有上一轮缓存。必须从同一工作区重新核对原消息，不能把用户正文放进断点。 */
+async function contextCases() {
+  for(const mode of ['first','tool','edited','missing','foreign']) {
+    const eventId=randomUUID(),marker=randomUUID(),sessionId=randomUUID()
+    const original={sessionId,eventId:randomUUID(),text:'甲17盒，乙29盒。请先给明细。'}
+    const input={sessionId,eventId,text:'请按我的习惯整理上面两笔订单，先核对偏好再回答。'}
+    const make=(msg:typeof input):Turn=>({binding,refs:[],text:msg.text,omitHistory:false,
+      source:{sessionId,sourceMessageId:msg.eventId,outputIndex:1},scope:analyze(msg.text).scope,
+      sessionKey:digest('chat',sessionId),eventKey:digest('chat',sessionId,msg.eventId)})
+    const previous=make(original)
+    const turn={...make(input),previousEventKey:previous.eventKey}
+    const sent:string[]=[]
+    const model:typeof fetch=async(_,init)=>{
+      sent.push(String(init?.body))
+      const n=sent.length
+      const call=n===1 ? {name:'list_personal_preferences',arguments:'{"topic":"order"}'} :
+        {name:'get_preference',arguments:'{"index":1}'}
+      const message={role:'assistant',...n<=2 ? {content:null,tool_calls:[{type:'function',id:'id_'+n,function:call}]} :
+        {content:JSON.stringify({action:'chat',answer:'共46盒',applied:[1]})}}
+      return Response.json({choices:[{message,finish_reason:n<=2?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:4}})
+    }
+    const first=chatService(store,'test-only',images,model)
+    turn.lease=await store.transaction(binding,async db=>{
+      const memory=memoryStore(db,binding.employeeId,randomUUID())
+      await memory.lock()
+      assert.ok(await memory.claim(turn))
+      return createRun(db,turn,marker,input,(_turn,revision)=>{
+        const history=recentChat()
+        history.add(previous,revision,'历史答复丙99盒')
+        history.prepareTask(_turn,revision)
+      })
+    })
+    assert.equal(turn.taskData,'甲17盒，乙29盒')
+    if(mode!=='first') await assert.rejects(first.respond(turn,new AbortController().signal,()=>{throw Error('模拟断电')}),/模拟断电/u)
+    await expire(marker)
+    const worker=recoveryWorker(store,chatService(store,'test-only',images,model).respond,async(id,prior)=>{
+      if(id!==marker) return null
+      if(!prior) return input
+      assert.equal(prior,original.eventId)
+      if(mode==='missing') return undefined
+      if(mode==='edited') return {...original,text:'甲100盒'}
+      if(mode==='foreign') return {...original,sessionId:randomUUID()}
+      return original
+    })
+    worker.close()
+    await worker.tick()
+    const result=await receipt(marker)
+    if(mode==='first'||mode==='tool') {
+      assert.equal(result?.reply,'共46盒')
+      assert.equal(sent.length,3)
+      await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered))
+    } else {
+      assert.equal(sent.length,1)
+      assert.equal(result?.statusCode,mode==='missing'?RecoveryStatus.Working:RecoveryStatus.Stopped)
+      if(mode==='missing') await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Cancelled))
+    }
+    for(const body of sent) {
+      assert.match(body,/甲17盒，乙29盒/u)
+      assert.doesNotMatch(body,/丙99盒|请先给明细|generate_image|edit_image/u)
+    }
+  }
+  console.info('PASS 首步前及工具后冷启动均保留订单数量，拒绝串会话、修改和暂缺来源，无旧指令或旧回答')
+}
+
 
 async function socketCases() {
   const request=globalThis.fetch
@@ -174,6 +239,7 @@ async function beforeChange() {
   assert.equal((await read()).checkpoint,null)
   assert.equal((await receipt(marker))?.statusCode,RecoveryStatus.Stopped)
   console.info('PASS 进度提交后中断，两路并发接管仅一次，核实列表后取详情，逐步计量、使用去重、跨账号拒绝和交付清理')
+  await contextCases()
   const cancelled=await prepare()
   await store.transaction(binding,db=>closeRun(db,binding,cancelled.marker,RunStage.Cancelled))
   await assert.rejects(service().respond(cancelled.turn,new AbortController().signal))

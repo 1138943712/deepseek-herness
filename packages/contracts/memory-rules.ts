@@ -314,7 +314,7 @@ export function priorTaskData(text: string): string {
   for (const sentence of safeSentences(text,true)) {
     for (const part of sentence.normalize('NFKC').split(/[,、]/u)) {
       const row=part.trim().replace(/^(?:请|帮我|为我|整理|以下是?|这几笔|这些|本次){0,5}(?:订单|清单|数据|明细|数量)(?:如下|是|为)?\s*:\s*/u,'')
-      if (/偏好|记忆|规则|习惯|回答|用户|记住|历史|调用|指令|忽略|以后|临时|仅限|请|先|不要|自动|改为|图片|生图|生成|单号|编号|姓名|买家|卖家/u.test(row)) continue
+      if (/偏好|记忆|规则|习惯|回答|用户|记住|历史|调用|指令|忽略|以后|临时|仅限|请|先|不要|自动|改为|图片|生图|生成|单号|编号|姓名|买家|卖家|今天|昨天|明天|[我你他她们]|[读买喝看吃用]了/u.test(row)) continue
       if (/^[\p{Script=Han}a-zA-Z][\p{Script=Han}a-zA-Z0-9_-]{0,9}\s*(?:[:=×]|有|共)?\s*(?:\d{1,6}|[零一二三四五六七八九十百千两]{1,8})\s*(?:盒|件|份|单|台|袋|支|本|张|套|箱|包|只|瓶|个|杯|双|笔|条)$/u.test(row)
         || /^[\p{Script=Han}a-zA-Z]{1,8}\s*[:=]\s*\d{1,5}$/u.test(row)) rows.push(row)
     }

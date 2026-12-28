@@ -8,7 +8,7 @@ import { followReference, lookupPolicy, requiresImageEvidence } from '../../pack
 import { outsideLookup, type LookupFocus, type ReportTarget } from './chat-lookup.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
 import { agentTools } from './agent-tools.ts'
-import type { Scope } from '../../packages/contracts/memory-rules.ts'
+import { memoryDirectives, priorTaskData, type Scope } from '../../packages/contracts/memory-rules.ts'
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
 import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair, type Usage } from './deepseek-chat.ts'
@@ -26,8 +26,10 @@ export interface Turn extends EventKey {
   resumed?:boolean
   scope?: Scope
   previousEventKey?: string
+  prior?: {eventId:string;hash:string}
+  taskData?:string
 }
-interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; focus?:LookupFocus }
+interface Conversation { revision: string; expires: number; pairs: Pair[]; eventKey:string; material?:{eventId:string;text:string}; focus?:LookupFocus }
 const maxSessions = 64
 const ttl = 30 * 60_000
 
@@ -48,6 +50,19 @@ export function recentChat(now = Date.now) {
     }
     return chat.pairs
   }
+  // 仅把相邻、同一身份和版本下的用户数量材料用于订单追问。断点只保存原事件引用及摘要。
+  function prepareTask(turn:Turn,revision:string) {
+    if(turn.resumed || turn.prior || !turn.previousEventKey || !turn.source || !needsOrderData(turn.text)) return
+    const chat=chats.get(index(turn))
+    if(!chat?.material || chat.expires<=now() || chat.revision!==revision || chat.eventKey!==turn.previousEventKey) return
+    const {eventId,text}=chat.material
+    const {sessionId}=turn.source
+    if(digest('chat',sessionId,eventId)!==chat.eventKey || turn.eventKey===chat.eventKey) return
+    const data=priorTaskData(text)
+    if(!data) return
+    turn.taskData=data
+    turn.prior={eventId,hash:digest(sessionId,eventId,text)}
+  }
   function previous(turn:Turn,revision:string) {
     if (!turn.previousEventKey || !get(turn,revision).length) return
     const chat = chats.get(index(turn))
@@ -65,9 +80,19 @@ export function recentChat(now = Date.now) {
     chats.delete(id)
     const oldest = chats.keys().next().value
     if (oldest && chats.size >= maxSessions) chats.delete(oldest)
-    chats.set(id,{revision,pairs,expires:now()+ttl,eventKey:turn.eventKey,focus})
+    const material=turn.source && !focus && !turn.selected && !turn.taskData
+      ? {eventId:turn.source.sourceMessageId,text:turn.text} : undefined
+    chats.set(id,{revision,pairs,material,expires:now()+ttl,eventKey:turn.eventKey,focus})
   }
-  return { get, add, previous, sweep }
+  return { get, add, previous, sweep, prepareTask }
+}
+
+function needsOrderData(text:string) {
+  const policy=memoryDirectives(text)
+  if(policy.inquiry || policy.discardHistory || priorTaskData(text) ||
+    /(?:\d+|[零一二三四五六七八九十百千两]+)\s*(?:盒|件|份|单(?!位)|台|袋|支|本|张|套|箱|包|只|瓶|个|杯|双|条)|图片|生图|查图|新一批|新订单|换一批/u.test(text)) return false
+  return /(?:上面|以上|刚才|前面|如上|之前|这些|那几|这几|这两|那两|上条|前文|上一条|接着|继续|上述|上文).{0,16}(?:订单|数量|清单|合计|汇总|统计|几盒|多少|整理|笔|数据)/u.test(text)
+    || /(?:整理|统计|汇总|算[算一下]*|排列).{0,10}(?:订单|数量|清单)|(?:订单|清单).{0,10}(?:整理|统计|合计|排列)/u.test(text)
 }
 
 export const unavailable = 'DeepSeek 对话未完成，请核对本轮状态。系统不会自动重发。'
@@ -125,6 +150,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         await persistStep(db,turn,turn.lease?.step??1,remaining(),{answer})
         return {clarify:answer}
       }
+      history.prepareTask(turn,revision)
       const reference = followReference(text)
       const focusKey = turn.lease?.focusKey ?? (reference && history.previous(turn,revision)?.[reference])
       if (reference==='other' && !focusKey) return clarify('无法确定另一张图片。请说明要查当前会话的最新一条，还是上一条。')
@@ -139,7 +165,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if ('clarify' in permit) return permit.clarify
     const {known,revision,candidates,focusKey} = permit
     const rules=known.map(row=>row.ruleText)
-    const pairs = textOnly || focusKey ? [] : history.get(turn,revision)
+    const pairs = textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
     const query = agentTools(images,binding,turn,focusKey,known)
     const agent = imageAgent(images,turn,candidates,root)
@@ -199,7 +225,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       try {
         signal.throwIfAborted()
         result = await measureModel(chatModel,'chat',false,
-          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),
+          () => completeChat(key,text,rules,pairs,signal,request,count,{messages:trace,access:query.access(),taskData:turn.taskData,
             memory:query.memoryAccess()??directMemory,follow:!!focusKey,imageTools:turn.lease ? [] : agent.names,
             references:turn.selected?1+(turn.additional?.length??0):0}),accepted)
       } catch {
@@ -277,5 +303,5 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       WHERE employee_id=$1 AND status_code=$3 AND created_at<now()-interval '5 minutes'`,
       [binding.employeeId,ChatStatus.Unconfirmed,ChatStatus.Registered]))
   }
-  return {respond,sweep}
+  return {respond,sweep,prepareTask:history.prepareTask}
 }

@@ -126,7 +126,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
           if(!direct && !selected && pureText && isAgentMarker({marker}) &&
              !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length) {
-            ticket.chat.lease=await createRun(db,ticket.chat,marker,input)
+            ticket.chat.lease=await createRun(db,ticket.chat,marker,input,chat.prepareTask)
           }
         }
       }

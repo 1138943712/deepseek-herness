@@ -7,7 +7,7 @@ import type { PoolClient } from 'pg'
 import { RunStage as Stage, RecoveryStatus, isAgentSource, isRecoveryData, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
 import { isChatProgress, type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { fields, memoryId, positive, record, type Input, type Reference } from '../../packages/contracts/memory.ts'
-import type { Scope } from '../../packages/contracts/memory-rules.ts'
+import { priorTaskData, type Scope } from '../../packages/contracts/memory-rules.ts'
 import type { Binding, Store } from './store.ts'
 import { digest, memoryStore } from './memory-store.ts'
 import type { Turn } from './chat-service.ts'
@@ -26,6 +26,7 @@ export interface AgentLease {
 export class UnverifiedTask extends Error {}
 interface Data {
   requiresPrior?:boolean
+  prior?:Turn['prior']
   refs: Reference[]
   scope?:Scope
   focusKey?:string
@@ -35,6 +36,9 @@ function isData(raw:unknown): raw is Data {
   if(!record(raw) || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
   if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
+  if(raw.prior!==undefined && (!fields(raw.prior,['eventId','hash']) || typeof raw.prior.eventId!=='string'
+    || !raw.prior.eventId || raw.prior.eventId.length>256 || /\p{Cc}/u.test(raw.prior.eventId)
+    || typeof raw.prior.hash!=='string' || !/^[a-f0-9]{64}$/.test(raw.prior.hash))) return false
   const scope=raw.scope
   return !scope || fields(scope,['category','shop','purpose','product','platform']) &&
     Object.values(scope).every(v=>typeof v==='string'&&v.length<=96)
@@ -68,18 +72,19 @@ function context(binding:Binding,event:string,revision:string,step:number) {
 }
 
 /** 与原消息去重记录一起提交。请求未登记前即使实例退出也可核对原事件。 */
-export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Input) {
+export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Input,prepare?:(turn:Turn,revision:string)=>void) {
   const {binding,eventKey,refs,scope}=turn
   const requiresPrior=!!turn.previousEventKey && !turn.omitHistory &&
     /刚才|接着|上面|上次|前面|上一(?:个|条|次|份)|继续|照旧|刚说|如上|照着|前文|按原来|它|另一张/u.test(turn.text)
   const revision=await activeRevision(db,binding.employeeId)
+  prepare?.(turn,revision)
   const owner=randomUUID()
   const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
       memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint)
     SELECT $1,$2,$3,$4,$5,$6,10,1,50000,$7,clock_timestamp()+interval '15 seconds',
       clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8 FROM app.agent_settings WHERE singleton=1`,
     [binding.employeeId,eventKey,marker,binding.version,revision,digest(input.sessionId,input.eventId,input.text),
-     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior})])
+     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior,prior:turn.prior})])
   if(result.rowCount!==1) throw Error('未取得断点恢复配置')
   return {marker,owner,revision,step:1,remaining:50000,progress:[]}
 }
@@ -104,7 +109,7 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const {eventKey,binding}=turn
   const next=out.answer ? step : step+1
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
-  const data:Data={refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  const data:Data={prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
   const payload=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
@@ -188,8 +193,8 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string):P
 }
 
 /** 404/暂时不可达可稍后再读工作区。410 表示原事件已删除、取消或身份不匹配。 */
-type Source = (marker:string)=>Promise<Input|null|undefined>
-export const workspaceSource:Source=marker=>new Promise((resolve,reject)=>{
+type Source = (marker:string,priorEventId?:string)=>Promise<Input|null|undefined>
+export const workspaceSource:Source=(marker,priorEventId)=>new Promise((resolve,reject)=>{
   const req=request({socketPath:'/run/relay/agent.sock',path:'/api/v1/agent/source',method:'POST',
     signal:AbortSignal.timeout(3000),headers:{Authorization:'Bearer '+token(),'Content-Type':'application/json'}},res=>{
     let body=''
@@ -208,7 +213,7 @@ export const workspaceSource:Source=marker=>new Promise((resolve,reject)=>{
     })
   })
   req.on('error',reject)
-  req.end(JSON.stringify({marker}))
+  req.end(JSON.stringify({marker,priorEventId}))
 })
 
 interface Claim extends Row {
@@ -260,11 +265,21 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         || row.input_hash!==digest(input.sessionId,input.eventId,input.text)
         || row.budget_ms<=0 || !Array.isArray(row.progress) || !row.progress.every(isChatProgress)) throw Error()
       const data=context(binding,eventKey,revision,step).open(row.checkpoint)
-      if(!isData(data) || data.requiresPrior || (step>1)!==(data.checkpoint!==undefined)) throw Error()
+      if(!isData(data) || data.requiresPrior && !data.prior || (step>1)!==(data.checkpoint!==undefined)) throw Error()
       const lease:AgentLease={marker,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
         checkpoint:data.checkpoint,focusKey:data.focusKey}
       const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
         refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true}
+      if(data.prior) {
+        const original=await source(marker,data.prior.eventId).catch(()=>undefined)
+        if(original===undefined) return
+        if(!original || !isAgentSource(original) || original.sessionId!==input.sessionId ||
+          original.eventId===input.eventId || original.eventId!==data.prior.eventId ||
+          digest(original.sessionId,original.eventId,original.text)!==data.prior.hash) throw new UnverifiedTask()
+        turn.taskData=priorTaskData(original.text)
+        if(!turn.taskData) throw new UnverifiedTask()
+        turn.prior=data.prior
+      }
       validated=true
       await run(turn)
     } catch (error) {
