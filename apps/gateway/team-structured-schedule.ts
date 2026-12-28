@@ -29,10 +29,10 @@ type Slot={start:number;end:number;people:number;room?:string;volunteer?:string}
 export function computeSchedule(question:string) {
   const text=normalize(question)
   if(!/排班|排期|错时|错峰|时间表|时刻表|分批|场次|换场|转场/u.test(text) ||
-    /不等容|分别(?:有|为|容纳|可坐)|不同容量|跨日|次日|次晨|第二天|不得分|不能分|不允许分|不分批|必须同场|同时参加|并行开[场课]|午休|每(?:位|人)[^,;。]{0,12}(?:[两二三四五六七八九2-9]|全部|每)场|每场[^,;。]{0,10}(?:全员|所有人)/u.test(text)) return
-  const {seats,total,window,session,gap,needed,limit,rounds:fixed,serial}=requirements(text)
+    /不等容|分别(?:有|为|容纳|可坐)|不同容量|跨日|次日|次晨|第二天|不得分|不能分|不允许分|不分批|必须同场|同时参加|并行开[场课]|午休/u.test(text)) return
+  const {seats,reserved,total,window,session,gap,needed,limit,rounds:fixed,serial}=requirements(text)
   const staff=staffing(text)
-  if(!staff || !seats || !total || !needed || !window || !limit || !session?.minutes || session.max || gap?.max ||
+  if(!staff || reserved===undefined || !seats || !total || !needed || !window || !limit || !session?.minutes || session.max || gap?.max ||
     /(?:至多|最多|至少|不少于|不得超过)[一二三四五六七八九两\d]+场/u.test(text)) return
   const rounds=fixed??needed
   const even=/均分|平分|平均分|人数相同/u.test(text)
@@ -57,14 +57,15 @@ export function computeSchedule(question:string) {
       slots.push(slot)
     }
   }
-  return {seats,total,needed,rounds,minutes,gap:change,available:limit,required,feasible,slots,
+  return {seats,reserved,total,needed,rounds,minutes,gap:change,available:limit,required,feasible,slots,
     hosted:text.includes('主持人'),...staff}
 }
 
 export type Schedule=NonNullable<ReturnType<typeof computeSchedule>>
 
 export function scheduleBlock(s:Schedule) {
-  const head='共'+s.total+'人，每场至多'+s.seats+'人，按每人只参加一场，至少需'+s.needed+'场。'
+  const held=s.reserved?'每场'+(s.seats+s.reserved)+'座，主持人占'+s.reserved+'座，':''
+  const head='共'+s.total+'人，'+held+'每场至多'+s.seats+'人，按每人只参加一场，至少需'+s.needed+'场。'
   if(s.rounds<s.needed)
     return head+'限定'+s.rounds+'场最多容纳'+s.rounds*s.seats+'人，缺'+(s.total-s.rounds*s.seats)+'个名额，无法同时满足。'
   const timing='每场'+s.minutes+'分钟'+(s.rounds>1?'，换场'+(s.rounds-1)+'次、每次'+s.gap+'分钟':'')+

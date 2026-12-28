@@ -107,6 +107,7 @@ const seats=new RegExp('^(?:'+venue+'(?:有|共有|设有)?'+eventCount+'个?(?:
 const duration=new RegExp('^(?:每场|单场|每轮|每班|活动|可用|换场|转场|场间休息|场间间隔|间隔|休息)'+
   '(?:时长|时间|持续|需|预留)?(?:至少|至多|最多|不少于|不得少于|不超过|不得超过|为|是|:)?'+
   eventCount+'(?:[.]\\d{1,2})?(?:小时|分钟)$','u')
+const hostSeat=new RegExp('^(?:每[场轮])?主持人(?:须|必须|需要|需|将)?占(?:用|去)?'+eventCount+'个?(?:座位|席位|座|席)$','u')
 const eventFee=new RegExp('^(?:其中|固定|已知)?(?:材料|物料|印刷|打印|宣传|场地|场地租赁|场地布置|设备租赁|茶点|茶歇|餐饮|交通|布置|清洁)'+
   '费(?:用)?(?:为|是|:)?(?:\\d{1,18}(?:[.]\\d{1,8})?|[零一二三四五六七八九十百千两]{1,8})元$','u')
 
@@ -120,7 +121,7 @@ function maskPlanningConditions(text:string) {
     !/清单|订单|商品|备用金|名册|名单|名录|通讯录|客户资料/u.test(text)
   return masked.replace(/[^,;、。!?\n]+/gu,part=>{
     const clause=part.replace(/ /gu,'')
-    return seats.test(clause) || duration.test(clause) || costing && eventFee.test(clause) ? '活动条件' : part
+    return seats.test(clause) || duration.test(clause) || hostSeat.test(clause) || costing && eventFee.test(clause) ? '活动条件' : part
   })
 }
 

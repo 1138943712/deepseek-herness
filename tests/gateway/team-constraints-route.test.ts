@@ -140,3 +140,14 @@ test('名册在普通文字、协作前缀和清单历史入口均被挡住，�
     assert.equal(localNotice(text,true,'mock-only'),undefined)
   }
 })
+
+test('明确策划任务里的主持人占座是排班条件，商品数量与普通清单仍走清单处理',()=>{
+  const plan='为青禾书社制定一份读书会实施计划。共60名读者参加，每间教室有30个座位，两间教室必须错时使用。主持人上午9点到12点，每场70分钟，换场至少20分钟。给出具体排班，说明是否可行。'
+  for(const clause of ['主持人占用一个座位','每场主持人须占1席']) {
+    const q=plan+clause+'。'
+    assert.equal(intentRoute(q),'chat')
+    assert.equal(autoBriefRoute(q),'assess')
+    assert.ok(parseTask([q+'商品三盒、茶叶两份'])?.clarify)
+  }
+  assert.equal(intentRoute('座椅3个、坐垫5个，合计'),'task')
+})

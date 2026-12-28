@@ -1,4 +1,5 @@
 import { parseScalar } from './task-input-rows.ts'
+import { assertsSchedule, hostReservation, repeatedAttendance } from './team-seat-constraints.ts'
 
 type Span={start:number;end:number}
 type Session=Span & {people?:number}
@@ -53,15 +54,19 @@ function duration(text:string,prefix:string) {
 
 export function requirements(text:string) {
   const seatPattern=capacity+'('+digits+')个?(?:座位|座|席位|席|'+attendee+')'
-  const seats=count(text,seatPattern) ??
+  const physical=count(text,seatPattern) ??
     count(text,'(?:座位|容量|席位)(?:数|为|有|是|:)?('+digits+')个?')
+  const reserved=hostReservation(text)
+  const repeat=repeatedAttendance(text)
+  const seats=physical!==undefined && reserved!==undefined?Math.max(0,physical-reserved):undefined
   const times=count(text,'(?:单间|每间)(?:教室|会场)?(?:容量|座位数?|席位数?)的?('+digits+')倍')
   // “每场容纳 40 名读者”描述容量，不可把 40 当成报名人数。
   const participants=text.replace(new RegExp(seatPattern,'gu'),'')
   const total=count(participants,'(?:已?报名|参会|参加|参与|读者|学员|学生|听众|总人数|总计|合计|接待)(?:人数|者|读者|学生)?(?:为|有|共|是|:)?('+digits+')'+attendee) ??
     count(participants,'(?<![0-9])('+digits+')(?:人|名|位)(?:读者|学员|学生|参与|参加|参会|报名|全部|须|必须)') ??
     count(participants,'(?:^|[,。;]|共|共计|共有)('+digits+')'+attendee) ??
-    (times && seats ? times*seats : undefined)
+    // 报名基数是原有座位数。主持人占座改变可接待读者数，不改变已报名人数。
+    (times && physical ? times*physical : undefined)
   const rounds=count(text,'(?:分成|分为|分|共|安排|举办|举行|办|限|最多|仅|只|须|需|必须|给出|制定|^|[,。;])('+digits+')(?:场|批)(?!地)')
   const windows=[...text.matchAll(range)]
   const window=windows.length===1?span(windows[0]):undefined
@@ -70,12 +75,12 @@ export function requirements(text:string) {
   const limit=window ? window.end-window.start : available && !available.min ? available.minutes : undefined
   const gap=duration(text,breakName)
   const serial=stagger.test(text.replace(optional,'')) || !!gap
-  const needed=total && seats?Math.ceil(total/seats):undefined
+  const needed=!repeat && total && seats?Math.ceil(total/seats):undefined
   const n=rounds??needed
-  const impossible=!!(rounds && needed && rounds<needed || n && (serial || n===1) && limit!==undefined &&
+  const impossible=!!(seats===0 && total || rounds && needed && rounds<needed || n && (serial || n===1) && limit!==undefined &&
     session && !session.max && n*session.minutes+(n-1)*(gap && !gap.max?gap.minutes:0)>limit)
   const concrete=/具体排班|排班表|排出|给出排班|请排班|具体时间|时间表|时刻表|排期表|排班方案/u.test(text)
-  return {seats,total,rounds,window,session,gap,serial,needed,limit,impossible,concrete}
+  return {physical,reserved,repeat,seats,total,rounds,window,session,gap,serial,needed,limit,impossible,concrete}
 }
 
 // 只核算主张采用的安排。若用户明确要检查矛盾，提示某安排不可行本身不算违规。
@@ -164,21 +169,28 @@ function sessions(lines:string[],window?:Span) {
 export function scheduleIssues(question:string,answer:string):string[] {
   const text=normalize(question)
   if(!/排班|排期|错时|错峰|换场|转场|场次|分时|每场|每批|每轮|时间表|教室|会议室|分批|分.{1,3}[场批]/u.test(text)) return []
-  const {seats,total,rounds,window,session,gap,serial,needed,limit,impossible,concrete}=requirements(text)
+  const {seats,reserved,repeat,total,rounds,window,session,gap,serial,needed,limit,impossible,concrete}=requirements(text)
   const body=normalize(answer)
-  if(impossible && /(?<!如|若|如果|一旦)(?:不可行|不可能|不能满足|无法(?:同时|全部)?(?:满足|完成|容纳|安排|实现)|不能兼顾)/u.test(body)) return []
   const lines=proposals(body)
   const assertions=statements(lines)
   const claims=lines.join('。')
   const slots=sessions(lines,window)
   const issues=new Set<string>()
-  if(impossible && (slots.length || /(?<!不|未)(?:可行|满足|能完成|可以完成|可容纳|没问题)/u.test(claims)))
-    issues.add('schedule_impossible')
   const each=count(claims,'(?:每[场批组轮]|各)(?:安排|容纳|接待|为|:)?('+digits+')'+attendee)
   const declared=count(claims,'(?:总人数|报名人数|合计|总计|共计|共|总共)(?:为|有|:)?('+digits+')'+attendee)
   // 独立核对“第一批 20 人，第二批 30 人”，也支持人数和时段分段列出。
   const byGroup=new RegExp('第'+digits+'[场批](?:安排|接待|为|:)?('+digits+')'+attendee,'gu')
   const counts=[...claims.matchAll(byGroup)].map(m=>number(m[1]))
+  // 所有路径共用约束。席位不明或需要重复参会时只允许给出条件判断，不能交付按每人一次计算的方案。
+  if(repeat || reserved===undefined) {
+    if(slots.length || counts.length || each!==undefined || assertsSchedule(assertions,true))
+      return [repeat?'attendance_conflict':'seat_capacity']
+    return []
+  }
+  if(impossible) {
+    if(slots.length || assertsSchedule(assertions)) issues.add('schedule_impossible')
+    else if(/(?<!如|若|如果|一旦)(?:不可行|不可能|不能满足|无法(?:同时|全部)?(?:满足|完成|容纳|安排|实现)|不能兼顾)/u.test(body)) return []
+  }
   const expected=rounds??(slots.length || undefined)
   const grouped=expected && counts.length===expected && counts.every(n=>n!==undefined)
   if(seats && counts.some(n=>n!==undefined && n>seats)) issues.add('seat_capacity')
