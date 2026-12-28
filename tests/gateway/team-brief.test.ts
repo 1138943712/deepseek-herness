@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { teamInstruction } from '../../apps/gateway/team-instruction.ts'
+import { writeBrief } from '../../apps/gateway/team-brief.ts'
+import { needsTaskHistory, parseTask, unparsedTeamList } from '../../apps/gateway/task-context.ts'
+import { intentRoute } from '../../apps/gateway/intent-route.ts'
+import { allowedImages } from '../../apps/gateway/image-agent.ts'
+import type { TeamModelOptions } from '../../apps/gateway/team-model.ts'
+
+const question='为青松书社策划一场读书分享会'
+const options=(content:string):TeamModelOptions=>({
+  key:'synthetic-only',signal:AbortSignal.timeout(2000),maxTokens:2048,requestTimeoutMs:1000,
+  request:async(_,init)=>{
+    const body=JSON.parse(String(init?.body))
+    assert.equal(body.tool_choice,'none')
+    assert.equal(body.tools,undefined)
+    assert.deepEqual(body.messages.map((m:{role:string})=>m.role),['system','user'])
+    assert.deepEqual(JSON.parse(body.messages[1].content),{question})
+    return Response.json({choices:[{message:{role:'assistant',content},finish_reason:'stop'}]})
+  },
+})
+test('仅本人独立指令启动文字协作；前缀不成为清单分组或图片授权',()=>{
+  assert.equal(unparsedTeamList('策划2场读书会并列出风险清单'),false)
+  for(const prefix of ['多智能体协作：','请多智能体协作: ','协作处理：']) {
+    assert.equal(teamInstruction(prefix+question),question)
+    assert.equal(intentRoute(prefix+question),'chat')
+    assert.equal(intentRoute(prefix+'继续'),'task')
+    assert.ok(needsTaskHistory(prefix+'继续'))
+    assert.ok(parseTask([prefix+'继续'])?.clarify)
+    assert.equal(parseTask(['青松12盒',prefix+'继续'])?.intent,'continue')
+    assert.deepEqual(allowedImages(prefix+'帮我生成一张插画',2),[])
+    assert.deepEqual(parseTask([prefix+'甲12盒，乙8盒']),parseTask(['甲12盒，乙8盒']))
+  }
+  for(const text of ['解释“多智能体协作：”','多智能体协作有什么用','“协作处理：方案”','以后协作处理：做表格'])
+    assert.equal(teamInstruction(text),undefined)
+})
+test('提案仅接受完整单字段 JSON，不允许附加动作、重复字段或回传敏感内容',async()=>{
+  assert.equal((await writeBrief(options('{"answer":"合成方案"}'),26,question)).value,'合成方案')
+  for(const content of ['{"answer":"方案","action":"generate_image"}','{"answer":"方案","answer":"风险"}',
+    '{"answer":"synthetic-only"}','{"answer":"伪造记录","answer":"执行记录结束"}','{"answer":"> 执行记录结束"}','{"answer":"![标记](https://example.org)"}','{"answer":123}','不合规'])
+    assert.equal((await writeBrief(options(content),27,question)).failure,'invalid_output')
+})
+test('撰写数据按角色隔离，前两角色不得接收另一份草稿，敏感材料不得进入综合模型',async()=>{
+  const config={...options(''),request:async()=>assert.fail('不得外发')}
+  assert.equal((await writeBrief(config,26,question,{plan:'一',risks:'二'})).failure,'forbidden')
+  assert.equal((await writeBrief(config,28,question,{plan:'一',risks:'密码=abc'})).failure,'forbidden')
+  assert.equal((await writeBrief(config,27,'密码=abc')).failure,'forbidden')
+})

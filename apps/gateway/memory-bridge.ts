@@ -1,3 +1,4 @@
+import { teamInstruction } from './team-instruction.ts'
 import { intentRoute } from './intent-route.ts'
 import { readAgentPolicy } from './agent-settings-runtime.ts'
 import {allowedImages} from './image-agent.ts'
@@ -63,12 +64,13 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const recentKey=digest(employee,String(binding.version),event.sessionKey)
     const last=recent.get(recentKey)
     const previous=last && last.expires>Date.now() ? last : undefined
-    const analysis=analyze(text,previous?.scope)
     const choice=selection(text)
+    const team=teamInstruction(choice.instruction)!==undefined
+    const analysis=analyze(text,team?undefined:previous?.scope)
     const blocked=keys.chat && (choice.error || localNotice(choice.instruction,pureText,keys.chat))
     const direct=pureText && !!parseImageIntent(text)
     const selected=pureText && (choice.selected || choice.aspectRatio)
-    const items=direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
+    const items=team || direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
     const command=text.trim().replace(/[。！!？?]$/u,'')
     const inspect=/^(?:你记住了什么|查看(?:我的)?记忆|我的记忆)$/u.test(command)
     const manage=/^(?:忘掉这条|删除这条|以后不用这条|停用这条|这条规则是错的|你没照做|你没有照做)(?:记忆)?$/u.test(command)
@@ -85,6 +87,8 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       }
       if(blocked) {
         ticket.notice=blocked
+      } else if(team && (!chat || !pureText || recoveryVersion!==3 || !isAgentMarker({marker}) || selected)) {
+        ticket.notice='协作仅支持当前工作区的纯文字任务，请清除图片选择或刷新页面。'
       } else if(!chat && direct) {
         // 请求在取得提交权之前才按本人最新有效版本召回，避免模拟对话提前记使用次数。
         if(readPolicy().selfService) ticket.notice='对话模型未启用，本次未提交生图。'
@@ -122,9 +126,9 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         const policy=memoryDirectives(text)
         const inquiry=!!chat && policy.inquiry
         const limits=chat && recoveryVersion===3 ? await readAgentPolicy(db) : undefined
-        ticket.refs=direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
+        ticket.refs=team || direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
-          const omitHistory=inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
+          const omitHistory=team || inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
           ticket.chat={binding,...event,policy:limits,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
           // 不给图片操作登记可重放的文字断点。普通对话、查单和清单仍须校验原消息。

@@ -38,6 +38,7 @@ docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot -f /op
   -c "ALTER DATABASE pilot SET pilot.image_runtime_test='isolated'"
 execute_tests() {
   suite=image-db.ts
+  if [ "${1:-}" = "--agent-team" ]; then suite=team-db.ts; fi
   if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
   if [ "${1:-}" = "--image-agent" ]; then suite=image-agent-db.ts; fi
   if [ "${1:-}" = "--agent-recovery" ]; then suite=agent-recovery-db.ts; fi
@@ -56,6 +57,10 @@ if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ] 
   # 仅限本轮新建的无外网库。合成自助订单不经过生图服务商。
   docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
     -c 'UPDATE app.image_quota SET day_count=NULL,month_count=NULL,version_no=version_no+1 WHERE employee_id IN (101,102)'
+  execute_tests "$1"
+  exit 0
+fi
+if [ "${1:-}" = "--agent-team" ]; then
   execute_tests "$1"
   exit 0
 fi

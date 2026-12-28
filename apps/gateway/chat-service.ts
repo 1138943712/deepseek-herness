@@ -1,3 +1,5 @@
+import { teamInstruction } from './team-instruction.ts'
+import { runBrief } from './team-brief.ts'
 import { runTask } from './task-agent.ts'
 import { recordAgentStep } from './agent-settings-runtime.ts'
 import { UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, settleRunStop, type AgentLease } from './agent-recovery.ts'
@@ -141,6 +143,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const notice = localNotice(text,true,key)
     if (notice && turn.resumed) throw new UnverifiedTask(notice)
     if (notice) return notice
+    const brief=teamInstruction(text)
+    if(brief!==undefined && !turn.task) {
+      if(!turn.lease || turn.recoveryVersion!==3) return '当前会话不支持协作，请刷新页面后再试。'
+      return runBrief({store,turn,key,request,signal,remaining,progress},brief)
+    }
     const textOnly = lookupPolicy(text)==='disabled'
     const noPrior=memoryDirectives(text).discardHistory
     signal.throwIfAborted()

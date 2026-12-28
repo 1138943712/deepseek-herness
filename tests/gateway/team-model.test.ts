@@ -198,7 +198,7 @@ test('未知回执、失败、超时和取消均不重发，保留实际用量�
   let calls=0
   const controller=new AbortController()
   const env=options(async()=>{calls++;controller.abort();return stop({answer:draft})},controller.signal)
-  assert.deepEqual(await reviewTeam(env,report),{...usage,failure:'cancelled'})
+  assert.deepEqual(await reviewTeam(env,report),{...usage,value:draft})
   assert.equal((await assignTeam(env,tasks)).failure,'cancelled')
   assert.equal(calls,1)
 })

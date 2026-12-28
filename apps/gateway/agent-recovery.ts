@@ -151,24 +151,28 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
 }
 
 /** 只允许同一执行者领取未登记的下一步。必须与 chat_usage 的唯一登记在同一短事务中。 */
-export async function dispatch(db:PoolClient,turn:Turn,step:number) {
+export async function dispatch(db:PoolClient,turn:Turn,step:number,started:ChatProgress[]=[]) {
   const lease=turn.lease
   if(!lease) return
-  const result=await db.query(`UPDATE app.agent_run SET stage_code=20,
+  const result=await db.query(`UPDATE app.agent_run SET stage_code=20,progress=progress || $6::jsonb,
       lease_until=clock_timestamp()+$5*interval '1 millisecond',changed_at=clock_timestamp()
     WHERE employee_id=$1 AND event_key=$2 AND execution_id=$3 AND stage_code=10 AND step_no=$4
       AND lease_until>clock_timestamp() AND recover_until>clock_timestamp() AND budget_ms>0`,
-    [turn.binding.employeeId,turn.eventKey,lease.owner,step,(turn.policy?.requestTimeoutMs??45000)+10000])
+    [turn.binding.employeeId,turn.eventKey,lease.owner,step,(turn.policy?.requestTimeoutMs??45000)+10000,JSON.stringify(started)])
   if(result.rowCount!==1) throw Error('任务已停止或执行权已失效')
 }
 
-interface Outcome {answer?:string; used?:Reference[]; template?:number; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
+interface Outcome {batchSize?:number; answer?:string; used?:Reference[]; template?:number; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
 /** 计量、只读工具回执和下一步一起提交，绝不在模型调用期间持锁。 */
 export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:number,out:Outcome) {
   const lease=turn.lease
   if(!lease) return
   const {eventKey,binding}=turn
-  const next=out.answer ? step : step+1
+  // 一个并行批次只推进一次，批内每个模型请求独占一个用量序号。
+  const width=out.batchSize??1
+  if(!Number.isInteger(width) || width<1 || width>5 || width>1 && (!turn.policy || out.answer ||
+    step+width>turn.policy.maxSteps)) throw new UnverifiedTask()
+  const next=out.answer ? step : step+width
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
   const data:Data={sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
@@ -279,7 +283,14 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string,
       }
     } else if(row.stage_code===Stage.Sending||row.stage_code===Stage.Ready) statusCode=RecoveryStatus.Working
   }
-  const result={statusCode,reply,progress:row.progress}
+  // 批次开始时就登记角色，便于断流后看到在途分工。取消或租约过期也要关闭尚未结束的角色。
+  const progress=row.progress
+  if(statusCode===RecoveryStatus.Stopped && Array.isArray(progress) && progress.every(isChatProgress)) {
+    const active=progress.filter(item=>item.kindCode===50).filter(item=>item.operationCode>=140)
+    const lastEnd=active.findLastIndex(item=>item.phaseCode!==10)
+    for(const event of active.slice(lastEnd+1)) progress.push({...event,phaseCode:30})
+  }
+  const result={statusCode,reply,progress}
   if(!isRecoveryData(result)) throw Error('恢复状态异常')
   return result
 }
@@ -365,7 +376,7 @@ async function claimRun(db:PoolClient,binding:Binding) {
     RETURNING employee_id,event_key,step_no,stage_code)
     UPDATE app.chat_usage u SET status_code=30 FROM ended e
       WHERE e.stage_code=60 AND u.employee_id=e.employee_id AND u.event_key=e.event_key
-        AND u.step_no=e.step_no AND u.status_code=10`,args)
+        AND u.step_no>=e.step_no AND u.status_code=10`,args)
   const {rows}=await db.query<Claim>(`WITH pending AS (
       SELECT marker AS next_marker FROM app.agent_run
         WHERE employee_id=$1 AND auth_version=$2 AND stage_code=10 AND lease_until<=clock_timestamp()

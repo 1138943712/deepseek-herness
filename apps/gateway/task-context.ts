@@ -1,3 +1,4 @@
+import { teamInstruction } from './team-instruction.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import type { TaskInput, TaskRow } from '../../packages/contracts/task-tools.ts'
 import { amount, calculate, decimal, quantityPattern } from './task-data-decimal.ts'
@@ -35,6 +36,14 @@ const resumeList=/^(?:请|帮我)?(?:继续|接着)(?:上(?:一(?:个|笔|份|�
 const chooseDuplicate=/^(?:请|帮我)?(?:只|仅)?(?:保留|留下|选择?|取)?第\s*([零一二三四五六七八九十百两\d]+)\s*(?:条|项|笔|个|行)$/u
 const mergeDuplicate=/^(?:请|帮我)?合并(?:求和|相加)?$/u
 const prose=/(?:排序|分组|查重|去重|筛选|过滤)(?:算法|原理|实现)|解释一下|教程|怎么写|如何实现|(?:写|编|开发).{0,16}(?:算法|程序|脚本|文章|报告|工作汇总)/u
+
+/** 解析未通过的带数量清单不能降级为自由撰稿，尤其是含客户信息、引用或不明来源的行。 */
+export function unparsedTeamList(question:string) {
+  const text=question.normalize('NFKC')
+  if(!follow.test(text) && !compare.test(text) && !/统计|求和|核算|相加|清单|订单/u.test(text)) return false
+  return /(?:\d|[零一二三四五六七八九十百千两])\s*(?:盒|件|元|箱|袋|斤|公斤|个|瓶|包|单|套|台|份)/u.test(text) ||
+    /\d[\s\S]*[,;\n][\s\S]*\d/u.test(text) || /\d/u.test(text) && excluded.test(text)
+}
 
 // 去掉常见请求语气、任务指代和量词，保留未识别的具体对象，如“苹果和安卓”或“本周工作”。
 function subject(text:string) {
@@ -140,7 +149,8 @@ function comparison(text:string):TaskInput|undefined {
 
 function evaluate(raw:string,index:number,prior?:State):State|undefined {
   if(raw.length>4000 || Array.from(raw).length>2000) return
-  const text=raw.normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim()
+  const explicit=teamInstruction(raw)
+  const text=(explicit??raw).normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim()
   if(!text || excluded.test(text) || prose.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯)|请记住)/u.test(text)) return
   const policy=memoryDirectives(raw)
   if(policy.inquiry || !policy.ignore && /^我的(?:习惯|偏好)/u.test(text)) return
@@ -175,7 +185,8 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
     result.task.resolvedDuplicate=true
     return result
   }
-  if(resumeOnly.test(text)) return previous?.task.input.rows.length ? success('continue',previous.task.input,previous) : undefined
+  if(resumeOnly.test(text)) return previous?.task.input.rows.length ? success('continue',previous.task.input,previous) :
+    explicit===undefined ? undefined : notice(index,'continue',missing)
   const formula=expression(text)
   if(formula) {
     try { calculate(formula) } catch(error) {
@@ -224,7 +235,7 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
 /** 仅在本轮确实依赖上文时，由调用方校验身份、会话和消息摘要后再读取本人原话。 */
 export function needsTaskHistory(text:string) {
   // 只有“继续”时先查是否有已交付的清单。没有清单则仍走普通对话，不要求提供数量。
-  if(resumeOnly.test(text.normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim())) return true
+  if(resumeOnly.test((teamInstruction(text)??text).normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim())) return true
   return evaluate(text,0)?.task.clarify===missing && !memoryDirectives(text).discardHistory && !fresh.test(text.normalize('NFKC'))
 }
 

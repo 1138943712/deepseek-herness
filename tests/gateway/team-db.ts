@@ -1,0 +1,149 @@
+/** sh scripts/test-image-runtime.sh --agent-team。双账号、隔离网络、只用合成模型。 */
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { setImmediate } from 'node:timers/promises'
+import { closeRun,createRun,dispatch,readReceipt,recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
+import { chatService,registerUsage,type Turn } from '../../apps/gateway/chat-service.ts'
+import { imageApi } from '../../apps/gateway/image-api.ts'
+import { memoryStore,digest } from '../../apps/gateway/memory-store.ts'
+import { createStore,type Store,type Binding } from '../../apps/gateway/store.ts'
+import { RecoveryStatus,RunStage } from '../../packages/contracts/agent-recovery.ts'
+
+assert.ok(process.argv.includes('--isolated') && process.argv.includes('--agent-team'))
+const stores=[createStore(10),createStore(20)]
+type Account={store:Store;binding:Binding}
+async function account(store:Store) {
+  const binding=await store.current()
+  assert.ok(binding)
+  await store.transaction(binding,async db=>{
+    const {rows:[row]}=await db.query("SELECT current_setting('pilot.image_runtime_test',true)='isolated' AND current_user='pilot_app' AS ok")
+    assert.equal(row.ok,true)
+  })
+  return {store,binding}
+}
+
+async function setup({store,binding}:Account,topic:string) {
+  const sessionId=randomUUID(),eventId=randomUUID(),marker=randomUUID()
+  const text='多智能体协作：'+topic
+  const input={sessionId,eventId,text}
+  const eventKey=digest('chat',sessionId,eventId)
+  const turn:Turn={text,eventKey,sessionKey:digest('chat',sessionId),binding,refs:[],omitHistory:true,recoveryVersion:3,
+    source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
+  turn.lease=await store.transaction(binding,async db=>{
+    const memory=memoryStore(db,binding.employeeId,randomUUID())
+    await memory.lock()
+    assert.ok(await memory.claim(turn))
+    return createRun(db,turn,marker,input)
+  })
+  const read=()=>store.transaction(binding,db=>readReceipt(db,binding,marker))
+  const usage=()=>store.transaction(binding,async db=>(await db.query(`SELECT template_version,status_code FROM app.chat_usage
+    WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[binding.employeeId,eventKey])).rows.map(r=>[r.template_version,r.status_code]))
+  const expire=()=>store.transaction(binding,async db=>assert.equal((await db.query(`UPDATE app.agent_run SET lease_until=clock_timestamp()-interval '2 seconds'
+    WHERE employee_id=$1 AND marker=$2 AND stage_code IN (10,20)`,[binding.employeeId,marker])).rowCount,1))
+  function worker(request:typeof fetch) {
+    const images=imageApi(store,()=>assert.fail('协作不能生图'))
+    const service=chatService(store,'synthetic-only',images,request)
+    const w=recoveryWorker(store,service.respond,async(m,prior)=>m===marker && !prior ? input:null)
+    w.close()
+    return w
+  }
+  return {turn,eventKey,input,marker,worker,read,expire,usage}
+}
+
+function reply(answer:string) {
+  return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({answer})},finish_reason:'stop'}],
+    usage:{prompt_tokens:10,completion_tokens:4}})
+}
+
+async function briefs(owner:Account,other:Account) {
+  const {store,binding}=owner
+  for(const mode of ['normal','restart','changed','cancel']) {
+    const question='给松林书社制定读书会方案和风险应对'
+    const job=await setup(owner,question)
+    let active=0,peak=0
+    const requests:string[]=[]
+    const request:typeof fetch=async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      const index=requests.push(String(init?.body))
+      assert.equal(body.tools,undefined)
+      assert.equal(body.messages.length,2)
+      const prompt=JSON.parse(body.messages[1].content)
+      if(index===3) {
+        assert.deepEqual(prompt,{question,plan:'合成策划',risks:'合成风险'})
+        return reply('合成终稿')
+      }
+      assert.deepEqual(prompt,{question})
+      peak=Math.max(peak,++active)
+      await setImmediate()
+      active--
+      if(index===1 && mode==='cancel') {
+        assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Cancelled)))
+        first.cancel(job.marker)
+      }
+      return reply(index===1?'合成策划':'合成风险')
+    }
+    const first=job.worker(request)
+    if(mode==='normal') assert.equal(await first.run(job.turn),'合成终稿')
+    else if(mode==='cancel') {
+      await assert.rejects(first.run(job.turn))
+      assert.equal((await job.read())?.reply,'本轮已取消。')
+      assert.equal(requests.length,2)
+      assert.deepEqual(await job.usage(),[[26,20],[27,20]])
+      continue
+    } else {
+      await assert.rejects(first.run(job.turn,event=>{
+        if(event.kindCode===50 && event.operationCode===190 && event.phaseCode===20) throw Error('模拟进程中断')
+      }),/模拟进程中断/u)
+      assert.deepEqual(await job.usage(),[[26,20],[27,20]])
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Working)
+      if(mode==='changed') job.input.text='原消息改写'
+      await job.expire()
+      await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+      if(mode==='changed') {
+        assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+        assert.equal(requests.length,2)
+        continue
+      }
+    }
+    assert.equal(peak,2)
+    assert.equal(requests.length,3)
+    assert.equal((await job.read())?.reply,'合成终稿')
+    assert.deepEqual(await job.usage(),[[26,20],[27,20],[28,20]])
+    assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
+  }
+  for(const text of ['请帮我汇总订单\n客户A 5盒，客户B 9盒，按数量降序，生成表格','请帮我查重并统计下面的清单：\n“甲”12盒\n“乙”8盒']) {
+    const rejected=await setup(owner,text)
+    const answer=await rejected.worker(async()=>assert.fail('不能降级外发原文')).run(rejected.turn)
+    assert.match(answer,/清单/u)
+    assert.deepEqual(await rejected.usage(),[])
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,rejected.marker,RunStage.Delivered)))
+  }
+  const blocked=await setup(owner,'写一份 Markdown 讲义，说明 ![封面](封面.png) 的用法')
+  const message=await blocked.worker(async()=>assert.fail('拒绝后不可发送')).run(blocked.turn)
+  assert.match(message,/请去掉/u)
+  assert.deepEqual(await blocked.usage(),[])
+  assert.ok(await store.transaction(binding,db=>closeRun(db,binding,blocked.marker,RunStage.Delivered)))
+  const job=await setup(owner,'为读书会拟定一份计划')
+  await store.transaction(binding,async db=>{
+    for(const n of [1,2]) assert.ok(await registerUsage(db,binding.employeeId,job.eventKey,n+25,n))
+    await dispatch(db,job.turn,1)
+  })
+  await job.expire()
+  await job.worker(async()=>assert.fail('已登记不重放')).tick()
+  assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+  assert.deepEqual(await job.usage(),[[26,30],[27,30]])
+  console.info('PASS 方案和风险并行，汇合时仅交接本人草稿，取消、改写、双路恢复及整批过期均无补发')
+}
+
+try {
+  const [a,b]=await Promise.all(stores.map(account))
+  await briefs(a,b)
+  for(const {store,binding} of [a,b])
+    await store.transaction(binding,async db=>{
+      const {rows:[row]}=await db.query(`SELECT NOT EXISTS (SELECT 1 FROM app.image_task)
+        AND NOT EXISTS(SELECT 1 FROM app.chat_usage WHERE status_code=10)
+        AND NOT EXISTS(SELECT 1 FROM app.agent_run WHERE stage_code IN (10,20,30)) AS done`)
+      assert.ok(row.done)
+    })
+} finally { await Promise.all(stores.map(store=>store.close())) }

@@ -1,3 +1,4 @@
+import { teamInstruction } from './team-instruction.ts'
 import { lookupPolicy, otherConversation, parseImageIntent, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import { independentDraft, newArtwork, posterCopy } from './image-copy.ts'
@@ -22,7 +23,7 @@ const request=/^(?:生成|设计|制作|创作|做|来|出一?张|我想要|我�
 
 /** 仅识图时不授予付费操作。本人原话、参考图选择之外的数据不能授予工具权限。 */
 export function imagePurpose(text:string,selected?:string):ImagePurpose|undefined {
-  if(!text.trim() || lookupPolicy(text)!=='allowed' || requiresImageEvidence(text,true)) return
+  if(teamInstruction(text)!==undefined || !text.trim() || lookupPolicy(text)!=='allowed' || requiresImageEvidence(text,true)) return
   const {control}=posterCopy(text)
   const phrase=control.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'').replace(/[。!]+$/u,'')
   if(otherConversation.test(phrase) || privateOrQuoted.test(phrase) || writing.test(phrase) ||
@@ -47,6 +48,7 @@ export function imagePurpose(text:string,selected?:string):ImagePurpose|undefine
 
 /** 入口、任务重建和图片分派共用同一判定。图片中的“一张”不是清单的数量。 */
 export function intentRoute(instruction:string,selected?:string):'image'|'lookup'|'task'|'chat' {
+  if(teamInstruction(instruction)!==undefined) return parseTask([instruction]) || needsTaskHistory(instruction) ? 'task' : 'chat'
   if(lookupPolicy(instruction)==='allowed' && requiresImageEvidence(instruction,true))
     return memoryDirectives(instruction).discardHistory ? 'chat' : 'lookup'
   if(imagePurpose(instruction,selected)) return 'image'
