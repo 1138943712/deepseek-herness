@@ -6,7 +6,8 @@ import { taskEvent } from './task-planner.ts'
 import { unparsedTeamList } from './task-context.ts'
 import { assessBrief, type Decision } from './team-auto.ts'
 import { writeBrief } from './team-brief.ts'
-import { briefConstraints, briefViolations, constraintIndex } from './team-constraints.ts'
+import { briefConstraints, constraintIndex } from './team-constraints.ts'
+import { checkDelivery } from './team-numbers.ts'
 import { checkBrief, validBrief, type QualityDecision } from './team-quality.ts'
 import { declinesBriefTeam } from './team-route.ts'
 import { teamRuntime, type TeamContext } from './team-runtime.ts'
@@ -88,10 +89,11 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
     {template:quality,operation:260,run:o=>checkBrief(o,question,constraints,draft)},
   ],async([result],db)=>{
     // 模型的通过或修订不能覆盖确定性矛盾。挂起的问题只交付本地提示，不展示被拒绝的草稿。
-    const rejected=result.action!=='clarify' && briefViolations(constraints,result.answer).length>0
+    const issues=result.action==='clarify'?[]:checkDelivery(question,constraints,result.answer)
+    const rejected=issues.length>0
     const {event,operation}=outcomes[rejected?'clarify':result.action]
     await recordAgentStep(db,eventKey,step,event)
-    const answer=rejected?'答复仍与原始要求不符，已隐藏草稿。请确认指定名称、数量和必须遵守的条件。':result.answer
+    const answer=rejected?'已隐藏未通过核对的草稿。'+issues.join('。')+'。请确认这些要求是否需要调整。':result.answer
     return {answer,events:[taskEvent(operation)]}
   })
   if(!final) throw new UnverifiedTask()

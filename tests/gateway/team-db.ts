@@ -283,11 +283,44 @@ async function limitsAndIsolation(a:Account,b:Account) {
   console.info('PASS 同号并发文字角色、原话约束和校验回执双向隔离，预算一至三次不绕过校验')
 }
 
+async function numericDelivery(a:Account,b:Account) {
+  const question='请制定讲座方案并列出风险应对，预算上限500元，列出三项开支和合计。'
+  const count=briefConstraints(question).clauses.length
+  for(const mode of ['pass','repair','correct']) {
+    const job=await setup(a,question)
+    let calls=0
+    const good='印刷100元，茶水200元，租用设备150元，合计450元。'
+    const draft=good.replace('450','449')
+    const output=await job.worker(async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      calls++
+      if(calls<=3) return reply(calls===3?draft:'建议')
+      const data=JSON.parse(body.messages[1].content)
+      assert.match(data.localCheck.join(' '),/合计/u)
+      if(mode==='pass') return checked('pass',count)
+      return checked('repair',count,'fixed',mode==='correct'?good:good.replace('450','451'))
+    }).run(job.turn)
+    assert.equal(calls,4)
+    const receipt=await job.read()
+    assert.equal(receipt?.reply,output)
+    if(mode==='correct') assert.equal(output,good)
+    else {
+      assert.match(output,/合计不符/u)
+      assert.doesNotMatch(output,/印刷|茶水|449|451/u)
+    }
+    assert.deepEqual(receipt?.progress.at(-1),{kindCode:50,operationCode:mode==='correct'?280:290,phaseCode:20})
+    assert.equal(await b.store.transaction(b.binding,db=>readReceipt(db,b.binding,job.marker)),undefined)
+    assert.ok(await a.store.transaction(a.binding,db=>closeRun(db,a.binding,job.marker,RunStage.Delivered)))
+  }
+  console.info('PASS 分项合计在复核前后重算，错误通过和错误修订都只给本地提示，正确修订可交付且隔离')
+}
+
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
   await autonomous(b,a)
   await limitsAndIsolation(a,b)
+  await numericDelivery(a,b)
   await teamTasks(a,b)
   await localTasks(a,b)
   for(const {store,binding} of [a,b])

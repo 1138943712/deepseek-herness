@@ -1,3 +1,4 @@
+import { numericFeedback } from './team-numbers.ts'
 import { usageOf } from './chat-meter.ts'
 import { blockedChat } from './deepseek-chat.ts'
 import { briefConstraints, type BriefConstraints } from './team-constraints.ts'
@@ -27,6 +28,7 @@ function instructions(count:number) {
     '专名按原文逐字保留，绝不补造机构全称。主方案必须满足所有硬条件，不得放宽为假设、建议或备选。检查资源、时间、数量是否相容。',
     '排班核对每场人数不超该场容量、累计名额足够、人员值守不冲突、错时场次不重叠、各场与换场总时长不超可用时间。勿假设场地等容或两场必够。参数缺失优先给条件式安排，说明成立条件与不足时的处理。',
     '只返回一个扁平 JSON 对象，所有值均为字符串。按示例顺序依次填写 decision、与 numbered 一一对应的全部 '+count+' 个 c 编号状态和 answer。背景和格式也逐项核对，禁止增删字段。示例中的状态按实际替换。',
+    '若存在 localCheck，必须修正列明的问题。开支按项列明金额与合计。具体排班逐场列出起止钟点和人数，换场另列。篇幅按可见字符含标点、不含空白计，尽量贴近目标中值。',
     '原稿完全符合选 pass，全部 ok，正文空串。',
     format('pass','ok'),
     '原稿与原话矛盾属于稿件错误，能纠正选 repair，已修正项标 fixed（至少一项），其余 ok。末项替换成完整中文答复，保留指定格式，默认不超过 450 字，不写复核过程。',
@@ -85,7 +87,7 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   if(!count || constraints?.version!==original.version ||
     !same(original.names,constraints.names) || !same(original.clauses,constraints.clauses)) return denied
   const numbered=original.clauses.map((clause,i)=>[i+1,clause])
-  const content=JSON.stringify({question,constraints:original,numbered,draft})
+  const content=JSON.stringify({question,constraints:original,numbered,draft,...numericFeedback(question,draft)})
   const result=await teamStep(options,instructions(count),content)
   if(result.failure) return result
   const usage=usageOf(result)
