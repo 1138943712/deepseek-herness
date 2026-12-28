@@ -26,6 +26,22 @@ const fresh=/新(?:的)?(?:一批|订单|清单|任务|数据)|换(?:一|个|另
 const reset=/^(?:请|帮我|先)?(?:清空|取消|结束|停止|忘记|删除|丢弃|重置)(?:本轮|本次|这次|当前|这个|刚才|上一个)?的?(?:全部)?(?:任务|订单|清单|数据|上下文|所有项目)$|^(?:重新开始|从头开始|重来|换一批)$/u
 const follow=/^(?:继续|接着)(?:吧|执行|处理|做)?$|按.{0,8}(?:习惯|偏好|惯例)(?:整理|统计|处理|汇总|来$|$)|[做制]表|表格|排序|升序|降序|筛选|过滤|分组|从小到大|从大到小|从高到低|从低到高|明细|合计|总计|总数|总量|汇总|查重|重复|去重|平均|均值|占比|百分比|保留.{0,10}(?:前|数量)|分开统计|合并统计|(?:最小|最大|前)\d+(?:名|条|行|项|个|笔)|数量\s*[<>=≥≤]|(?:整理|处理|统计|计算|核对|列出|汇总|排列).{0,14}(?:订单|数据|清单|数量|上面|上文|前文|刚才|这几|这些|前面|之前)|(?:订单|数据|清单|数量|上面|上文|前文|刚才|这几|这些|前面|之前).{0,14}(?:整理|处理|统计|合计|数量|算|核对|多少|几盒|几件)|^(?:再|重新|请|帮我|给我|一共|总共|继续){0,4}(?:整理|统计|相加|求和|核对|校验|验证|多少|几盒|几件|算算)(?:一次|一下|呢|吗|盒|件|个)?$/u
 const compare=/对比|比较|差异|变化|相差|差了?多少|相比/u
+const resumeOnly=/^(?:请|帮我)?(?:继续|接着)(?:吧|执行|处理|做)?$/u
+const prose=/(?:排序|分组|查重|去重|筛选|过滤)(?:算法|原理|实现)|解释一下|教程|怎么写|如何实现|(?:写|编|开发).{0,16}(?:算法|程序|脚本|文章|报告|工作汇总)/u
+
+// 没有新数量时，比较的对象必须指向当前任务，不能仅凭“比较、变化”等词读取历史。
+function comparisonReference(text:string) {
+  return !text.replace(/[\s,;。]/gu,'')
+    .replace(/请|帮我|给我|再|一下|看看|看下|和|与|跟|把|将|的|这次|上次|本次|上面|刚才|之前|原来|现在|修改前后|前后|上月|本月|上周|本周|上期|本期|这|第[一二12]|两|组|批|份|原|新|数据|数量|订单|清单|明细|对比|比较|相比|相差|差异|变化|差了?|多少|有何|有什么|了|吗|呢|生成表格|做成表格/gu,'')
+}
+
+// 有明确清单对象时允许自然表达。省略对象时只接受可识别的清单操作短语。
+function listFollow(text:string) {
+  if(!follow.test(text)) return false
+  if(/订单|清单|数量|明细|数据(?!库)|按.{0,8}(?:习惯|偏好|惯例)/u.test(text)) return true
+  return !text.replace(/[\s,;。]/gu,'')
+    .replace(/请|帮我|给我|重新|再|继续|接着|然后|并|只|仅|要|想|看|给|一下|一次|按|改成|取消|先|原来|上面|刚才|的|多少|几盒|几件|呢|吗|吧|整理|统计|相加|求和|核对|校验|验证|算算|一共|总共|合计|总计|总数|总量|汇总|平均值?|均值|占比|百分比|查重|检查|查|重复|去重|项目|项|分开|合并|分组|店铺|品名|商品|标签|筛选|过滤|排序|升序|降序|从小到大|从大到小|从高到低|从低到高|保留|取|(?:最小|最大|前)\d+(?:名|条|行|项|个|笔)|生成|一个|一张|做成|转成|制表|表格|做表/gu,'')
+}
 const append=/^(?:请|帮我|再|还|另外|另|继续|接着|然后|并|并且|也|给我){0,4}(?:添加|加上|加|增加|追加|新增|补上|补充|补入|补)(?:一项|一笔|一条|一下)?\s*:?\s*/u
 const remove=/^(?:再|请|帮我|把|将|然后|并){0,4}(?:删除|移除|去掉|删掉|去除|删)\s*:?\s*(.+)$|^(?:把|将)?(.+?)(?:删除|删掉|去掉|移除|不要了)$/u
 const modify=/^(?:再|请|帮我|把|将|然后|并){0,4}(.+?)(?:的?数量)?\s*(改成|改为|修改为|调整为|换成|改到|增加|减少|加上|减去|加|减)\s*([+\-]?\d.*|[零一二三四五六七八九十百千两].*)$/u
@@ -101,7 +117,7 @@ function comparison(text:string):TaskInput|undefined {
 function evaluate(raw:string,index:number,prior?:State):State|undefined {
   if(raw.length>4000 || Array.from(raw).length>2000) return
   const text=raw.normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim()
-  if(!text || excluded.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯|的习惯|的偏好)|请记住)/u.test(text)) return
+  if(!text || excluded.test(text) || prose.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯|的习惯|的偏好)|请记住)/u.test(text)) return
   const policy=memoryDirectives(raw)
   if(policy.inquiry) return
   if(reset.test(text)) return notice(index,'clear','已停止沿用当前任务数据。')
@@ -111,6 +127,7 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
     const before=intent==='update' ? base?.task.input.compare??base?.task.input.rows : base?.before
     return {task:{intent,input,start:base?.task.start??index,directives},controls,before}
   }
+  if(resumeOnly.test(text)) return previous?.task.input.rows.length ? success('continue',previous.task.input,previous) : undefined
   const formula=expression(text)
   if(formula) {
     try { calculate(formula) } catch(error) {
@@ -120,6 +137,7 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
   }
   const first=text.split(/[,;、。!?\n]/u,1)[0].trim()
   const edit=operation(first)
+  if(append.test(first) && !readRows(first.replace(append,'')).length) return
   if(append.test(first) || edit && (validLabel(edit.target) || edit.verb!=='删除')) {
     if(!previous?.task.input.rows.length) return notice(index,'update',missing)
     const rows=update(text,previous.task.input.compare??previous.task.input.rows)
@@ -130,12 +148,19 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
   const comparing=compare.test(text)
   if(comparing) {
     const sets=comparison(text)
-    if(sets) return success('compare',sets)
+    if(sets) {
+      // 没有单位、表头或分隔符的两种型号，例如 iPhone 15 和 iPhone 16，不推断为数量。
+      if(!/[,:=;\n]|订单|数据|清单|数量|第[一二12]组/u.test(text) &&
+        ![...sets.rows,...sets.compare??[]].some(row=>row.unit)) return
+      return success('compare',sets)
+    }
   }
   const material=comparing ? text.replace(/^(?:请|再|帮我|和|与|跟|将|拿|刚才|上次|上面|上一组|之前|的|数据|清单|订单|对比|比较|一下|新数据|本次|这组){1,12}\s*[:,]?\s*/u,'') : text
-  const rows=readRows(material)
+  const priorComparison=comparing && comparisonReference(text)
+  const rows=priorComparison?[]:readRows(material)
   if(rows==='invalid') return notice(index,'new',incomplete)
   if(comparing) {
+    if(!priorComparison && !rows.length) return
     if(!previous?.task.input.rows.length) return notice(index,'compare',missing)
     if(rows.length) return success('compare',{rows:previous.task.input.compare??previous.task.input.rows,compare:rows},previous)
     if(previous.task.input.compare) return success('compare',previous.task.input,previous)
@@ -143,13 +168,15 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
     return notice(index,'compare',needComparison)
   }
   if(rows.length) return success('new',{rows})
-  if(!follow.test(text)) return
+  if(!listFollow(text)) return
   if(!previous) return notice(index,'continue',missing)
   return success('continue',previous.task.input,previous)
 }
 
 /** 仅在本轮确实依赖上文时，由调用方校验身份、会话和消息摘要后再读取本人原话。 */
 export function needsTaskHistory(text:string) {
+  // 只有“继续”时先查是否有已交付的清单。没有清单则仍走普通对话，不要求提供数量。
+  if(resumeOnly.test(text.normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim())) return true
   return evaluate(text,0)?.task.clarify===missing && !memoryDirectives(text).discardHistory && !fresh.test(text.normalize('NFKC'))
 }
 

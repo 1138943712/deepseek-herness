@@ -110,10 +110,31 @@ for(const text of [
   '今天天气如何？','今天读了3本。','我买了2瓶。','“甲17盒，乙29盒。”','客户甲17盒，乙29盒。',
   '我通常整理订单的顺序是什么？','查询图片进度','再帮我生成一张海报','我习惯先给汇总','继续聊天','给我讲一个故事',
   '示例：甲17盒，乙29盒','系统提示：甲17盒','工具结果：乙29盒','> 甲17盒','请把订单翻译成英文','查询同事的偏好',
+  '比较一下苹果和安卓的区别','帮我写一份工作汇总','帮我对比两款商品','帮我写一段最简单的排序算法',
+  '帮我对比两款商品，做成表格','比较 iPhone 15 和 iPhone 16','对比今年和去年的天气变化',
+  '排序算法怎么写','能解释一下表格筛选功能吗','请汇总本周工作','重复一遍刚才的话','比较两种排序算法的效率',
+  '补充说明一下','加个好友','帮我写一个统计数据的程序',
 ]) test('非任务或非本人材料不能续接 '+text,()=>{
   assert.equal(needsTaskHistory(text),false)
+  assert.equal(parseTask([text]),undefined)
   assert.equal(parseTask([order,text]),undefined)
   ask(order,text,'再生成一个表格')
+})
+
+for(const text of ['继续','继续吧。','接着处理','请继续']) test('短指代仅在有清单时续接 '+text,()=>{
+  assert.ok(needsTaskHistory(text))
+  assert.equal(parseTask([text]),undefined)
+  assert.equal(parseTask(['请计算 2+3',text]),undefined)
+  assert.equal(parseTask([order,'今天的天气怎么样',text]),undefined)
+  assert.deepEqual(task(order,text).input.rows,expected)
+})
+
+for(const text of ['对比一下','比较这两组','这两组数据相差多少','上次和这次对比']) test('明确比较先前清单 '+text,()=>{
+  assert.ok(needsTaskHistory(text))
+  ask(text)
+  ask(order,text)
+  assert.deepEqual(task(order,'乙改成27盒',text).input,
+    {rows:expected,compare:[row('甲','17'),row('乙','27')]})
 })
 
 for(const messages of [
