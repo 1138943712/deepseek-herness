@@ -1,3 +1,4 @@
+import { recordAgentStep } from './agent-settings-runtime.ts'
 import { fields } from '../../packages/contracts/memory.ts'
 import { unparsedTeamList } from './task-context.ts'
 import { blockedChat } from './deepseek-chat.ts'
@@ -36,7 +37,7 @@ export async function writeBrief(options:TeamModelOptions,role:keyof typeof temp
   return {...usage,value:answer.trim()}
 }
 
-export async function runBrief(context:TeamContext,question:string) {
+export async function runBrief(context:TeamContext,question:string,automatic=false) {
   const {turn,key}=context
   const runtime=teamRuntime(context)
   const {policy,lease}=turn
@@ -51,7 +52,8 @@ export async function runBrief(context:TeamContext,question:string) {
     await runtime.batch<string>([],[
       {template:plan,operation:190,run:o=>writeBrief(o,plan,question)},
       {template:risks,operation:200,run:o=>writeBrief(o,risks,question)},
-    ],async values=>{
+    ],async (values,db)=>{
+      if(automatic) await recordAgentStep(db,turn.eventKey,1,'auto_team')
       partial.push(...values)
       // 仅在待汇合的本人加密断点短暂保留两份提案，不保存原问题或推理过程。
       return {checkpoint:{brief:1,plan:values[0],risks:values[1]}}

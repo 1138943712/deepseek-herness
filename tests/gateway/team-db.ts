@@ -24,9 +24,9 @@ async function account(store:Store) {
   return {store,binding}
 }
 
-async function setup({store,binding}:Account,topic:string) {
+async function setup({store,binding}:Account,topic:string,explicit=true) {
   const sessionId=randomUUID(),eventId=randomUUID(),marker=randomUUID()
-  const text='多智能体协作：'+topic
+  const text=explicit?'多智能体协作：'+topic:topic
   const input={sessionId,eventId,text}
   const eventKey=digest('chat',sessionId,eventId)
   const turn:Turn={text,eventKey,sessionKey:digest('chat',sessionId),binding,refs:[],omitHistory:true,recoveryVersion:3,
@@ -139,9 +139,68 @@ async function briefs(owner:Account,other:Account) {
   console.info('PASS 方案和风险并行，汇合时仅交接本人草稿，取消、改写、双路恢复及整批过期均无补发')
 }
 
+async function autonomous(owner:Account,other:Account) {
+  const roster=await setup(owner,'请帮我核对客户名单：合成甲、合成乙、合成甲，查重',false)
+  assert.match(await roster.worker(async()=>assert.fail('无前缀也不应发送名单')).run(roster.turn),/没有外发/u)
+  assert.deepEqual(await roster.usage(),[])
+  assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,roster.marker,RunStage.Delivered)))
+  const question='星河书屋想举办读书分享会，场地紧张且志愿者有限，请制定一份实施计划，说明怎样安排更稳妥，写出星河书屋全名。'
+  for(const mode of ['single','review','parallel','bad','restart','changed']) {
+    const text=mode==='parallel'?'为青松书社策划一场读书分享会，分为方案和风险应对两节，写出青松书社全名。':question
+    const job=await setup(owner,text,false)
+    const messages:string[]=[]
+    const request:typeof fetch=async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      const index=messages.push(body.messages[1].content)
+      assert.equal(body.messages.length,2)
+      assert.equal(body.tool_choice,'none')
+      assert.equal(body.tools,undefined)
+      assert.deepEqual(JSON.parse(messages[index-1]),index===3?{question:text,plan:'提案',risks:'风险'}:{question:text})
+      if(index===1 && mode!=='parallel') {
+        const answer=mode==='bad'?['grant','额外权限']:[mode==='single'?'single':'review','提案']
+        return Response.json({choices:[{message:{role:'assistant',content:JSON.stringify({answer})},finish_reason:'stop'}],
+          usage:{prompt_tokens:12,completion_tokens:9}})
+      }
+      return reply(['提案','风险','最终方案'][index-1])
+    }
+    const first=job.worker(request)
+    if(mode==='bad') {
+      await assert.rejects(first.run(job.turn))
+      await job.worker(request).tick()
+      assert.equal(messages.length,1)
+      assert.deepEqual(await job.usage(),[[29,30]])
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+      continue
+    }
+    if(mode==='restart' || mode==='changed') {
+      const code=mode==='restart'?200:220
+      await assert.rejects(first.run(job.turn,e=>{
+        if(e.kindCode===50 && e.operationCode===code && e.phaseCode===20) throw Error('模拟决策后中断')
+      }),/模拟决策后中断/u)
+      if(mode==='changed') job.input.text='已经替换'
+      await job.expire()
+      await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+      if(mode==='changed') {
+        assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+        assert.equal(messages.length,1)
+        continue
+      }
+    } else await first.run(job.turn)
+    const chain=mode==='parallel'?[26,27,28]:mode==='single'?[29]:[29,27,28]
+    assert.equal(messages.length,chain.length)
+    assert.deepEqual(await job.usage(),chain.map(n=>[n,20]))
+    const own=await job.read()
+    assert.equal(own?.reply,mode==='single'?'提案':'最终方案')
+    assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
+    assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+  }
+  console.info('PASS 自主协作、首稿直答、按需独立评估、中断接管与消息改写停发，异常协议不回落重发')
+}
+
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
+  await autonomous(b,a)
   await teamTasks(a,b)
   await localTasks(a,b)
   for(const {store,binding} of [a,b])

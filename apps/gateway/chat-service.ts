@@ -1,3 +1,7 @@
+import { teamRuntime } from './team-runtime.ts'
+import { privateRoster } from './task-context.ts'
+import { autoBriefRoute } from './team-route.ts'
+import { runAssessment } from './team-auto.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { runBrief } from './team-brief.ts'
 import { runTask } from './task-agent.ts'
@@ -143,10 +147,25 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const notice = localNotice(text,true,key)
     if (notice && turn.resumed) throw new UnverifiedTask(notice)
     if (notice) return notice
+    // 未写协作前缀的客户名单也不能从自动研判退回普通对话后外发。
+    if(turn.recoveryVersion===3 && turn.lease && !turn.task && !turn.selected && privateRoster(text) &&
+        /[:：\n]/u.test(text) && /[、,，;；\n]/u.test(text)) {
+      return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(
+        '请去掉清单中的个人资料后再试，本轮没有外发。','forbidden')
+    }
     const brief=teamInstruction(text)
     if(brief!==undefined && !turn.task) {
       if(!turn.lease || turn.recoveryVersion!==3) return '当前会话不支持协作，请刷新页面后再试。'
       return runBrief({store,turn,key,request,signal,remaining,progress},brief)
+    }
+    // 只在工作区已核验原话且不需要记忆、图片或历史来源时进入自动文字分工。
+    if(!turn.task && turn.lease && turn.recoveryVersion===3 && turn.verifySource && turn.source && turn.omitHistory &&
+      !turn.refs.length && !turn.sources?.length && !turn.prior && !turn.taskData && !turn.selected &&
+      !turn.additional?.length && !turn.aspectRatio && turn.policy && turn.policy.maxSteps>=3) {
+      const route=autoBriefRoute(text)
+      const context={store,turn,key,request,signal,remaining,progress}
+      if(route==='parallel') return runBrief(context,text,true)
+      if(route==='assess') return runAssessment(context)
     }
     const textOnly = lookupPolicy(text)==='disabled'
     const noPrior=memoryDirectives(text).discardHistory
