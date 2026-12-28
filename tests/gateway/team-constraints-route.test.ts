@@ -5,6 +5,7 @@ import { allowedImages } from '../../apps/gateway/image-agent.ts'
 import { intentRoute } from '../../apps/gateway/intent-route.ts'
 import { needsTaskHistory, parseTask, unparsedTeamList } from '../../apps/gateway/task-context.ts'
 import { autoBriefRoute, declinesBriefTeam } from '../../apps/gateway/team-route.ts'
+import { analyze, memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 
 const plan='请给林间书社读书会方案和风险应对，写出林间书社全名。'
 const schedule='为林间书社制定一份读书会实施计划，写明林间书社全名。已报名的读者是场地座位数的两倍，只有两名志愿者，两间教室必须错时使用且都需专人值守，读者须全部参加，主持人只能到场半天。请给出具体排班并核对各项约束能否同时满足，说明取舍。'
@@ -53,6 +54,28 @@ test('仅明确的策划委托将独立预算条款视为业务条件，完整�
     assert.equal(autoBriefRoute(mixed),undefined)
   }
   assert.deepEqual(parseTask(['总预算500元，备用金100元，合计'])?.input.rows.map(r=>r.quantity),['500','100'])
+})
+
+test('明确策划的独立容量、场次和换场时长不触发清单，混入商品仍须澄清',()=>{
+  const event='为溪桥书社制定一份读书会实施计划，写明溪桥书社全名。已报名的读者是单间教室座位数的两倍，每间教室有40个座位，只有两名志愿者，两间教室必须错时使用且都需专人值守，读者须全部参加，主持人只能到场半天（上午9点到12点），每场75分钟，换场至少15分钟。请给出具体排班并核对各项约束能否同时满足，说明取舍。'
+  for(const text of [event,'请制定讲座排班计划。会场座位40个，单场时长 1.5 小时，场间休息至少十五分钟。请说明取舍。',
+    '教室有 32 个座位，活动时长2小时，换场时间不得少于 10 分钟。请为讲座制定实施计划。']) {
+    assert.equal(intentRoute(text),'chat',text)
+    assert.equal(autoBriefRoute(text),'assess',text)
+    assert.equal(needsTaskHistory(text),false)
+    assert.equal(parseTask(['甲1盒，乙2盒',text]),undefined)
+    assert.deepEqual(analyze(text).candidates,[])
+    assert.deepEqual(memoryDirectives(text).overrides,[])
+    assert.equal(memoryDirectives(text).inquiry,false)
+    assert.equal(unparsedTeamList(text),false)
+    assert.deepEqual(allowedImages(text,2),[])
+  }
+  for(const list of ['甲3盒，乙2盒','饮料40个','换场用品15件','活动时长2小时水杯5个','PJ-1234:10盒']) {
+    const mixed=event+list
+    assert.ok(parseTask([mixed])?.clarify,mixed)
+    assert.equal(autoBriefRoute(mixed),undefined,mixed)
+  }
+  assert.deepEqual(parseTask(['换场15分钟，休息20分钟，合计'])?.input.rows.map(r=>r.quantity),['15','20'])
 })
 
 test('名册在普通文字、协作前缀和清单历史入口均被挡住，不回显个人内容',()=>{
