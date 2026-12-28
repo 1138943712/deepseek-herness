@@ -16,6 +16,22 @@ test('按当前用户的预算上限校验实际分项与声称合计，避免�
   assert.deepEqual(budgetIssues('预算上限500元','预算600元。'),['budget_limit'])
 })
 
+test('合计中的约数和币种说明不另算开支，仍逐分核对总额、上限及项数',()=>{
+  const items='纸100元、笔200元、场地100元，'
+  for(const label of ['合计约','合计：约','共计人民币','费用合计约为','总计：约为人民币']) {
+    assert.deepEqual(budgetIssues(question,items+label+'400元。'),[],label)
+    assert.deepEqual(budgetIssues(question,items+label+'399.99元。'),['budget_mismatch'],label)
+    assert.deepEqual(budgetIssues(question,items+label+'500.01元。'),['budget_mismatch','budget_limit'],label)
+    assert.deepEqual(budgetIssues(question,'纸100元、笔200元，'+label+'300元。'),['budget_items'],label)
+  }
+  for(const tail of ['剩余60元','预算内尚余60元']) {
+    const q=question.replace('500元','460元')
+    assert.deepEqual(budgetIssues(q,items+'合计约400元，'+tail+'。'),[],tail)
+    assert.deepEqual(budgetIssues(q,items+tail+'。'),['budget_items'],tail)
+  }
+  assert.deepEqual(budgetIssues(question,items+'另购器材约100元，合计500元。'),['budget_items'])
+})
+
 test('金额用精确定点数，包括中文角分、全角标点、千分位和零金额',()=>{
   for(const text of ['纸0.10元、笔0.20元、场地0元，合计0.3元','纸一角，笔贰角，场地零元，共计三角',
     '纸１元２角３分、笔八角、场地零元，合计二元零三分。','纸100元、笔贰佰元、场地一百五十元，总计四百五十元'])
