@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=18))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=18)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=17))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=17)
@@ -204,11 +206,13 @@ DO $$ BEGIN
        OR has_table_privilege('pilot_app','app.chat_usage','DELETE,TRUNCATE')
        OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid='app.chat_usage'::regclass
            AND a.attnum>0 AND NOT a.attisdropped AND (
-               NOT has_column_privilege('pilot_app',a.attrelid,a.attnum,'SELECT')
+               has_column_privilege('pilot_app',a.attrelid,a.attnum,'SELECT') <>
+                   (a.attname NOT IN ('provider_request_id','billing_request_id'))
                OR has_column_privilege('pilot_app',a.attrelid,a.attnum,'INSERT') <>
                    (a.attname IN ('employee_id','event_key','model_id','template_version','status_code','step_no'))
                OR has_column_privilege('pilot_app',a.attrelid,a.attnum,'UPDATE') <>
-                   (a.attname IN ('status_code','input_tokens','output_tokens'))))
+                   (a.attname IN ('status_code','input_tokens','output_tokens','cache_hit_tokens','cache_miss_tokens',
+                       'price_version','estimated_cost','provider_request_id'))))
     THEN RAISE EXCEPTION '对话用量表、员工隔离、结算策略或权限不匹配'; END IF;
 END $$;
 
@@ -410,7 +414,8 @@ DO $$ BEGIN
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
            AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>
-           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15) THEN 6 ELSE 3 END)
+           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=19) THEN 7
+                 WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15) THEN 6 ELSE 3 END)
     THEN RAISE EXCEPTION 'Agent 配置、审计或独立管理角色权限不匹配'; END IF;
 END $$;
 
@@ -535,6 +540,50 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
            AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策，30=最终答案校验。')
     THEN RAISE EXCEPTION 'v18 答案校验步骤约束、事件字典或模板注释不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19) AS add_agent_cost \gset
+\if :add_agent_cost
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/019-agent-cost.sql
+    RESET ROLE;
+\endif
+DO $$ DECLARE
+    summary regprocedure:='app.agent_cost_summary()'::regprocedure;
+    reconcile regprocedure:='app.reconcile_chat_cost(text,integer,integer,numeric)'::regprocedure;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19)
+       OR (SELECT count(*) FROM pg_attribute a WHERE attrelid='app.chat_usage'::regclass
+           AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef AND col_description(attrelid,attnum) IS NOT NULL
+           AND ((attname IN ('cache_hit_tokens','cache_miss_tokens') AND atttypid='integer'::regtype)
+             OR (attname='price_version' AND atttypid='smallint'::regtype
+                 AND col_description(attrelid,attnum) LIKE '%10=2026-12-29 空闲，20=2026-12-29 高峰%')
+             OR (attname='estimated_cost' AND format_type(atttypid,atttypmod)='numeric(20,10)')
+             OR (attname='provider_request_id' AND format_type(atttypid,atttypmod)='character varying(128)')
+             OR (attname='billing_request_id' AND atttypid='uuid'::regtype)))<>6
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass AND contype='c' AND convalidated
+           AND ((conname='ck_chat_usage_cache' AND pg_get_expr(conbin,conrelid) LIKE '%cache_hit_tokens%+%cache_miss_tokens%= input_tokens%IS TRUE%')
+             OR (conname='ck_chat_usage_price_version' AND pg_get_expr(conbin,conrelid)='(price_version = ANY (ARRAY[10, 20]))')
+             OR (conname='ck_chat_usage_estimate' AND pg_get_expr(conbin,conrelid) LIKE '%estimated_cost =%0.00000002%0.000001%0.000004%WHEN 10 THEN 1%WHEN 20 THEN 2%IS TRUE%')
+             OR (conname='ck_chat_usage_provider' AND pg_get_expr(conbin,conrelid) LIKE '%^[a-zA-Z0-9_-]{1,128}$%')
+             OR (conname='ck_chat_usage_billing' AND pg_get_expr(conbin,conrelid) LIKE '%billing_request_id IS NULL%cost IS NULL%')))<>5
+       OR (SELECT count(*) FROM pg_index WHERE indrelid='app.chat_usage'::regclass AND indisvalid AND NOT indisunique
+           AND indnkeyatts=1 AND ((indexrelid='app.idx_chat_usage_created'::regclass AND indpred IS NULL
+                 AND pg_get_indexdef(indexrelid,1,true)='created_at')
+             OR (indexrelid='app.idx_chat_usage_provider'::regclass AND pg_get_expr(indpred,indrelid)='(provider_request_id IS NOT NULL)'
+                 AND pg_get_indexdef(indexrelid,1,true)='provider_request_id')))<>2
+    THEN RAISE EXCEPTION '计费字段、价格版本、费用约束或账本索引不匹配'; END IF;
+    IF (SELECT count(*) FROM pg_proc WHERE oid IN (summary,reconcile) AND proowner='pilot_owner'::regrole
+           AND proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND prosecdef=(oid=summary))<>2
+       OR NOT has_function_privilege('pilot_agent_admin',summary,'EXECUTE')
+       OR has_function_privilege('pilot_app',summary,'EXECUTE') OR has_function_privilege('pilot_worker',summary,'EXECUTE')
+       OR has_any_column_privilege('pilot_agent_admin','app.chat_usage','SELECT,INSERT,UPDATE')
+       OR EXISTS (SELECT FROM unnest(ARRAY['pilot_app','pilot_agent_admin','pilot_worker']) actor
+           WHERE has_function_privilege(actor,reconcile,'EXECUTE')
+              OR has_column_privilege(actor,'app.chat_usage','cost','UPDATE')
+              OR has_column_privilege(actor,'app.chat_usage','provider_request_id','SELECT')
+              OR has_column_privilege(actor,'app.chat_usage','billing_request_id','SELECT,UPDATE'))
+    THEN RAISE EXCEPTION '费用汇总或账单核对权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18].find(n=>
+  const version=[13,14,15,16,17,18,19].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -101,6 +101,24 @@ export function databaseVersion(prefix:string[]) {
       AND col_description(attrelid,attnum) LIKE '%260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
       AND col_description(attrelid,attnum) LIKE '%29=协作决策，30=最终答案校验。')`)==='t','答案校验步骤、事件或模板注释不匹配')
+  if(version>=19)check(sql(prefix,`SELECT
+    (SELECT count(*) FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
+      AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef AND col_description(attrelid,attnum) IS NOT NULL
+      AND ((attname IN ('cache_hit_tokens','cache_miss_tokens') AND atttypid='integer'::regtype)
+        OR (attname='price_version' AND atttypid='smallint'::regtype
+          AND col_description(attrelid,attnum) LIKE '%10=2026-12-29 空闲，20=2026-12-29 高峰%')
+        OR (attname='estimated_cost' AND format_type(atttypid,atttypmod)='numeric(20,10)')
+        OR (attname='provider_request_id' AND format_type(atttypid,atttypmod)='character varying(128)')
+        OR (attname='billing_request_id' AND atttypid='uuid'::regtype)))=6
+    AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+      AND conname='ck_chat_usage_price_version' AND convalidated
+      AND pg_get_expr(conbin,conrelid)='(price_version = ANY (ARRAY[10, 20]))')
+    AND has_function_privilege('pilot_agent_admin','app.agent_cost_summary()','EXECUTE')
+    AND NOT EXISTS(SELECT FROM unnest(ARRAY['pilot_app','pilot_worker','pilot_agent_admin']) actor
+      WHERE has_function_privilege(actor,'app.reconcile_chat_cost(text,integer,integer,numeric)','EXECUTE')
+      OR has_column_privilege(actor,'app.chat_usage','cost','UPDATE')
+      OR has_column_privilege(actor,'app.chat_usage','provider_request_id','SELECT'))`)==='t',
+    '计费字段、价格版本或对账权限不匹配')
   return version
 }
 
@@ -109,6 +127,10 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   const version=databaseVersion(prefix)
   const target=snapshotVersion??version
   check(Number.isInteger(target)&&target>=5&&target<=version,'恢复点版本不兼容')
+  const emptyCost='cache_hit_tokens IS NULL AND cache_miss_tokens IS NULL AND price_version IS NULL AND '+
+    'estimated_cost IS NULL AND provider_request_id IS NULL AND billing_request_id IS NULL'
+  if(target<19 && version>=19)check(sql(prefix,'SELECT NOT EXISTS(SELECT FROM app.chat_usage WHERE NOT ('+emptyCost+'))')==='t',
+    '已有计费明细或对账编号，请使用 v19 或更新的恢复点')
   if(target<18 && version>=18)check(sql(prefix,`SELECT
     NOT EXISTS(SELECT FROM app.chat_usage WHERE template_version=30) AND
     NOT EXISTS(SELECT FROM app.agent_step_event WHERE kind_code IN (260,270,280,290))`)==='t',
@@ -128,6 +150,9 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
       row="CASE WHEN t.task_sources IS NULL THEN to_jsonb(t)-'task_sources' ELSE to_jsonb(t) END"
     if(table==='chat_usage' && version>=10 && target<10)
       row="CASE WHEN t.step_no=1 THEN to_jsonb(t)-'step_no' ELSE to_jsonb(t) END"
+    if(table==='chat_usage' && version>=19 && target<19)
+      row="CASE WHEN "+emptyCost+" THEN ("+row+")-ARRAY['cache_hit_tokens','cache_miss_tokens','price_version',"+
+        "'estimated_cost','provider_request_id','billing_request_id']::text[] ELSE to_jsonb(t) END"
     if(table==='image_task' && version>=9 && target<9)
       row="CASE WHEN t.reviewed_at IS NULL THEN to_jsonb(t)-'reviewed_at' ELSE to_jsonb(t) END"
     if(table==='image_task' && version>=7 && target<7)

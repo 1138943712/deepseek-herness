@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-agent-cost.sql
   run_sql /opt/pilot/db/rollback-agent-quality.sql
   run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
   run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -176,14 +177,14 @@ register_chat &
 second=$!
 wait "$first"
 wait "$second"
-if run_sql /opt/pilot/db/rollback-agent-quality.sql >/dev/null 2>&1; then
-  echo '待核实登记未阻止 v18 回退' >&2
+if run_sql /opt/pilot/db/rollback-agent-cost.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v19 回退' >&2
   exit 1
 fi
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
-       (SELECT count(*) FROM app.schema_migration)<>18 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
+       (SELECT count(*) FROM app.schema_migration)<>19 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
 END $$;
 UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
 SQL
@@ -221,6 +222,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -275,6 +277,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -292,7 +295,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>18 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>19 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -302,6 +305,7 @@ SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本�
 SQL
 
 # v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -331,7 +335,8 @@ run_sql /opt/pilot/db/migrate.sql
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT to_jsonb(t)-'step_no' FROM app.chat_usage t WHERE step_no=1)
+    IF (SELECT to_jsonb(t)-'step_no'-ARRAY['cache_hit_tokens','cache_miss_tokens','price_version',
+            'estimated_cost','provider_request_id','billing_request_id']::text[] FROM app.chat_usage t WHERE step_no=1)
         IS DISTINCT FROM (SELECT original FROM public.chat_before)
     THEN RAISE EXCEPTION 'v9 原用量在升级后发生变化'; END IF;
 END $$;
@@ -344,6 +349,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
     WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -374,6 +380,7 @@ echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及
 query_db <<'SQL'
 COMMENT ON COLUMN app.chat_usage.step_no IS '同一原消息内的模型请求序号，从 1 到 12。默认 1，不能为空。历史记录及单次优化使用第 1 步。';
 SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -433,6 +440,7 @@ SELECT employee_id,md5('new')::uuid,auth_version,repeat('b',64),repeat('c',64),r
 INSERT INTO app.image_quality(employee_id,task_id) VALUES (101,md5('new')::uuid);
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -462,6 +470,7 @@ echo 'PASS v10 订单升级、v11 中断回滚、重入、历史任务和降级�
 query_db <<'SQL'
 ALTER TABLE app.image_reference ENABLE ROW LEVEL SECURITY;
 SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -506,6 +515,7 @@ SELECT employee_id,md5('v12')::uuid,auth_version,repeat('f',64),repeat('c',64),r
     'gpt-image-2.6',20,20,20,'合成本地任务',10,96541,repeat(md5('96541'),2),20
 FROM app.employee_binding WHERE employee_id=101;
 SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -568,6 +578,7 @@ query_db <<'SQL'
 ALTER TABLE app.image_attempt ENABLE TRIGGER image_attempt_engine_guard;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 run_sql /opt/pilot/db/rollback-agent-team.sql
@@ -642,6 +653,9 @@ INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,statu
     VALUES (101,repeat('9',64),'deepseek-flash',26,10,1),(101,repeat('9',64),'deepseek-flash',27,10,2);
 UPDATE app.chat_usage SET status_code=20,input_tokens=step_no,output_tokens=0
     WHERE employee_id=101 AND event_key IN (repeat('8',64),repeat('9',64)) AND status_code=10;
+SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
+query_db <<'SQL'
 CREATE TABLE public.team_before AS SELECT * FROM app.chat_usage;
 SQL
 run_sql /opt/pilot/db/rollback-agent-quality.sql
@@ -656,6 +670,7 @@ DO $$ BEGIN
 END $$;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 query_db <<'SQL'
 DO $$ BEGIN
     IF EXISTS(TABLE public.team_before EXCEPT TABLE app.chat_usage)
@@ -666,6 +681,7 @@ SQL
 echo 'PASS v16 在途拦截、冲突回滚、批次保护偏差、双连接混批拒绝与带终态账本回退重装'
 
 # v17 升级和回退均核对在途请求。旧读端无法解释新事件，写入后不得回退。
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 query_db <<'SQL'
@@ -693,6 +709,7 @@ CREATE TABLE public.events_before AS SELECT * FROM app.agent_step_event;
 CREATE TABLE public.usage_before AS SELECT * FROM app.chat_usage;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 run_sql /opt/pilot/db/rollback-agent-diagnostics.sql
 query_db <<'SQL'
@@ -710,6 +727,7 @@ DO $$ BEGIN
 END $$;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 query_db <<'SQL'
 CREATE TABLE public.annotation AS SELECT col_description(attrelid,attnum) AS original
@@ -727,6 +745,7 @@ END $$;
 INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code) VALUES(101,repeat('7',64),2,250);
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 if run_sql /opt/pilot/db/rollback-agent-diagnostics.sql >/dev/null 2>&1; then
   echo '已有新事件仍允许退回 v16' >&2
@@ -800,6 +819,7 @@ ALTER TABLE app.chat_usage DROP CONSTRAINT ck_chat_usage_quality_step;
 SQL
 run_sql /opt/pilot/db/migrate.sql
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 run_sql /opt/pilot/db/rollback-agent-quality.sql
 query_db <<'SQL'
 DO $$ BEGIN
@@ -817,6 +837,7 @@ DO $$ BEGIN
 END $$;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
 query_db <<'SQL'
 INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code) VALUES(101,repeat('7',64),4,260);
 SQL
@@ -846,6 +867,9 @@ DO $$ BEGIN
     IF (SELECT count(*) FROM app.chat_usage WHERE template_version=30 AND status_code=30)<>1
     THEN RAISE EXCEPTION '拒绝回退后校验记录不符'; END IF;
 END $$;
+SQL
+run_sql /opt/pilot/db/rollback-agent-cost.sql
+query_db <<'SQL'
 ALTER TABLE app.chat_usage DROP CONSTRAINT ck_chat_usage_quality_step;
 ALTER TABLE app.chat_usage ADD CONSTRAINT ck_chat_usage_quality_step CHECK (step_no>0);
 SQL
@@ -854,3 +878,97 @@ if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
   exit 1
 fi
 echo 'PASS v18 在途与断点拦截、中断恢复、带数据升降级、事件和终态用量分别阻止降级及步号约束偏差识别'
+
+# v19 在 v18 已有账本上演练中断、无损回退、并发对账及新增明细保护。
+reject_cost_migration() {
+  if run_sql /opt/pilot/db/migrate.sql >/dev/null 2>&1; then
+    echo "$1" >&2
+    exit 1
+  fi
+}
+query_db <<'SQL'
+ALTER TABLE app.chat_usage DROP CONSTRAINT ck_chat_usage_quality_step;
+ALTER TABLE app.chat_usage ADD CONSTRAINT ck_chat_usage_quality_step CHECK(template_version<>30 OR step_no IN (2,4));
+INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+    VALUES(101,repeat('7',64),'deepseek-flash',1,10,5);
+SQL
+reject_cost_migration '待核实请求未阻止 v19 升级'
+query_db <<'SQL'
+UPDATE app.chat_usage SET status_code=30,input_tokens=7,output_tokens=1
+    WHERE employee_id=101 AND event_key=repeat('7',64) AND step_no=5 AND status_code=10;
+CREATE TABLE public.cost_before AS TABLE app.chat_usage;
+CREATE TABLE app.idx_chat_usage_created(dummy integer);
+SQL
+reject_cost_migration '同名对象未阻止 v19 升级'
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>18 OR to_regclass('app.idx_chat_usage_provider') IS NOT NULL
+       OR EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='price_version')
+    THEN RAISE EXCEPTION 'v19 中断后未恢复原版本或账本'; END IF;
+END $$;
+DROP TABLE app.idx_chat_usage_created;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-agent-cost.sql
+query_db <<'SQL'
+DO $$ BEGIN
+    IF EXISTS(TABLE public.cost_before EXCEPT TABLE app.chat_usage)
+       OR EXISTS(TABLE app.chat_usage EXCEPT TABLE public.cost_before)
+       OR NOT has_table_privilege('pilot_app','app.chat_usage','SELECT')
+       OR to_regprocedure('app.agent_cost_summary()') IS NOT NULL
+       OR to_regprocedure('app.reconcile_chat_cost(text,integer,integer,numeric)') IS NOT NULL
+    THEN RAISE EXCEPTION 'v19 升降级改动原账本、授权或遗留函数'; END IF;
+END $$;
+SQL
+run_sql /opt/pilot/db/migrate.sql
+query_db <<'SQL'
+INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+    VALUES(101,repeat('7',64),'deepseek-flash',1,10,6);
+UPDATE app.chat_usage SET status_code=20,input_tokens=10,output_tokens=3,cache_hit_tokens=8,cache_miss_tokens=2,
+    price_version=20,estimated_cost=0.00002832,provider_request_id='concurrent-a'
+    WHERE employee_id=101 AND event_key=repeat('7',64) AND step_no=6 AND status_code=10;
+ALTER TABLE app.audit_event ADD CONSTRAINT test_reject_cost CHECK(audit_action_code<>80) NOT VALID;
+SQL
+bill="SET ROLE pilot_owner; SELECT app.reconcile_chat_cost('concurrent-a',10,3,0.0001);"
+if echo "$bill" | query_db >/dev/null 2>&1; then
+  echo '审计失败时仍允许登记实付' >&2
+  exit 1
+fi
+query_db <<'SQL'
+ALTER TABLE app.audit_event DROP CONSTRAINT test_reject_cost;
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT FROM app.chat_usage WHERE provider_request_id='concurrent-a' AND cost IS NULL
+        AND billing_request_id IS NULL AND estimated_cost=0.00002832)
+    THEN RAISE EXCEPTION '对账审计中断改写了实付或估算'; END IF;
+END $$;
+SQL
+echo "$bill" | query_db &
+first_bill=$!
+echo "$bill" | query_db &
+second_bill=$!
+wait "$first_bill"
+wait "$second_bill"
+if run_sql /opt/pilot/db/rollback-agent-cost.sql >/dev/null 2>&1; then
+  echo '已有新版费用仍允许退回 v18' >&2
+  exit 1
+fi
+query_db <<'SQL'
+DO $$ BEGIN
+    IF (SELECT count(*) FROM app.schema_migration)<>19 OR
+       (SELECT count(*) FROM app.audit_event WHERE executor='pilot_owner' AND audit_action_code=80)<>1 OR
+       NOT EXISTS(SELECT FROM app.chat_usage u JOIN app.audit_event a ON a.request_id=u.billing_request_id
+           AND a.employee_id=u.employee_id WHERE u.provider_request_id='concurrent-a' AND u.cost=0.0001
+           AND u.estimated_cost=0.00002832 AND a.audit_action_code=80 AND a.audit_outcome_code=10)
+    THEN RAISE EXCEPTION '并发对账事件重复、费用丢失或版本改变'; END IF;
+END $$;
+GRANT EXECUTE ON FUNCTION app.reconcile_chat_cost(text,integer,integer,numeric) TO pilot_agent_admin;
+SQL
+reject_cost_migration '未发现管理角色误获对账写权限'
+query_db <<'SQL'
+REVOKE EXECUTE ON FUNCTION app.reconcile_chat_cost(text,integer,integer,numeric) FROM pilot_agent_admin;
+ALTER TABLE app.chat_usage DROP CONSTRAINT ck_chat_usage_price_version;
+ALTER TABLE app.chat_usage ADD CONSTRAINT ck_chat_usage_price_version CHECK(price_version>0);
+SQL
+reject_cost_migration '未发现 v19 计价版本约束偏差'
+echo 'PASS v19 在途拦截、中断恢复、带数据升降级、对账审计中断和并发、降级保护、授权与价格版本偏差识别'
