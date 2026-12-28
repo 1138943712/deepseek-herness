@@ -8,7 +8,7 @@ import {sha256} from './image-builder.ts'
 export interface Job {
   employee_id:string; task_id:string; execution_id:string; auth_version:number; version_no:number
   request_scope_code: number|null; aspect_ratio_code?:number; recovery?:boolean
-  stage_code:10|20|30|40; execution_mode_code:10|20; input_type_code:10|20
+  engine_code?:10|20; stage_code:10|20|30|40; execution_mode_code:10|20; input_type_code:10|20
   reference_asset_id:string|null; reference_sha256:string|null; request_text:string|null
   event_key:string; session_key:string; fingerprint:string; poll_count:number; archive_count:number
   progress:number; created_at:Date
@@ -115,6 +115,7 @@ export async function useCredits(db:PoolClient,job:Job,credits:number|null) {
 export async function complete(store:Store,job:Job,file:Asset) {
   await store.reconcile(async(db,who,active)=>{
     if(who.employeeId!==job.employee_id || !await owns(db,job)) return
+    if(job.engine_code===20 && (!active || who.version!==job.auth_version)) return
     const detail=[file.assetId,file.publicId,file.sha256,file.byteSize,file.width,file.height]
     if(!active) {
       await db.query('SELECT app.archive_disabled_image($1,$2,$3,$4,$5,$6,$7,$8)',[job.task_id,job.execution_id,...detail])

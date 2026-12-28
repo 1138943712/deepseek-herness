@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { validDimensions } from '../../packages/contracts/assets.ts'
 import { ChatStatus } from '../../packages/contracts/chat-codes.ts'
-import { ImageEngine } from '../../packages/contracts/image-engine.ts'
+import { ImageEngine, type ImageEngineCode } from '../../packages/contracts/image-engine.ts'
 import { aspectOf, maxReferences, type AspectRatio } from '../../packages/contracts/image-options.ts'
 import { ImageQuality as Quality } from '../../packages/contracts/image-quality.ts'
 import { fields } from '../../packages/contracts/memory.ts'
@@ -11,8 +11,10 @@ import { registerUsage, settleUsage } from './chat-service.ts'
 import { validKey } from './deepseek.ts'
 import { blockedChat, chatModel, completeText, type Usage } from './deepseek-chat.ts'
 import { visionPart } from './deepseek-vision.ts'
+import { sha256 } from './image-builder.ts'
 import { posterCopy } from './image-copy.ts'
-import { checkFidelity } from './image-fidelity.ts'
+import { solidBackgroundColor } from './image-edit.ts'
+import { checkFidelity, replaceSolidBackground } from './image-fidelity.ts'
 import { digest, memoryStore } from './memory-store.ts'
 import { measureModel } from './monitor-model.ts'
 import type { Binding, Store } from './store.ts'
@@ -81,6 +83,7 @@ export function qualityVerdict(content:string|undefined,ratio:AspectRatio,width:
 }
 
 interface Candidate {
+  engine_code:ImageEngineCode
   task_id:string; event_key:string; session_key:string; status_code:number; criteria:string|null
   aspect_ratio_code:number; output_asset_id:string; reference_asset_id:string|null; reference_sha256:string|null
 }
@@ -94,12 +97,12 @@ async function take(db:PoolClient,who:Binding) {
     WHERE employee_id=$1 AND template_version IN (102,$2) AND status_code=$4 AND created_at<clock_timestamp()-interval '90 seconds'`,
   [who.employeeId,qualityTemplateVersion,ChatStatus.Unconfirmed,ChatStatus.Registered])
   const {rows:[job]}=await db.query<Candidate>(`SELECT q.task_id,q.status_code,q.criteria,
-      t.event_key,t.session_key,t.aspect_ratio_code,t.output_asset_id,t.reference_asset_id,t.reference_sha256
+      t.engine_code,t.event_key,t.session_key,t.aspect_ratio_code,t.output_asset_id,t.reference_asset_id,t.reference_sha256
     FROM app.image_quality q JOIN app.image_task t USING(employee_id,task_id)
     WHERE q.employee_id=$1 AND t.auth_version=$2 AND t.execution_mode_code=20 AND t.request_scope_code=20
-      AND t.stage_code=50 AND t.result_code=10 AND t.engine_code=$3
+      AND t.stage_code=50 AND t.result_code=10
       AND (q.status_code=10 OR (q.status_code=20 AND q.updated_at<clock_timestamp()-interval '90 seconds'))
-    ORDER BY q.updated_at,q.task_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,[who.employeeId,who.version,ImageEngine.Provider])
+    ORDER BY q.updated_at,q.task_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED`,[who.employeeId,who.version])
   if(!job) return
   const expired=job.status_code===Quality.Checking
   const changed=await db.query(`UPDATE app.image_quality SET status_code=$3
@@ -125,6 +128,36 @@ async function material(db:PoolClient,employee:string,job:Candidate) {
   return assets
 }
 
+async function checkedFiles(store:Store,who:Binding,job:Candidate,root:string) {
+  const assets=await store.transaction(who,db=>material(db,who.employeeId,job))
+  const files:Buffer[]=[]
+  for(const asset of assets) {
+    const file=await image(root,asset,'download')
+    if(file.readUInt32BE(16)!==asset.width || file.readUInt32BE(20)!==asset.height)
+      throw Error('图片尺寸或格式异常')
+    files.push(file)
+  }
+  return {output:assets[0],files}
+}
+
+/** 本地编辑只复算本人原图。无法复算时也不能回退到视觉模型。 */
+async function checkLocal(store:Store,who:Binding,job:Candidate,root:string):Promise<Result> {
+  if(job.engine_code!==ImageEngine.Local || !job.criteria) return unavailable
+  const rgb=solidBackgroundColor(job.criteria)
+  if(!rgb) return unavailable
+  try {
+    const {output,files}=await checkedFiles(store,who,job,root)
+    if(files.length!==2) return unavailable
+    const expected=await replaceSolidBackground(files[1],rgb)
+    if(!expected) return unavailable
+    return {...unavailable,verdict:sha256(expected)===output.sha256 ?
+      {status:Quality.Passed,summary:'已按原图复算，换底结果一致。'} :
+      {status:Quality.Attention,summary:'换底结果与原图复算不一致，请核对。'}}
+  } catch {
+    return unavailable
+  }
+}
+
 async function finish(db:PoolClient,employee:string,task:string,result:Result,warnings:string[],event?:string) {
   // 确定性差异优先展示。视觉未返回合规结论时仍保留差异，但不得据此结清模型调用。
   const visual=result.verdict
@@ -144,6 +177,11 @@ export async function qualityNext(store:Store,key:string|undefined,root:string,r
   if(!job) return false
   if(job==='expired') return true
   const employee=who.employeeId
+  if(job.engine_code!==ImageEngine.Provider) {
+    const local=await checkLocal(store,who,job,root)
+    await store.transaction(who,db=>finish(db,employee,job.task_id,local,[]))
+    return true
+  }
   const event=digest('image-quality',job.event_key)
   let registered=false
   let result:Result=unavailable
@@ -151,15 +189,7 @@ export async function qualityNext(store:Store,key:string|undefined,root:string,r
   let aspect:string[]=[]
   try {
     const ratio=aspectOf(job.aspect_ratio_code)
-    const assets=await store.transaction(who,db=>material(db,employee,job))
-    const {width,height}=assets[0]
-    const files:Buffer[]=[]
-    for(const asset of assets) {
-      const file=await image(root,asset,'download')
-      if(file.readUInt32BE(16)!==asset.width || file.readUInt32BE(20)!==asset.height)
-        throw Error('图片尺寸或格式异常')
-      files.push(file)
-    }
+    const {output:{width,height},files}=await checkedFiles(store,who,job,root)
     const {control,values}=posterCopy(job.criteria??'')
     aspect=aspectWarnings(ratio,width,height)
     warnings.push(...await checkFidelity(control,files[0],files.length===2?files[1]:undefined))

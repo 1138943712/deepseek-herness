@@ -1,3 +1,6 @@
+import {ImageEngine} from '../../packages/contracts/image-engine.ts'
+import {localEdit} from './image-edit.ts'
+import {replaceSolidBackground} from './image-fidelity.ts'
 import {qualityNext} from './image-quality.ts'
 import {aspectOf} from '../../packages/contracts/image-options.ts'
 import {randomUUID} from 'node:crypto'
@@ -66,9 +69,50 @@ function reconstruct(job:Job,extras:Extra[]) {
   const input:ImageInput={sessionId:job.session_key,sourceMessageId:job.event_key,instruction:job.request_text??'',
     outputIndex:1,inputTypeCode:job.input_type_code,aspectRatio:aspectOf(job.aspect_ratio_code??10),
     referenceAssetIds:job.reference_asset_id?[job.reference_asset_id,...extras.map(row=>row.asset_id)]:[]}
+  if(job.engine_code===ImageEngine.Local) {
+    const edit=localEdit(input,versions)
+    if(!edit || edit.fingerprint!==job.fingerprint) throw new Rejected(Reason.Conflict)
+    return {input,routed:true,rgb:edit.rgb}
+  }
   const routed=inputDigest(input,versions,true)===job.fingerprint
   if(!routed && inputDigest(input,versions)!==job.fingerprint) throw new Rejected(Reason.Conflict)
   return {input,routed}
+}
+
+// 本地任务没有外发或计费步骤。中断后重新核验原图并复算文件，只接管完全一致的落盘结果。
+async function applyLocal(store:Store,job:Job,options:Options) {
+  const employeeId=job.employee_id
+  const binding={employeeId,version:job.auth_version}
+  try {
+    const {input,rgb}=reconstruct(job,[])
+    const allowed=()=>{
+      const policy=options.policy()
+      return job.stage_code===10 && job.execution_mode_code===ImageMode.Live &&
+        job.request_scope_code===ImageScope.SelfService && policy.selfService &&
+        permitted(employeeId,input,job.reference_sha256,policy,true)
+    }
+    if(!rgb || !allowed() || !job.reference_asset_id) throw new Rejected(Reason.Forbidden)
+    const source=await store.transaction(binding,async db=>{
+      if(!await owns(db,job)) return
+      return find(db,employeeId,'asset_id',input.referenceAssetIds[0])
+    })
+    if(!source) return
+    if(source.sha256!==job.reference_sha256) throw new Rejected(Reason.InvalidAsset)
+    const bytes=await replaceSolidBackground(await image(options.root,source,'download'),rgb)
+    if(!bytes) throw new Rejected(Reason.UnsupportedImageOptions)
+    const file={width:source.width,height:source.height,sha256:sha256(bytes),bytes}
+    const output=await store.transaction(binding,async db=>{
+      if(!await owns(db,job)) return
+      if(!allowed()) throw new Rejected(Reason.Forbidden)
+      const saved=await existingImage(options.root,job.task_id)
+      if(saved && saved.sha256!==file.sha256) throw new Rejected(Reason.InvalidAsset)
+      return saved??await archive(options.root,job.task_id,file)
+    })
+    if(output) await complete(store,job,output)
+  } catch(error) {
+    const reason=error instanceof Rejected?error.code:Reason.Unavailable
+    await store.transaction(binding,db=>endFailure(db,job,reason))
+  }
 }
 
 async function prepare(store:Store,job:Job,options:Options) {
@@ -310,7 +354,8 @@ export async function resumeArchive(store:Store,taskId:string,options:Options=de
 export async function runNext(store:Store,options:Options=defaults) {
   const job=await claim(store,options.immediateMockRecovery)
   if(!job) return false
-  if(job.stage_code===10) await submit(store,job,options)
+  if(job.engine_code===ImageEngine.Local) await applyLocal(store,job,options)
+  else if(job.stage_code===10) await submit(store,job,options)
   else await recover(store,job,options,job.recovery)
   return true
 }

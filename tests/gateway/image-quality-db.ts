@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import type { PoolClient } from 'pg'
 import sharp from 'sharp'
 import { publish } from '../../apps/gateway/assets.ts'
 import { registerUsage } from '../../apps/gateway/chat-service.ts'
@@ -14,9 +15,10 @@ import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import type { Asset } from '../../packages/contracts/assets.ts'
 import { BindingSlot } from '../../packages/contracts/enums.ts'
+import { ImageEngine } from '../../packages/contracts/image-engine.ts'
 
 const key='quality-fixture-no-service'
-const tasks=Array.from({length:11},()=>randomUUID())
+const tasks=Array.from({length:13},()=>randomUUID())
 const session=digest('session')
 const scores={subject:10,color:10,background:10,text:10,distortion:10}
 const usage={prompt_tokens:571,completion_tokens:36}
@@ -31,32 +33,33 @@ async function fixture(store:Store,blue:boolean) {
   const root=await mkdtemp('/tmp/image-quality-')
   const colors=blue?['blue','red','green','white']:['red','blue','white','green']
   const assets:Asset[]=[]
-  async function add(background:string,rectangle=false) {
+  async function add(background:string,rectangle=false,transaction?:PoolClient) {
     const canvas=sharp({create:{width:64,height:64,channels:3,background:rectangle?'white':background}})
     if(rectangle) canvas.composite([{input:{create:{width:32,height:26,channels:3,background}}}])
     const data=await canvas.png().toBuffer()
     const asset={assetId:String(800+assets.length),publicId:randomUUID(),width:64,height:64,
       byteSize:data.length,sha256:sha256(data)}
     await publish(root,asset,data,async()=>{
-      await store.transaction(who,db=>db.query(`INSERT INTO app.asset
+      const save=(db:PoolClient)=>db.query(`INSERT INTO app.asset
         (employee_id,asset_id,public_id,sha256,byte_size,width,height) VALUES ($1,$2,$3,$4,$5,64,64)`,
-      [id,asset.assetId,asset.publicId,asset.sha256,data.length]))
+      [id,asset.assetId,asset.publicId,asset.sha256,data.length])
+      if(transaction) await save(transaction)
+      else await store.transaction(who,save)
     })
     assets.push(asset)
     return asset
   }
   for(const color of colors.slice(1)) await add(color)
   // 员工之间使用完全相同的任务号、消息号、会话和素材号，色彩排列相反。
-  async function ready(n:number,criteria:string,rectangle=false) {
-    const output=await add(colors[0],rectangle)
+  async function ready(n:number,criteria:string,rectangle=false,local=false) {
     const source=rectangle?await add(colors[1],true):assets[0]
     const task=tasks[n],event=digest('quality',task),attempt=randomUUID()
-    await store.transaction(who,async db=>{
+    return store.transaction(who,async db=>{
       await db.query(`INSERT INTO app.image_task
         (employee_id,task_id,auth_version,session_key,event_key,fingerprint,model_id,execution_mode_code,
-        input_type_code,request_text,stage_code,reference_asset_id,reference_sha256,request_scope_code)
-        VALUES ($1,$2,$3,$4,$5,$6,'gpt-image-2.6',20,20,'合成自助订单',10,$7,$8,20)`,
-      [id,task,who.version,session,event,digest(task),source.assetId,source.sha256])
+        input_type_code,request_text,stage_code,reference_asset_id,reference_sha256,request_scope_code,engine_code)
+        VALUES ($1,$2,$3,$4,$5,$6,'gpt-image-2.6',20,20,'合成自助订单',10,$7,$8,20,$9)`,
+      [id,task,who.version,session,event,digest(task),source.assetId,source.sha256,local?ImageEngine.Local:ImageEngine.Provider])
       if(!rectangle) for(let index=1;index<=2;index++)
         await db.query('INSERT INTO app.image_reference VALUES ($1,$2,$3,$4,$5)',
           [id,task,index+1,assets[index].assetId,assets[index].sha256])
@@ -64,6 +67,12 @@ async function fixture(store:Store,blue:boolean) {
       const run=randomUUID()
       await db.query(`UPDATE app.image_task SET execution_id=$3,lease_until=clock_timestamp()+interval '30 seconds'
         WHERE employee_id=$1 AND task_id=$2`,[id,task,run])
+      const output=await add(colors[0],rectangle,db)
+      if(local) {
+        await db.query(`UPDATE app.image_task SET stage_code=50,result_code=10,progress=100,output_asset_id=$3
+          WHERE employee_id=$1 AND task_id=$2`,[id,task,output.assetId])
+        return output
+      }
       const reserve=await db.query(`SELECT app.reserve_image($1,$2,$3,'fixture','mock',$4,'[]') AS code`,
         [task,run,attempt,digest(task)])
       assert.equal(reserve.rows[0].code,200)
@@ -75,8 +84,8 @@ async function fixture(store:Store,blue:boolean) {
       await db.query('UPDATE app.image_task SET stage_code=40,result_code=NULL WHERE employee_id=$1 AND task_id=$2',[id,task])
       await db.query(`UPDATE app.image_task SET stage_code=50,result_code=10,output_asset_id=$3
         WHERE employee_id=$1 AND task_id=$2`,[id,task,output.assetId])
+      return output
     })
-    return output
   }
   async function inspect(n:number,status:number,billed:number|null,tokens:number|null,summary?:RegExp) {
     const data=await store.transaction(who,db=>db.query(`SELECT q.status_code,q.criteria,q.summary,t.result_code,
@@ -181,6 +190,13 @@ async function verify(f:Awaited<ReturnType<typeof fixture>>) {
   await f.ready(10,'只换背景，其他不变',true)
   await invoke(async()=>{calls++;return reply(scores)})
   await f.inspect(10,40,20,usage.prompt_tokens,/^主体颜色与原图有差异，请核对。$/u)
+  // 摘要和尺寸合法，但主体和底色与复算不一致。即使有可用的模型密钥也只能本地核对。
+  await f.ready(11,'只把背景换成淡蓝色',true,true)
+  assert.equal(await invoke(request),true)
+  await f.inspect(11,40,null,null,/与原图复算不一致/u)
+  await f.ready(12,'无法还原的换底指令',true,true)
+  assert.equal(await invoke(request),true)
+  await f.inspect(12,50,null,null)
   assert.equal(calls,7)
 }
 

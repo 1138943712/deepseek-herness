@@ -40,6 +40,7 @@ execute_tests() {
   suite=image-db.ts
   if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
   if [ "${1:-}" = "--image-agent" ]; then suite=image-agent-db.ts; fi
+  if [ "${1:-}" = "--image-local" ]; then suite=image-local-db.ts; fi
   if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ]; then suite=image-quality-db.ts; fi
   docker run --rm --read-only --cap-drop=ALL --network "$network" --tmpfs /tmp:rw,mode=1777,size=64m \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
@@ -49,7 +50,7 @@ execute_tests() {
   -v "$work/grsai:/run/secrets/grsai:ro" -v "$ledger:/opt/image-ledger" \
   "$image" node "tests/gateway/$suite" --isolated "$@"
 }
-if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ]; then
+if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ] || [ "${1:-}" = "--image-local" ]; then
   # 仅限本轮新建的无外网库。合成自助订单不经过生图服务商。
   docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
     -c 'UPDATE app.image_quota SET day_count=NULL,month_count=NULL,version_no=version_no+1 WHERE employee_id IN (101,102)'

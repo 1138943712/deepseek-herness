@@ -4,6 +4,8 @@ import type {PoolClient} from 'pg'
 import {AuditAction,AuditOutcome,enumRegistry,Reason} from '../../packages/contracts/enums.ts'
 import {imageModel,imagePath,ImageMode,ImageResult,ImageStage,isImageInput,isImageTask,lookupKey,taskIdPattern,taskReply,
   type ImageInput,type ImageTask,type MessageKey} from '../../packages/contracts/image.ts'
+import {ImageEngine} from '../../packages/contracts/image-engine.ts'
+import {localEdit,solidBackgroundColor} from './image-edit.ts'
 import {ImageScope} from '../../packages/contracts/image-scope.ts'
 import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import {readInput} from './memory-api.ts'
@@ -30,7 +32,7 @@ const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result
   ' WHERE e.employee_id=a.employee_id AND e.attempt_id=a.attempt_id) THEN t.reviewed_at END AS "reviewedAt",'+
   ' t.failure_code AS "failureCode", t.output_asset_id::text AS "assetId", f.public_id AS "publicId",'+
   ' t.created_at AS "createdAt", t.execution_mode_code AS "executionModeCode", t.input_type_code AS "inputTypeCode",'+
-  ' t.progress, COALESCE(a.memory_refs,\'[]\'::jsonb) AS "memoryRefs", t.model_id AS "modelId"'
+  ' CASE WHEN t.engine_code=20 THEN 20 END AS "engineCode", t.progress, COALESCE(a.memory_refs,\'[]\'::jsonb) AS "memoryRefs", t.model_id AS "modelId"'
 const source=' FROM app.image_task t LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)'+
   ' LEFT JOIN app.image_attempt a ON (t.employee_id,t.task_id)=(a.employee_id,a.task_id) WHERE t.employee_id=$1 '
 const keys=(input:MessageKey)=>[digest('chat',input.sessionId),digest('chat',input.sessionId,input.sourceMessageId)]
@@ -40,6 +42,7 @@ function decode(row:unknown):ImageTask {
   if(!row) throw new Rejected(Reason.NotFound)
   if(typeof row==='object' && 'reviewedAt' in row && row.reviewedAt===null) delete row.reviewedAt
   if(typeof row==='object' && 'archivePaused' in row && row.archivePaused===null) delete row.archivePaused
+  if(typeof row==='object' && 'engineCode' in row && row.engineCode===null) delete row.engineCode
   if(!isImageTask(row)) throw new Rejected(Reason.Unavailable)
   return row
 }
@@ -62,6 +65,13 @@ async function list(db:PoolClient,employee:string,cursor:string|null) {
 
 /** 工具只返回本地状态文案和已知进度。原单号、成品链接、素材和记忆引用留在网关。 */
 function describeForChat(task: ImageTask): {status: string; progress?: number; reason?: string} {
+  if(task.engineCode===ImageEngine.Local) {
+    if(task.frozenAt) return {status:'本地换背景已冻结',reason:'授权发生变化'}
+    if(task.stageCode===ImageStage.Registered) return {status:'本地换背景处理中'}
+    if(task.resultCode===ImageResult.Success) return {status:'本地换背景已完成，原尺寸归档，未向生图服务商发单'}
+    return {status:'本地换背景失败，未向生图服务商发单',reason:task.failureCode===Reason.UnsupportedImageOptions?
+      '无法可靠分离主体，请换用简单纯色或透明底图':'原图、授权或归档状态需要核对'}
+  }
   const mode = task.executionModeCode === ImageMode.Live ? '真实生图 · ' : '模拟生图 · '
   if (task.frozenAt) return {status: mode + '已冻结', reason: '授权已变更，不会自动提交'}
   if (task.stageCode === ImageStage.Registered) return {status: mode + '已登记，等待提交'}
@@ -132,7 +142,8 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
     versions.push(asset.rows[0].sha256)
   }
   const version=versions[0]??null
-  const fingerprint=inputDigest(input,versions,routed)
+  const edit=routed && policy.mode===ImageMode.Live && policy.selfService ? localEdit(input,versions) : undefined
+  const fingerprint=edit?.fingerprint??inputDigest(input,versions,routed)
   await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[id])
   const prior=await db.query('SELECT t.fingerprint FROM app.image_task t WHERE t.employee_id=$1'+original,[id,session,event])
   if(prior.rowCount) {
@@ -143,17 +154,17 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   if(policy.mode===ImageMode.Live) {
     if(!permitted(id,input,version,policy,routed)) throw new Rejected(Reason.Forbidden)
     if(!policy.selfService && consumed(id)) throw new Rejected(Reason.OverLimit)
-    const decision=(await db.query(policy.selfService ?
+    const decision=edit ? 200 : (await db.query(policy.selfService ?
       'SELECT app.check_self_image_quota() AS code':'SELECT app.check_image_quota() AS code')).rows[0]?.code
     if(decision!==200) throw new Rejected(decision===42940?Reason.OverLimit:Reason.LimitUnavailable)
   }
   const task=randomUUID()
   const scope=policy.mode===ImageMode.Live && policy.selfService ? ImageScope.SelfService : null
   await db.query('INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,'+
-    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code,aspect_ratio_code) '+
-    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13,$14)',
+    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code,aspect_ratio_code,engine_code) '+
+    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13,$14,$15)',
     [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version,scope,
-      aspectCodes[input.aspectRatio??'1:1']])
+      aspectCodes[input.aspectRatio??'1:1'],edit?ImageEngine.Local:ImageEngine.Provider])
   for(let n=1;n<versions.length;n++) await db.query(
     'INSERT INTO app.image_reference(employee_id,task_id,position_no,asset_id,sha256) VALUES($1,$2,$3,$4,$5)',
     [id,task,n+1,input.referenceAssetIds[n],versions[n]])
@@ -204,13 +215,19 @@ export function imageApi(store:Store,wake:()=>void) {
           if(!target.assetId) throw new Rejected(Reason.NotFound)
           input.referenceAssetIds=[target.assetId]
         }
+        const solid=policy.mode===ImageMode.Live && policy.selfService && solidBackgroundColor(text)
+        if(solid && input.referenceAssetIds.length!==1) return '只换背景颜色时，请选一张底图。'
         if(options.aspectRatio) input.aspectRatio=options.aspectRatio
-        else if(input.referenceAssetIds.length) {
+        if(input.referenceAssetIds.length && (solid || !options.aspectRatio)) {
           const {rows:[origin]}=await db.query(`SELECT f.width,f.height,t.aspect_ratio_code FROM app.asset f
             LEFT JOIN app.image_task t ON (f.employee_id,f.asset_id)=(t.employee_id,t.output_asset_id)
             WHERE f.employee_id=$1 AND f.asset_id=$2`,[who.employeeId,input.referenceAssetIds[0]])
           if(!origin) throw new Rejected(Reason.NotFound)
-          input.aspectRatio=origin.aspect_ratio_code ? aspectOf(origin.aspect_ratio_code) : originalRatio(origin.width,origin.height)
+          if(solid && options.aspectRatio) {
+            const [w,h]=options.aspectRatio.split(':').map(Number)
+            if(Math.abs(origin.width*h/(origin.height*w)-1)>.02) return '换底会保留原图尺寸，请取消指定画幅后再试。'
+          }
+          input.aspectRatio??=origin.aspect_ratio_code ? aspectOf(origin.aspect_ratio_code) : originalRatio(origin.width,origin.height)
         }
         signal.throwIfAborted()
         const entry=await registerImage(db,who,input,policy,true,true)
