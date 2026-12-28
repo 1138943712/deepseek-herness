@@ -171,6 +171,17 @@ export function memoryStore(db: PoolClient, employee:string, requestId:string) {
       [employee,category,platform,shop,purpose,product,topics??null,Kind.Personal])
     return rows.rows.map(decode)
   }
+  /** 已有自动匹配时，只核实是否还有同一范围的其他可补查主题。此处不读取规则内容。 */
+  async function availableTopics(scope:Scope,topics:readonly number[]) {
+    if(!topics.length) return []
+    const {category,platform,shop,purpose,product}=scope
+    const {rows}=await db.query<{topic_code:number}>(`SELECT DISTINCT topic_code FROM app.memory_version
+      WHERE employee_id=$1 AND status_code=$2 AND kind_code=$3 AND topic_code=ANY($4::smallint[])
+        AND category IN ('',$5) AND platform IN ('',$6) AND shop IN ('',$7)
+        AND purpose IN ('',$8) AND product IN ('',$9)`,
+      [employee,Status.Active,Kind.Personal,topics,category,platform,shop,purpose,product])
+    return rows.map(row=>row.topic_code)
+  }
   /** 主动补查共用范围、顺序和预算。查看不增加使用次数。 */
   async function preferences(scope:Scope,overrides:number[],topics:readonly number[],known:readonly Memory[]) {
     if (!topics.length) return []
@@ -192,5 +203,5 @@ export function memoryStore(db: PoolClient, employee:string, requestId:string) {
     }
     return selected.map(present)
   }
-  return {lock,claim,current,detail,list,learn,mutate,recall,audit,preferences,adopt}
+  return {lock,claim,current,detail,list,learn,mutate,recall,audit,preferences,availableTopics,adopt}
 }

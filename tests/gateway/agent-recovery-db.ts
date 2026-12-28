@@ -214,8 +214,15 @@ async function socketCases() {
   let calls=0, adopted=false
   const first=Promise.withResolvers<void>()
   const finish=Promise.withResolvers<void>()
-  globalThis.fetch=async()=>{
+  globalThis.fetch=async(_,init)=>{
     ++calls
+    if(calls>2) {
+      const payload=JSON.parse(String(init?.body))
+      assert.equal(payload.tools,undefined)
+      assert.equal(payload.tool_choice,'none')
+      assert.match(payload.messages[0].content,/已核实本轮全部适用偏好/u)
+      assert.doesNotMatch(payload.messages[0].content,/list_personal_preferences|查 order/u)
+    }
     first.resolve()
     await finish.promise
     const message={role:'assistant',content:JSON.stringify({action:'chat',answer:'模拟已交付',applied:[],matched:adopted?[1]:[]})}

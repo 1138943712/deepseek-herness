@@ -4,7 +4,7 @@ import { Client } from 'pg'
 import { agentTools } from '../../apps/gateway/agent-tools.ts'
 import { chatTemplateVersion, completeChat } from '../../apps/gateway/deepseek-chat.ts'
 import { chatTools, toolRequest, type ToolCall, type ToolMessage } from '../../apps/gateway/chat-tools.ts'
-import { preferenceDetail, preferenceList } from '../../apps/gateway/preference-tools.ts'
+import { preferenceDetail, preferenceList, remainingTopics } from '../../apps/gateway/preference-tools.ts'
 import { ChatStep } from '../../packages/contracts/chat-progress.ts'
 import { analyze, isMemoryInquiry, relevant } from '../../packages/contracts/memory-rules.ts'
 import { MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
@@ -293,4 +293,29 @@ test('图片查询重建列表和详情，只要任务或状态发生变化就�
   tasks[1].taskId='private-C'
   await assert.rejects(create().restore(db,checkpoint,signal),/变化/u)
   assert.deepEqual(reads,[])
+})
+
+test('已匹配顺序只允许补查确有记录的剩余主题，列表描述和提示也不再索取已知顺序',async()=>{
+  const input={...turn,text:'按习惯整理订单清单，甲17盒，乙29盒。'}
+  const available=await remainingTopics({async availableTopics(_scope,topics){
+    assert.ok(!topics.includes(MemoryTopic.Order))
+    assert.ok(topics.includes(MemoryTopic.Statistics))
+    return [MemoryTopic.Statistics]
+  }},input,[order])
+  const q=agentTools(photos,binding,input,undefined,[order],available)
+  assert.deepEqual(q.memoryAccess()?.topics,['statistics'])
+  const context={memory:q.memoryAccess(),messages:[],access:q.access()}
+  const result=await completeChat(key,input.text,[order.ruleText],[],signal,async(_,init)=>{
+    const body=JSON.parse(String(init?.body))
+    assert.doesNotMatch(JSON.stringify(body),/查 order|order 清单顺序|选择可用的 all/u)
+    assert.match(body.tools[0].function.description,/statistics 统计方式/u)
+    const message={role:'assistant',content:null,tool_calls:[call('list',preferenceList,'{"topic":"statistics"}')]}
+    return Response.json({choices:[{finish_reason:'tool_calls',message}]})
+  },0,context)
+  assert.deepEqual(result.tools?.calls,[{name:preferenceList,id:'list',topic:'statistics'}])
+  const duplicate={tool_calls:[call('other',preferenceList,'{"topic":"order"}')]}
+  assert.equal(toolRequest(duplicate,key,context),undefined)
+  const complete=agentTools(photos,binding,input,undefined,[order],[])
+  assert.deepEqual(chatTools(complete.access(),complete.memoryAccess()),[])
+  assert.equal(toolRequest(duplicate,key,{...context,memory:complete.memoryAccess()}),undefined)
 })

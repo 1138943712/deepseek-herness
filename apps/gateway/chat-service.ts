@@ -7,6 +7,7 @@ import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { followReference, lookupPolicy, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { outsideLookup, type LookupFocus, type ReportTarget } from './chat-lookup.ts'
 import { MemoryStatus } from '../../packages/contracts/memory-codes.ts'
+import { remainingTopics } from './preference-tools.ts'
 import { agentTools } from './agent-tools.ts'
 import { memoryDirectives, priorTaskData, type Scope } from '../../packages/contracts/memory-rules.ts'
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
@@ -162,14 +163,14 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if (reference==='current' && !focusKey && candidates.length && /它|那张|这张/u.test(text)) {
         return clarify('无法确定你指的图片。请说明要查当前会话的最新一条，还是上一条。')
       }
-      return { known, revision, candidates, focusKey }
+      return { known, revision, candidates, focusKey, available:focusKey?undefined:await remainingTopics(memory,turn,known) }
     })
     if ('clarify' in permit) return permit.clarify
     const {known,revision,candidates,focusKey} = permit
     const rules=known.map(row=>row.ruleText)
     const pairs = textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = agentTools(images,binding,turn,focusKey,known)
+    const query = agentTools(images,binding,turn,focusKey,known,permit.available)
     const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
     const directMemory=known.length && !focusKey && !agent.names.length && !requiresImageEvidence(text,true)

@@ -12,9 +12,9 @@ export interface AgentCheckpoint { turnKey:string; batches:Batch[] }
 interface Turn extends PreferenceTurn {refs:Reference[]}
 
 /** 每个回合独享工具权限、批次和序号。恢复时重新读取原员工记录，逐步核实后再解锁下一步。 */
-export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:Turn,focusKey?:string,known:readonly Memory[]=[]) {
+export function agentTools(images:ImageReader<PoolClient>,binding:Binding,turn:Turn,focusKey?:string,known:readonly Memory[]=[],available?:readonly number[]) {
   const image=imageQueries(images,binding,turn.sessionKey,turn.text,focusKey)
-  const preferences=preferenceQueries(turn,known)
+  const preferences=preferenceQueries(turn,known,available)
   const memoryAccess=()=>focusKey?undefined:preferences.access()
   const access=()=>memoryAccess()?[]:image.access()
   const {category,platform,shop,purpose,product}=turn.scope ?? {}

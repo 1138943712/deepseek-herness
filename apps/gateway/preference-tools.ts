@@ -28,9 +28,10 @@ export interface PreferenceAccess {
   report?:string
 }
 
+const topicNames={order:'清单顺序',statistics:'统计方式',format:'回答格式',language:'语言',length:'长短',title:'标题',all:'全部允许的相关主题'}
 export function preferenceRegistry(access:PreferenceAccess):Definition<PreferenceCall>[] {
   if (access.topics.length) return [defineQuery<PreferenceCall,Subject|'all'>(preferenceList,
-    '查询本人当前适用且尚未给出的偏好。order 清单顺序，statistics 统计方式，format 回答格式，language 语言，length 长短，title 标题，all 全部允许的相关主题。每轮最多一次。',
+    '查询本人当前适用且尚未给出的偏好。'+access.topics.map(t=>t+' '+topicNames[t]).join('，')+'。每轮最多一次。',
     'topic',access.topics,(id,topic)=>({id,name:preferenceList,topic}),()=>0)]
   if (access.indexes.length) return [defineQuery<PreferenceCall,number>(preferenceDetail,
     '按本轮列表的序号核对一项偏好的规则、版本和适用范围。仅供本人本轮使用。',
@@ -63,7 +64,7 @@ function allowedTopics(text:string,inquiry:boolean):Subject[] {
   return options
 }
 
-function preferencesPlan(turn:PreferenceTurn,known:readonly Memory[]) {
+function preferencesPlan(turn:PreferenceTurn,known:readonly Memory[],available?:readonly number[]) {
   const {text}=turn
   if (turn.selected || followReference(text) || requiresImageEvidence(text,true) || lookupPolicy(text)!=='allowed'
     || /生图|出图|图片|照片|海报|背景|原图|主图|参考图|构图|画一|立刻画|插画|头像|图像|壁纸|生成.{0,20}图|图里|图中|这张图|那张图|画面|改图|看图/u.test(text)) return
@@ -77,10 +78,18 @@ function preferencesPlan(turn:PreferenceTurn,known:readonly Memory[]) {
   const subjects=allowedTopics(context.text,inquiry)
   if (!subjects.length) return
   const omitted=new Set([...context.overrides,...known.map(row=>row.topicCode)])
-  const eligible=subjects.filter(name=>!omitted.has(topics[name]))
+  const eligible=subjects.filter(name=>!omitted.has(topics[name]) && (!available || available.includes(topics[name])))
   const offered:(Subject|'all')[]=[...eligible]
   if (eligible.length>1) offered.push('all')
   return {inquiry,offered,eligible,context}
+}
+
+export async function remainingTopics(store:Pick<ReturnType<typeof memoryStore>,'availableTopics'>,
+  turn:PreferenceTurn,known:readonly Memory[]) {
+  if(!known.length) return
+  const plan=preferencesPlan(turn,known)
+  if(!plan?.context || plan.inquiry) return
+  return store.availableTopics(plan.context.scope,plan.eligible.map(name=>topics[name]))
 }
 
 type PreferenceReader = Pick<ReturnType<typeof memoryStore>,'preferences'|'adopt'|'current'>
@@ -90,8 +99,8 @@ function present(row:Memory,index:number) {
 }
 
 /** 仅在当前员工事务中调用。序号随本轮列表固定，工具结果只包含规范内容，绝不发送原话和内部标识。 */
-export function preferenceQueries(turn:PreferenceTurn,known:readonly Memory[]) {
-  const plan=preferencesPlan(turn,known)
+export function preferenceQueries(turn:PreferenceTurn,known:readonly Memory[],available?:readonly number[]) {
+  const plan=preferencesPlan(turn,known,available)
   const ids=new Set<string>()
   const supplied=new Set<number>()
   let rows:Memory[]|undefined
