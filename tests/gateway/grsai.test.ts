@@ -50,7 +50,7 @@ test('异步文生图按原生协议只发一次，查原单只用原节点与�
   ])
 })
 
-test('参考图只发送一张无私有元数据的 PNG，非法素材和编号在发包前拒绝', async () => {
+test('单参考图发送一张无私有元数据的 PNG，非法素材和编号在发包前拒绝', async () => {
   let count = 0
   const provider = createGrsai(key, undefined, async (endpoint, _, body) => {
     count++
@@ -78,6 +78,37 @@ test('参考图只发送一张无私有元数据的 PNG，非法素材和编号�
   await assert.rejects(provider.submit({ ...request, prompt: ' ' }))
   assert.throws(() => createGrsai('invalid\nheader'))
   assert.equal(count, 1)
+})
+
+test('多参考按原顺序清除每张的私有信息并按指定画幅发送一次，坏图禁止整单发出', async () => {
+  const sent: string[] = []
+  const provider = createGrsai(key, undefined, async (_, __, body) => {
+    sent.push(String(body))
+    return reply(running)
+  })
+  const widths = [21, 17, 19]
+  const [reference, ...additionalReferences] = await Promise.all(widths.map(width =>
+    sharp({ create: { width, height: 19, channels: 3, background: '#ff7700' } })
+      .withExif({ IFD0: { Artist: 'private-fixture' } }).png().toBuffer()))
+  const group: ImageRequest = { ...request, reference, additionalReferences, aspectRatio: '9:16' }
+  assert.equal((await provider.submit(group)).status, 'running')
+  const { images, ...parameters } = JSON.parse(sent[0])
+  assert.deepEqual(parameters, {
+    model: imageModel, prompt: request.prompt, aspectRatio: '9:16', replyType: 'async', outputFormat: 'png',
+  })
+  assert.equal(images.length, widths.length)
+  for (const [i, src] of images.entries()) {
+    const prefix = 'data:image/png;base64,'
+    assert.ok(src.startsWith(prefix))
+    const metadata = await sharp(Buffer.from(src.slice(prefix.length), 'base64')).metadata()
+    assert.equal(metadata.width, widths[i])
+    assert.equal(metadata.exif, undefined)
+  }
+  await assert.rejects(provider.submit({ ...group, reference: undefined }))
+  await assert.rejects(provider.submit({ ...group, aspectRatio: 'auto' as ImageRequest['aspectRatio'] }))
+  for (const invalid of [[...additionalReferences, reference], [reference, Buffer.from('not-a-png')], Array(1)])
+    await assert.rejects(provider.submit({ ...group, additionalReferences: invalid }))
+  assert.equal(sent.length, 1)
 })
 
 test('断线、重定向、非协议与超限响应均为未知，不重发、不回显错误', async () => {

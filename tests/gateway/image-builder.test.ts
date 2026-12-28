@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {buildImage,imageScope,inputDigest,refineImage} from '../../apps/gateway/image-builder.ts'
+import {buildImage,describeReference,imageScope,inputDigest,refineImage,sha256} from '../../apps/gateway/image-builder.ts'
 import {relevant} from '../../packages/contracts/memory-rules.ts'
 import {MemoryKind,MemoryTopic} from '../../packages/contracts/memory-codes.ts'
 import {optimizePrompt} from '../../apps/gateway/deepseek-image.ts'
@@ -12,6 +12,49 @@ const rule={category:'水杯',purpose:'主图',product:'',shop:'',platform:'',me
   statusCode:20,kindCode:20,topicCode:110,ruleText:'浅灰背景'}
 const change:ImageInput={...sample,inputTypeCode:20,referenceAssetIds:['8412'],
   instruction:'保留杯身颜色和把手形状，换个背景生成一张主图'}
+
+test('方图单参考和文生图保留旧摘要，非方图绑定画幅且不再强加方图要求',()=>{
+  const file=Buffer.from('fixture')
+  for(const routed of [true,false]) {
+    for(const input of [sample,change]) {
+      const version=input===sample?null:sha256(file)
+      const legacy=sha256(JSON.stringify([routed?2:1,input.instruction,input.inputTypeCode,input.referenceAssetIds,version,1]))
+      assert.equal(inputDigest(input,version,routed),legacy)
+      assert.equal(inputDigest({...input,aspectRatio:'1:1'},version?[version]:[],routed),legacy)
+      const wide:ImageInput={...input,aspectRatio:'21:9'}
+      assert.notEqual(inputDigest(wide,version,routed),legacy)
+      const plan=buildImage(wide,[],version?[file]:[],{},routed)
+      assert.equal(plan.request.aspectRatio,'21:9')
+      assert.match(plan.request.prompt,/21:9/u)
+      assert.doesNotMatch(plan.request.prompt,/方形/u)
+    }
+  }
+})
+
+test('多参考严格绑定素材顺序、每个版本和画幅，缺图或未授权入口不能退回单参考',()=>{
+  const input:ImageInput={...change,referenceAssetIds:['8412','8501','8460'],aspectRatio:'16:9',
+    instruction:'沿用图一的主体轮廓，换成图二的颜色和图三的背景'}
+  const files=['first','second','third'].map(s=>Buffer.from(s))
+  const versions=files.map(sha256)
+  const plan=buildImage(input,[],files,{},true)
+  assert.equal(plan.request.reference,files[0])
+  assert.deepEqual(plan.request.additionalReferences,files.slice(1))
+  assert.match(plan.request.prompt,/图一、图二、图三.*16:9/u)
+  assert.doesNotMatch(plan.request.prompt,/8412|8501|8460|方形/u)
+  const fingerprint=inputDigest(input,versions,true)
+  const different=[files[0],files[2],files[1]]
+  assert.notEqual(fingerprint,inputDigest(input,different.map(sha256),true))
+  assert.notEqual(fingerprint,inputDigest({...input,aspectRatio:'9:16'},versions,true))
+  assert.notEqual(fingerprint,inputDigest({...input,referenceAssetIds:input.referenceAssetIds.toReversed()},versions,true))
+  const other=buildImage(input,[],different,{},true)
+  assert.notEqual(plan.digest,other.digest)
+  assert.notEqual(describeReference(plan,'水杯').digest,describeReference(other,'水杯').digest)
+  assert.throws(()=>inputDigest(input,versions[0],true))
+  assert.throws(()=>inputDigest(input,versions.slice(0,2),true))
+  assert.throws(()=>buildImage(input,[],files))
+  for(const bad of [files[0],files.slice(1),[...files,files[0]],[files[0],files[1],Buffer.alloc(0)]])
+    assert.throws(()=>buildImage(input,[],bad,{},true))
+})
 
 test('快捷指令与对话保留插画用途，场景图和否定商品图不套用商品模板',()=>{
   for(const routed of [false,true]) {

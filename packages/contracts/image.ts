@@ -1,4 +1,5 @@
 import { fields, memoryId, positive, type Reference } from './memory.ts'
+import { isAspectRatio, maxReferences, type AspectRatio } from './image-options.ts'
 import { portalUrl } from './session.ts'
 
 /** 迁移 4 的状态字典。未知与失败分开，进行中的结果允许为空。 */
@@ -19,9 +20,15 @@ export function taskReply(task: Pick<ImageTask,'taskId'|'inputTypeCode'|'executi
 }
 export const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u
 const asset = /^[1-9]\d{0,11}$/u
-export type ImageRequest = { model: typeof imageModel; prompt: string; aspectRatio: '1:1'; reference?: Buffer }
+/** 第一张是编辑和版本追溯的来源，附加参考图保持员工选择的顺序。 */
+export type ImageRequest = {
+  model: typeof imageModel; prompt: string; aspectRatio: AspectRatio
+  reference?: Buffer; additionalReferences?: Buffer[]
+}
 export type MessageKey = { sessionId:string; sourceMessageId:string; outputIndex:1 }
-export type ImageInput = MessageKey & { inputTypeCode:10|20; instruction:string; referenceAssetIds:string[] }
+export type ImageInput = MessageKey & {
+  inputTypeCode:10|20; instruction:string; referenceAssetIds:string[]; aspectRatio?:AspectRatio
+}
 export interface ImageTask {
   taskId: string
   stageCode: 10|20|30|40|50
@@ -82,12 +89,16 @@ function identifier(x:unknown) {
   return typeof x==='string' && x.length>0 && x.length<=256 && !/[\p{Cc}]/u.test(x)
 }
 export function isImageInput(x:unknown): x is ImageInput {
-  return fields(x,['sessionId','sourceMessageId','outputIndex','inputTypeCode','instruction','referenceAssetIds'])
+  const keys=['sessionId','sourceMessageId','outputIndex','inputTypeCode','instruction','referenceAssetIds']
+  return (fields(x,keys) || fields(x,[...keys,'aspectRatio']))
+    && (x.aspectRatio===undefined || isAspectRatio(x.aspectRatio))
     && identifier(x.sessionId) && identifier(x.sourceMessageId) && x.outputIndex===1
     && typeof x.instruction==='string' && !!x.instruction.trim() && x.instruction.length<=1000
     && !/[\p{Cc}]/u.test(x.instruction) && Array.isArray(x.referenceAssetIds)
-    && (x.inputTypeCode===10 && !x.referenceAssetIds.length || x.inputTypeCode===20 && x.referenceAssetIds.length===1
-      && typeof x.referenceAssetIds[0]==='string' && asset.test(x.referenceAssetIds[0]))
+    && (x.inputTypeCode===10 && !x.referenceAssetIds.length || x.inputTypeCode===20
+      && x.referenceAssetIds.length>=1 && x.referenceAssetIds.length<=maxReferences
+      && new Set(x.referenceAssetIds).size===x.referenceAssetIds.length
+      && [...x.referenceAssetIds].every(id=>typeof id==='string' && asset.test(id)))
 }
 export function lookupKey(params:URLSearchParams):MessageKey|undefined {
   const sessionId=params.get('sessionId'),sourceMessageId=params.get('sourceMessageId')

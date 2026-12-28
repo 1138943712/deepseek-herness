@@ -45,6 +45,7 @@ function slot(employee:string) {
 }
 export function permitted(employee:string,input:ImageInput,version:string|null,policy:ImagePolicy,routed=false) {
   if(policy.mode!==ImageMode.Live || !policy.key) return false
+  if(!routed && (input.referenceAssetIds.length>1 || (input.aspectRatio??"1:1")!=="1:1")) return false
   if(policy.selfService) {
     if(!['101','102'].includes(employee) || !isImageInput(input)) return false
     const ref=input.referenceAssetIds[0]

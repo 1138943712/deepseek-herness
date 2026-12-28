@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { imageModel, ImageTemplate, isImageInput, type ImageInput, type ImageRequest } from '../../packages/contracts/image.ts'
+import { archiveBytes } from '../../packages/contracts/assets.ts'
 import { parseImageCommand } from '../../packages/contracts/image-intent.ts'
 import { analyze, relevant, validateEdit, type Scope } from '../../packages/contracts/memory-rules.ts'
 import { MemoryKind, MemoryStatus, MemoryTopic } from '../../packages/contracts/memory-codes.ts'
@@ -9,9 +10,17 @@ import { Rejected } from './store.ts'
 import { routedInput } from './image-intent.ts'
 
 export const sha256=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
-export function inputDigest(input:ImageInput,version:string|null,routed=false) {
-  // 版本 2 只用于网关核实过的对话意图，旧任务保留原摘要。
-  return sha256(JSON.stringify([routed?2:1,input.instruction,input.inputTypeCode,input.referenceAssetIds,version,input.outputIndex]))
+export function inputDigest(input:ImageInput,version:string|string[]|null,routed=false) {
+  // 方图单参考保持版本 1/2 的原始字节序。多参考或非方图用 3/4，绑定每个文件的顺序和版本。
+  const versions=Array.isArray(version)?version:version===null?[]:[version]
+  if((Array.isArray(version) || input.referenceAssetIds.length>1) &&
+    (versions.length!==input.referenceAssetIds.length || [...versions].some(v=>typeof v!=='string' || !v)))
+    throw new Rejected(Reason.InvalidAsset)
+  const {instruction,inputTypeCode,referenceAssetIds,outputIndex,aspectRatio='1:1'}=input
+  const extended=aspectRatio!=='1:1' || versions.length>1
+  return sha256(JSON.stringify(extended
+    ? [routed?4:3,instruction,inputTypeCode,referenceAssetIds,versions,outputIndex,aspectRatio]
+    : [routed?2:1,instruction,inputTypeCode,referenceAssetIds,versions[0]??null,outputIndex]))
 }
 export function imageScope(text:string,context:Partial<Scope>={},routedReference?:string) {
   // “换个背景生成主图”未指定背景时可沿用本人偏好，明确颜色及白底仍优先。
@@ -43,8 +52,9 @@ export interface ImagePlan {
 }
 
 function requestDigest(templateVersion:number,request:ImageRequest) {
-  const {model,prompt,aspectRatio,reference}=request
-  return sha256(JSON.stringify([templateVersion,model,prompt,aspectRatio,reference?sha256(reference):null]))
+  const {model,prompt,aspectRatio,reference,additionalReferences}=request
+  const version=reference ? additionalReferences ? [reference,...additionalReferences].map(sha256) : sha256(reference) : null
+  return sha256(JSON.stringify([templateVersion,model,prompt,aspectRatio,version]))
 }
 function withPrompt(plan:ImagePlan,prompt:string):ImagePlan {
   if(prompt.length>4096) throw new Rejected(Reason.UnsupportedImageOptions)
@@ -87,13 +97,17 @@ function productRequest(text:string) {
 }
 
 /** 只合并已验权输入。候选值二次核实词表、版本和场景，不能传出记忆摘录、素材编号或私有路径。 */
-export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer,context:Partial<Scope>={},routed=false):ImagePlan {
+export function buildImage(input:ImageInput,rules:Preference[],files?:Buffer|Buffer[],context:Partial<Scope>={},routed=false):ImagePlan {
+  if(!isImageInput(input)) throw new Rejected(Reason.UnsupportedImageOptions)
+  const references=Array.isArray(files)?files:files===undefined?[]:[files]
+  if(references.length!==input.referenceAssetIds.length || [...references].some(file=>
+    !Buffer.isBuffer(file) || !file.length || file.length>archiveBytes)) throw new Rejected(Reason.UnsupportedImageOptions)
+  const [reference,...additionalReferences]=references
   const prefix=input.referenceAssetIds.length?'【参考图 #'+input.referenceAssetIds[0]+'】':''
-  const command = routed && routedInput(input)
-    ? {intent:input,description:input.instruction}
-    : parseImageCommand(prefix+input.instruction)
-  if(!isImageInput(input)||!command||command.intent.instruction!==input.instruction||
-    (input.inputTypeCode===20)!==!!reference || reference && (!reference.length || reference.length>8*1024*1024)) {
+  const command = routed
+    ? routedInput(input) && {intent:input,description:input.instruction}
+    : references.length<=1 && parseImageCommand(prefix+input.instruction)
+  if(!command||command.intent.instruction!==input.instruction) {
     throw new Rejected(Reason.UnsupportedImageOptions)
   }
   const analysis=imageScope(input.instruction,context,routed?input.referenceAssetIds[0]:undefined)
@@ -113,11 +127,16 @@ export function buildImage(input:ImageInput,rules:Preference[],reference?:Buffer
   const style=selected.map(x=>x.ruleText)
   const description=command.description
   const brief={description,preferences:style,product,reference:!!reference,...refinementMode(description,analysis.preserve)}
-  const opening=reference && (analysis.localEdit || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张方形图片。'
-    : product ? '一张方形商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张方形图片。'
+  const aspectRatio=input.aspectRatio??'1:1'
+  const format=aspectRatio==='1:1'?'方形':'宽高比为'+aspectRatio+'的'
+  const opening=additionalReferences.length
+    ? '按上传顺序依次对应图一、图二'+(references.length===3?'、图三':'')+'。按本次要求分别参考各图，保留未要求改变的主体和细节。只输出一张'+format+'图片。'
+    : reference && (analysis.localEdit || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张'+format+'图片。'
+    : product ? '一张'+format+'商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张'+format+'图片。'
   const prompt=[opening,description,/[。！？.!?]$/u.test(description)?'':'。',
     style.length?'不与上述要求冲突时采用'+style.join('、')+'。':''].join('')
-  const request:ImageRequest={model:imageModel,prompt,aspectRatio:'1:1',...(reference?{reference}:{})}
+  const request:ImageRequest={model:imageModel,prompt,aspectRatio,...(reference?{reference}:{}),
+    ...(additionalReferences.length?{additionalReferences}:{})}
   const refs=selected.map(({memoryId,versionNo})=>({memoryId,versionNo}))
   return {request,brief,refs,templateVersion,digest:requestDigest(templateVersion,request)}
 }

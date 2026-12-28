@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders } from 'node:http'
 import sharp from 'sharp'
 import { archiveBytes, pngLimits, validDimensions } from '../../packages/contracts/assets.ts'
 import { imageModel, type ImageRequest } from '../../packages/contracts/image.ts'
+import { isAspectRatio, maxReferences } from '../../packages/contracts/image-options.ts'
 
 export type GrsaiNode = 'grsaiapi.com' | 'grsai.dakka.com.cn'
 export const isGrsaiNode = (value: unknown): value is GrsaiNode =>
@@ -101,7 +102,7 @@ async function cleanReference(reference: Buffer): Promise<string> {
     throw new Error('参考图无效')
   }
   const bytes = await input.autoOrient().png().toBuffer()
-  if (bytes.length > 8 * 1024 * 1024) throw new Error('参考图超限')
+  if (bytes.length > archiveBytes) throw new Error('参考图超限')
   return 'data:image/png;base64,' + bytes.toString('base64')
 }
 
@@ -128,12 +129,19 @@ export function createGrsai(apiKey: string, node: GrsaiNode = 'grsaiapi.com', tr
   }
   return {
     async submit(input: ImageRequest): Promise<GrsaiReceipt> {
-      const { model, prompt, aspectRatio, reference } = input
-      if (model !== imageModel || aspectRatio !== '1:1' || typeof prompt !== 'string'
-        || !prompt.trim() || prompt.length > 4096) throw new Error('生图参数无效')
-      const images = reference === undefined ? undefined : [await cleanReference(reference)]
+      const { model, prompt, aspectRatio, reference, additionalReferences = [] } = input
+      if (model !== imageModel || !isAspectRatio(aspectRatio) || typeof prompt !== 'string'
+        || !prompt.trim() || prompt.length > 4096 || !Array.isArray(additionalReferences)
+        || additionalReferences.length >= maxReferences || (additionalReferences.length && reference === undefined))
+        throw new Error('生图参数无效')
+      // 串行清理，避免同时解码多幅大图。任意一张不合格都在发单前终止。
+      const images: string[] = []
+      if (reference !== undefined) {
+        for (const file of [reference, ...additionalReferences]) images.push(await cleanReference(file))
+      }
       return call('generate', JSON.stringify({
-        model, prompt, aspectRatio: '1024x1024', replyType: 'async', outputFormat: 'png', images,
+        model, prompt, aspectRatio: aspectRatio === '1:1' ? '1024x1024' : aspectRatio,
+        replyType: 'async', outputFormat: 'png', images: images.length ? images : undefined,
       }))
     },
     async query(id: string): Promise<GrsaiReceipt> {
