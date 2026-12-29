@@ -10,6 +10,7 @@ import { imageApi } from '../../apps/gateway/image-api.ts'
 import { isTimeline,type CenterQuery } from '../../packages/contracts/work-center.ts'
 import { lessonOptions } from '../../packages/contracts/work-records.ts'
 import { RunStage } from '../../packages/contracts/agent-recovery.ts'
+import { Reason } from '../../packages/contracts/enums.ts'
 import { pausedChat,type RunControl,type ControlCommand } from '../../packages/contracts/run-control.ts'
 import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 
@@ -167,8 +168,14 @@ async function exercise({store,binding,center}:Account,other:Account,mode:Scenar
   })
 }
 
-async function clarify({store,binding,center}:Account,other:Account,changed:boolean) {
-  const original='帮我做一个公司团建方案'
+const clarifyCases={
+  470:{given:'，预算5432.10人民币',supplement:'，参与人数30人。',answer:{people:30}},
+  480:{given:'，30个人',supplement:'，总预算5432.10元。',answer:{amount:'5432.10'}},
+  490:{given:'',supplement:'，参与人数30人，总预算5432.10元。',answer:{amount:'5432.10',people:30}},
+} as const
+async function clarify({store,binding,center}:Account,other:Account,code:keyof typeof clarifyCases|'complete',changed=false) {
+  const scenario=code==='complete'?{given:'，人数30人，预算5432.10元',supplement:'',answer:null}:clarifyCases[code]
+  const original='帮我做一个公司团建方案'+scenario.given
   const marker=randomUUID(),sessionId=randomUUID(),eventId=randomUUID()
   const input={sessionId,eventId,text:original}
   const turn:Turn={binding,eventKey:digest('chat',sessionId,eventId),sessionKey:digest('chat',sessionId),
@@ -192,7 +199,7 @@ async function clarify({store,binding,center}:Account,other:Account,changed:bool
     calls++
     const arg=JSON.parse(JSON.parse(String(init?.body)).messages[1].content)
     if(calls===1) {
-      assert.equal(arg.question,original+'，参与人数30人，总预算5432.10元。')
+      assert.equal(arg.question,original+scenario.supplement)
       return envelope({mode:'single',answer:draft})
     }
     return envelope({decision:'pass',...Object.fromEntries(arg.numbered.map(([i]:[number])=>['c'+i,'ok'])),answer:''})
@@ -202,17 +209,30 @@ async function clarify({store,binding,center}:Account,other:Account,changed:bool
     w.close()
     return w
   }
+  if(!scenario.answer) {
+    assert.equal(await restart().run(turn),draft)
+    assert.equal((await read())?.reply,draft)
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)))
+    assert.equal((await row()).stageCode,RunStage.Delivered)
+    assert.equal(calls,2)
+    console.log('PASS 人数和总预算齐全时直接交付，原文未经补写')
+    return
+  }
   assert.equal(await restart().run(turn),pausedChat)
   await restart().tick()
   const state=(await row()).monitor?.control
-  assert.equal(state?.waitCode,490)
+  assert.ok(state)
+  assert.equal(state.waitCode,code)
   assert.equal(calls,0)
-  const cmd={kind:'control',id:state!.id,versionNo:state!.versionNo,actionCode:20} as const
-  await assert.rejects(center(cmd))
-  await assert.rejects(center({...cmd,answer:{people:30}}))
-  await assert.rejects(center({...cmd,answer:{amount:'0.012',people:30}}))
-  const go={...cmd,answer:{amount:'5432.10',people:30}}
-  await assert.rejects(other.center(go))
+  const cmd={kind:'control',id:state.id,versionNo:state.versionNo,actionCode:20} as const
+  await assert.rejects(center(cmd),{code:Reason.InvalidField})
+  // 不能补错字段，也不能在补交时改写原消息已有的人数或金额。
+  for(const candidate of Object.values(clarifyCases)) if(candidate!==scenario)
+    await assert.rejects(center({...cmd,answer:candidate.answer}),{code:Reason.InvalidField})
+  await assert.rejects(center({...cmd,answer:{amount:'0.012',people:30}}),{code:Reason.InvalidField})
+  const go={...cmd,answer:scenario.answer}
+  await assert.rejects(other.center(go),{code:Reason.NotFound})
+  assert.deepEqual((await row()).monitor?.control,state)
   assert.equal((await Promise.allSettled([center(go),center(go)])).filter(r=>r.status==='fulfilled').length,1)
   assert.equal((await row()).monitor?.control?.stateCode,10)
   if(changed) input.text+='，新要求'
@@ -222,14 +242,26 @@ async function clarify({store,binding,center}:Account,other:Account,changed:bool
   else {
     assert.equal((await read())?.reply,draft)
     assert.ok(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)))
+    const result=await row()
+    assert.equal(result.stageCode,RunStage.Delivered)
+    assert.equal(result.monitor?.control,null)
+    assert.deepEqual(result.calls.map(c=>c.status),[20,20])
+    await assert.rejects(center(go),{code:Reason.StaleVersion})
+    await restart().tick()
+    assert.equal(calls,2)
   }
-  console.log('PASS 同一任务补齐并发提交、字段隔离、原文校验，修改原文',changed)
+  console.log('PASS 同一任务补齐、并发提交、字段隔离、原文校验与交付防重',code,'修改原文',changed)
 }
 
 try {
   const [one,two]=await Promise.all([account(a),account(b)])
-  await clarify(one,two,false)
-  await clarify(two,one,true)
+  await clarify(one,two,'complete')
+  await clarify(one,two,490)
+  await clarify(two,one,490,true)
+  await clarify(one,two,470)
+  await clarify(two,one,480)
+  await clarify(two,one,470,true)
+  await clarify(one,two,480,true)
   await exercise(one,two,'deliver')
   await exercise(two,one,'cancel')
   await exercise(one,two,'cancelSending')
