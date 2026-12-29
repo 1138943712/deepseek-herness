@@ -1,3 +1,4 @@
+import { factFeedback } from './branch-repair.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { fields,positive } from '../../packages/contracts/memory.ts'
 import type { AgentPolicy } from '../../packages/contracts/agent-settings.ts'
@@ -23,6 +24,7 @@ export interface Flow {
   changed?:number
 }
 export const feedback={
+  ...factFeedback,
   name:'核实并逐字保留指定名称，避免扩写。',
   budget:'重新核对各笔金额及合计和预算上限。',
   length:'请重新核对篇幅，按原话字数要求撰写。',
@@ -97,7 +99,9 @@ export function replay(initial:WorkGraph|'dynamic',entries:readonly unknown[],co
       if(!fields(entry,['redo','issue']) || !Array.isArray(entry.redo) || typeof entry.issue!=='string' ||
         !Object.hasOwn(feedback,entry.issue) || ++flow.replans>limits.maxReplans) return
       const reset=affected(flow.graph,entry.redo)
-      if(entry.issue==='branch' ? !dynamic || !reset.length : entry.redo.length) return
+      if(Object.hasOwn(factFeedback,entry.issue)) {
+        if(!flow.measure || entry.redo.length && !reset.length) return
+      } else if(entry.issue==='branch' ? !dynamic || !reset.length : entry.redo.length) return
       flow.feedback=entry.issue
       flow.revised=reset
       for(const id of reset) flow.receipts[id-1]=0

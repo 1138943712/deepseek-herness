@@ -1,3 +1,5 @@
+import { factIssue,factTitle } from './branch-facts.ts'
+import { checkDelivery } from './team-numbers.ts'
 import { handoff,type Handoff } from './branch-delivery.ts'
 import { composition } from './team-composition.ts'
 import { usageOf } from './chat-meter.ts'
@@ -133,6 +135,15 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   // 编号中已含每条原文，无需再传未编号的副本。保留完整原话以核对断句与上下文。
   const {guidance,material}=composition(question,draft)
   const transfer=handoff(extra)
+  const evidence=extra?.evidence
+  const issue=evidence && factIssue(evidence,draft)
+  if(evidence?.kind==='expense') {
+    // 工具已提供本轮整份账目，复核员和最终交付使用相同口径，不把复述的分项再加一次。
+    const local=checkDelivery(question,original,draft,evidence.items.map(item=>item.label))
+    if(local.length) material.localCheck=local
+    else delete material.localCheck
+  }
+  if(issue) material.localCheck=[...(material.localCheck??[]),factTitle(issue)+'与正文不符，请按证据修正。']
   const content=JSON.stringify({question,names:original.names,numbered,draft,...material,...transfer.data})
   const prompt='facts' in material?combinedInstructions:instructions
   const redirect=replan?'\n若某些条款需要原分工重新论证，不能直接修正，改为只返回 {"redo":[1]}。数组填需重做的原条款编号，不得重复。缺少用户信息仍须澄清。':''

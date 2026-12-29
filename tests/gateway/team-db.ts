@@ -879,9 +879,12 @@ async function metered(a:Account,b:Account) {
 async function measuredBranches(owner:Account,other:Account) {
   const question='请自主规划青禾书社读书会方案，参与人数12人，每人餐费38元，场地费200元，总预算700元，先核算总费用和结余，再根据预算安排签到流程，最后列出雨天预案。'
   const {store,binding}=owner
-  for(const mode of ['low','normal','repeatCap','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge']) {
+  for(const mode of ['low','normal','repeatCap','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge',
+    'forcedMerge','branchConflict','branchRestart','branchLimited','dedup']) {
+    const localized=mode.startsWith('branch')
+    const merge=mode==='merge' || mode==='forcedMerge'
     const job=await setup(owner,question,false,{sessionId:randomUUID(),eventId:randomUUID(),
-      maxSteps:mode==='low'?4:['amend','merge'].includes(mode)?10:8})
+      maxSteps:mode==='low'?4:localized?mode==='branchLimited'?10:11:mode==='amend' || merge?10:8})
     const calls:string[]=[]
     let people=12
     const request:typeof fetch=async(_,init)=>{
@@ -891,7 +894,7 @@ async function measuredBranches(owner:Account,other:Account) {
       if(data.limit) {
         calls.push('plan')
         assert.ok(data.limit>=3 && data.limit<=5)
-        return envelope({groups:[[1,2,3,4,5,6],[7],[8]],after:[[],['T1'],[]]})
+        return envelope({groups:[[1,2,3,4,5,6],[7],[8]],after:[[],localized?['T1','T3']:['T1'],[]]})
       }
       const changed=people===18
       const total=changed?'884':'656',balance=changed?'-184':'44'
@@ -917,6 +920,8 @@ async function measuredBranches(owner:Account,other:Account) {
         assert.equal(data.evidence,undefined)
         assert.deepEqual(data.inputs,[])
         assert.doesNotMatch(body.messages[1].content,/青禾书社|预算|签到|measure/u)
+        if(localized && calls.filter(c=>c==='rain').length===1) return reply('雨天按十八人准备签到贴')
+        if(localized) assert.match(body.messages[0].content,/参与人数有误/u)
         return reply('雨天转室内')
       }
       assert.equal(data.evidence.total,total)
@@ -932,22 +937,31 @@ async function measuredBranches(owner:Account,other:Account) {
         return reply(part)
       }
       assert.equal(body.messages.length,2)
+      const rain=localized && calls.filter(c=>c==='rain').length===1?'雨天按十八人准备签到贴':'雨天转室内'
       if(data.id===2) {
         calls.push('sign')
-        assert.deepEqual(data.inputs,[{id:1,draft:part}])
+        assert.deepEqual(data.inputs,[{id:1,draft:part},...localized?[{id:3,draft:rain}]:[]])
         if(mode==='retry' && calls.filter(c=>c==='sign').length===1) return serviceFailure()
         return reply('入口签到')
       }
       assert.equal(data.question,current)
       if(data.parts) {
         calls.push('edit')
-        assert.deepEqual(data.parts,[part,'入口签到','雨天转室内'])
+        assert.deepEqual(data.parts,[part,'入口签到',rain])
+        if(localized && calls.filter(c=>c==='edit').length===1) return reply(text+'参与人数共18人。')
+        if(mode==='dedup') return reply(text+'\n\n餐费 38 元 × 12 人 = 456 元、场地费 200 元。\n按 12 人核算，合计 656 元，预算 700 元，结余 44 元。')
         if(mode==='repeatCap') return reply(text+'总预算为700元，按计划签到。')
-        if(mode==='merge' && calls.filter(c=>c==='edit').length===1) return reply(text+'合计 999 元')
+        if(merge && calls.filter(c=>c==='edit').length===1) return reply(text+'合计 999 元')
         return reply(text)
       }
       calls.push('review')
       assert.ok(data.draft)
+      if(mode==='dedup') assert.equal(data.draft,text)
+      if(calls.filter(c=>c==='review').length===1) {
+        if(merge) assert.deepEqual(data.localCheck,['核算结果中的合计与正文不符，请按证据修正。'])
+        if(localized) assert.deepEqual(data.localCheck,['原话中的参与人数与正文不符，请按证据修正。'])
+        if(mode==='forcedMerge') return envelope({redo:[1,8]})
+      }
       return checked('pass',8)
     }
     const first=job.worker(request)
@@ -986,15 +1000,31 @@ async function measuredBranches(owner:Account,other:Account) {
         assert.deepEqual(await saved(owner),[])
         continue
       }
+    } else if(mode==='branchRestart') {
+      await assert.rejects(first.run(job.turn,event=>{
+        if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===100) throw Error('模拟定位问题分工后退出')
+      }),/模拟定位问题分工后退出/u)
+      await job.expire()
+      await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
     } else await first.run(job.turn)
     const answer=(await job.read())?.reply
     assert.ok(answer,mode)
-    if(mode==='low' || mode==='exhausted') {
+    if(mode==='branchLimited') {
+      assert.match(answer,/参与人数/u)
+      assert.doesNotMatch(answer,/18人|十八人/u)
+      assert.deepEqual(calls,['plan','tool','cost','rain','sign','edit','review'])
+    } else if(mode==='low' || mode==='exhausted') {
       assert.match(answer,/上限不足|剩余步骤不足/u)
       assert.deepEqual(calls,amend?['plan','tool','cost','rain']:[])
     } else {
       assert.match(answer,amend?/合计 884 元，预算 700 元，超支 184 元/u:/合计 656 元，预算 700 元，结余 44 元/u)
       assert.doesNotMatch(answer,/655 元|999 元/u)
+      if(localized) {
+        assert.doesNotMatch(answer,/18人|十八人/u)
+        assert.deepEqual((await job.read())?.progress.flatMap(event=>
+          event.kindCode===50 && event.operationCode===370?[event.groupNo]:[]),[1,2,3,2,3])
+      }
+      if(mode==='dedup') assert.equal(answer.split('合计 656 元').length,2)
       if(amend) {
         assert.doesNotMatch(answer,/656 元|12 人|44 元/u)
         assert.deepEqual((await job.read())?.progress.flatMap(event=>
@@ -1002,7 +1032,7 @@ async function measuredBranches(owner:Account,other:Account) {
       }
       assert.deepEqual(calls,['plan','tool',...mode==='decisionRetry'?['tool']:[],'cost','rain',
         ...amend?['tool','cost']:mode==='correction'?['cost']:[],'sign',...mode==='retry'?['sign']:[],
-        'edit','review',...mode==='merge'?['edit','review']:[]],mode)
+        'edit','review',...merge?['edit','review']:localized?['rain','sign','edit','review']:[]],mode)
       const expected=calls.map(name=>[name==='plan'?34:name==='edit'?28:name==='review'?30:26,20])
       if(mode==='retry') expected[4][1]=30
       if(mode==='decisionRetry') expected[1][1]=30
@@ -1022,7 +1052,7 @@ async function measuredBranches(owner:Account,other:Account) {
       assert.equal(work?.question,question)
     }
   }
-  console.info('PASS 原生工具驱动三项分工，工具与分支失败补做、密文隔离、证据恢复、人数修订、超支和超限兜底')
+  console.info('PASS 原生工具驱动三项分工，工具与分支失败补做、密文隔离、证据恢复、人数修订、超支和超限兜底、合稿去重、错误分工定位及重启后局部修订')
 }
 
 

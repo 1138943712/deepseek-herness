@@ -10,6 +10,7 @@ import { assignmentSteps,editor,nextWave,planner,replay,requiredSteps,restoreFlo
   type Entry, type Flow } from './team-flow.ts'
 import { affected,planEvent,type WorkGraph } from './team-graph.ts'
 import { branchInput } from './branch-input.ts'
+import { factRepair,withoutLedger } from './branch-repair.ts'
 import { deliverChecked } from './branch-delivery.ts'
 import { chooseMeasure } from './branch-choice.ts'
 import { measureEvent,measures,verifyReceipt,type BranchReceipt } from './branch-proof.ts'
@@ -134,7 +135,7 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
           ...receipt && related.includes(id)?{evidence:receipt.evidence}:{},
           ...measure?.group===id?{receipt}:{},
           canDefer:dynamic && !flow.retry && spare()>0 && replan && inputs.length<graph.groups.length-1,
-          fix:flow.retry===id,redo:flow.revised.includes(id)})
+          fix:flow.retry===id,redo:flow.revised.includes(id),issue:flow.feedback})
         return {template:writer,operation:assignmentSteps[id-1],branch:branch(flow,id),
           run:(options:Parameters<typeof draftBranch>[0])=>draftBranch(options,own,config())}
       }))
@@ -186,19 +187,27 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
       continue
     }
 
-    const draft=await restore(flow.draft,editor,merged)
-    if(!validBrief(draft,key,12000)) throw new UnverifiedTask()
+    const mergedText=await restore(flow.draft,editor,merged)
+    if(!validBrief(mergedText,key,12000)) throw new UnverifiedTask()
+    const evidence=receipt?.evidence
+    const draft=withoutLedger(mergedText,evidence)
+    // 批次登记前读取本人的受控分工稿，不把材料交给无关分支，不在提交事务内再开启读事务。
+    const originals=evidence && replan?await Promise.all(receipts.map((_,i)=>load(flow,i+1))):undefined
     const answer=await batch<QualityDecision|ReplanDecision>(previous,[{template:reviewer,operation:260,
       run:o=>checkBrief(o,question,constraints,draft,dynamic && replan && spare()>=3,extra)}],async([result],db,[reviewStep])=>{
+      const candidate=result.action==='replan'?draft:withoutLedger(result.answer,evidence)
       const outcome=result.action==='replan'?undefined:result.action==='clarify'?
-        {reason:'clarify' as const,answer:result.answer}:deliverChecked(question,constraints,result.answer,receipt?.evidence)
+        {reason:'clarify' as const,answer:result.answer}:deliverChecked(question,constraints,candidate,evidence)
       if(result.action==='replan' || outcome?.reason && outcome.reason!=='clarify') {
-        const entry:Entry=result.action==='replan'?{redo:result.redo,issue:'branch'}:
-          {redo:[],issue:outcome?.reason??'other'}
-        if(replay(initial,[...entries,entry],count,limits())) {
+        const local=originals && evidence?factRepair(evidence,candidate,graph,originals):undefined
+        const entry:Entry=local??(result.action==='replan'?{redo:result.redo,issue:'branch'}:
+          {redo:[],issue:outcome?.reason??'other'})
+        const next=replay(initial,[...entries,entry],count,limits())
+        if(next) {
           entries.push(entry)
           await recordAgentStep(db,eventKey,reviewStep,'replan')
-          return {...checkpoint(),events:[taskEvent(100)]}
+          const revised=local?next.revised.map(id=>planEvent(graph,constraints.clauses,id)):[]
+          return {...checkpoint(),events:[taskEvent(100),...revised]}
         }
       }
       if(!outcome || outcome.reason) {
@@ -207,7 +216,7 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
           events:[taskEvent(290)]}
       }
       if(lease.amendment) turn.project={...turn.project,brief:question}
-      const changed=result.action==='repair' || flow.replans>0 || flow.corrections>0 || !!flow.changed
+      const changed=result.action==='repair' || draft!==mergedText || flow.replans>0 || flow.corrections>0 || !!flow.changed
       await recordAgentStep(db,eventKey,reviewStep,changed?'quality_repair':'quality_pass')
       return {answer:outcome.answer,events:[taskEvent(changed?280:270)]}
     },0)
