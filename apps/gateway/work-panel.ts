@@ -254,6 +254,11 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       select.setAttribute('aria-label','继续方式')
       select.add(new Option('按原计划继续',''))
       if(canAmend) {
+        if(state.revisionCost) {
+          const {minimum,limit}=state.revisionCost
+          bar.append(el('small','修改人数后，含已执行步骤至少需要 '+minimum+' 步，本任务上限 '+limit+' 步。'+
+            (state.canChangePeople?'':'步数不足，可按原方案继续。')))
+        }
         if(state.canChangePeople) select.add(new Option('修改人数，预算不变','people'))
         for(const item of labels.options) select.add(new Option('合稿时'+item,item))
         people.setAttribute('aria-label','新人数')

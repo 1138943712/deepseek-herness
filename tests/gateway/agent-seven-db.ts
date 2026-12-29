@@ -417,9 +417,15 @@ function controls(a:Account,b:Account) {
       if(mode==='合稿后拒绝') {
         assert.equal(control.canAmend,false)
         await assert.rejects(a.center(command(control,20,lessonOptions[1])),{code:40902})
+      } else if(mode==='修订超限') {
+        assert.ok(control.canAmend && control.canChangePeople===false)
+        assert.deepEqual(control.revisionCost,{minimum:9,limit:8})
+        await assert.rejects(a.center(command(control,20,'人数改成9人，预算不变')),{code:40902})
+        assert.deepEqual((await j.timeline()).monitor?.control,control)
+        assert.deepEqual(j.roles,before)
       } else assert.ok(control.canAmend && control.canChangePeople)
       if(mode==='越权操作') await assert.rejects(b.center(command(control,20)),{code:40401})
-      const revise=mode==='修改人数'||mode==='修订超限'
+      const revise=mode==='修改人数'
       const change=revise?'人数改成9人，预算不变':mode==='补充排版'?lessonOptions[0]:undefined
       const go=command(control,20,change)
       if(mode==='重复领取') {
@@ -438,9 +444,6 @@ function controls(a:Account,b:Account) {
       if(stop) {
         assert.deepEqual(j.roles,before)
         assert.equal(summary.stageCode,stop)
-      } else if(mode==='修订超限') {
-        assert.match(answer,/剩余步骤不足/u)
-        assert.deepEqual(j.roles,before)
       } else if(mode==='修改人数') {
         assert.deepEqual(j.roles,[...flow.slice(0,4),'tool','draft1',...flow.slice(4)])
         assert.match(answer,/合计 151 元，预算 130 元，超支 21 元/u)

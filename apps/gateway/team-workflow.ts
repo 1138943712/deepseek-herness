@@ -48,8 +48,12 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
   } else if(dynamic) {
     await batch<WorkGraph>([],[{template:planner,operation:10,run:o=>planWriting(o,constraints.clauses,Math.min(5,count,limits().maxSteps-3-reserved),offered?.clause)}],
       async([plan],db,steps)=>{
-        const editable=offered?.kind==='expense' && offered.people>0 &&
-          !!reviseBrief(question,{kind:'change',changes:[{slot:'人数',amount:String(offered.people),unit:'人'}]})
+        const probe=offered?.kind==='expense' && offered.people>0 &&
+          reviseBrief(question,{kind:'change',changes:[{slot:'人数',amount:offered.people===1?'2':'1',unit:'人'}]})
+        const clauses=probe?briefConstraints(probe).clauses:[]
+        const changed=clauses.flatMap((part,i)=>part!==constraints.clauses[i]?[i+1]:[])
+        const editable=clauses.length===count && changed.length===1
+        if(editable) lease.peopleClause=changed[0]
         entries.push({plan,...offered?{measure:offered.clause}:{},...editable?{people:true}:{}})
         await recordAgentStep(db,eventKey,steps[0],'auto_team')
         return {...checkpoint(),events:plan.groups.map((_,i)=>planEvent(plan,constraints.clauses,i+1))}

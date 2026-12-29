@@ -1,3 +1,4 @@
+import { replay,requiredSteps } from './team-flow.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { cappedPolicy,allocateSteps } from './task-limits.ts'
 import { isAttempts,positions,type Attempt } from './team-attempts.ts'
@@ -40,6 +41,7 @@ export interface AgentLease {
   attempts?:Attempt[]
   amendment?:string
   answerInputs?:Clarification
+  peopleClause?:number
   supportsAmendment?:boolean
   paused?:boolean
   focusKey?:string
@@ -65,6 +67,7 @@ export async function settleRunStop(db:PoolClient,turn:Turn,step:number,signal:A
 interface Data {
   attempts?:Attempt[]
   answerInputs?:Clarification
+  peopleClause?:number
   supportsAmendment?:boolean
   control?:{amendment:string}
   anchor?:string|null
@@ -83,6 +86,7 @@ function isData(raw:unknown): raw is Data {
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
   if(raw.answerInputs!==undefined && (raw.recoveryVersion!==3 || !validInputs(raw.answerInputs))) return false
   if(raw.attempts!==undefined && (raw.recoveryVersion!==3 || !isAttempts(raw.attempts))) return false
+  if(raw.peopleClause!==undefined && (!positive(raw.peopleClause) || raw.peopleClause>20 || !raw.supportsAmendment)) return false
   if(raw.supportsAmendment!==undefined && (raw.supportsAmendment!==true || raw.recoveryVersion!==3)) return false
   if(raw.control!==undefined && (!raw.supportsAmendment || !fields(raw.control,['amendment']) ||
     !isAmendment(raw.control.amendment))) return false
@@ -204,15 +208,25 @@ function editable(binding:Binding,row:ControlSource) {
     return
   const layout=positions({step:row.step_no,attempts:data.attempts})
   if(!layout || layout.pending) return
-  const first=Array.isArray(data.checkpoint.entries)?data.checkpoint.entries[0]:undefined
-  return {cipher,data,canChangePeople:record(first) && positive(first.measure) && first.people===true}
+  const {entries,index}=data.checkpoint
+  const first=Array.isArray(entries)?entries[0]:undefined
+  const base={cipher,data,canChangePeople:false}
+  if(!data.policy || !data.peopleClause || !record(first) || !positive(first.measure) || first.people!==true ||
+    !Array.isArray(entries) || !record(index) || !Array.isArray(index.clauses)) return base
+  // 用实际依赖重放一次假设的修改。仅计算最少总步数，不创建调用、不改动当前断点。
+  const projected=replay('dynamic',[...entries,{changed:data.peopleClause}],index.clauses.length,
+    {...data.policy,maxSteps:64})
+  if(!projected || projected.previous.length+1!==layout.step) return base
+  const minimum=requiredSteps(projected)+layout.extra,limit=data.policy.maxSteps
+  return {...base,canChangePeople:minimum<=limit,revisionCost:{minimum,limit}}
 }
 
 /** 旧版分工没有主动声明修订能力，不允许把修改指令交给会忽略它的执行器。 */
 export function changesAllowed(binding:Binding,row:ControlSource) {
   try {
     const enabled=editable(binding,row)
-    return {canAmend:!!enabled,canChangePeople:!!enabled?.canChangePeople}
+    return {canAmend:!!enabled,canChangePeople:!!enabled?.canChangePeople,
+      ...enabled && 'revisionCost' in enabled?{revisionCost:enabled.revisionCost}:{}}
   } catch {return {canAmend:false,canChangePeople:false}}
 }
 
@@ -284,6 +298,7 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const data:Data={attempts:out.attempts??lease.attempts,anchor:turn.anchor,sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(lease.answerInputs) data.answerInputs=lease.answerInputs
   if(lease.supportsAmendment) data.supportsAmendment=true
+  if(lease.peopleClause) data.peopleClause=lease.peopleClause
   if(lease.amendment) data.control={amendment:lease.amendment}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
@@ -627,7 +642,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         !!data.control!==row.progress.some(e=>e.kindCode===50 && e.operationCode===420)) throw new UnverifiedTask()
       const lease:AgentLease={marker,inputHash:row.input_hash,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
         checkpoint:data.checkpoint,attempts:data.attempts,focusKey:data.focusKey,
-        answerInputs:data.answerInputs,amendment:data.control?.amendment,supportsAmendment:data.supportsAmendment}
+        peopleClause:data.peopleClause,answerInputs:data.answerInputs,amendment:data.control?.amendment,supportsAmendment:data.supportsAmendment}
       const layout=positions(lease)
       if(!layout || layout.pending && (layout.pending.until>Date.now()+30000 || !data.policy || step+layout.pending.failed.length-1>data.policy.maxSteps)) throw new UnverifiedTask()
       if(layout.pending) {

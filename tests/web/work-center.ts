@@ -81,7 +81,7 @@ try {
               {groupNo:1,titleCode:20,after:[],phaseCode:20},
               {groupNo:2,titleCode:30,after:[1],phaseCode:null},
             ],control:{id:cursor,versionNo,stateCode:controlState,canPause:controlState===10,
-              canAmend:controlState===30,canChangePeople:controlState===30,until:'2026-12-31T00:00:00.000Z'}}}
+              canAmend:controlState===30,canChangePeople:controlState===30,...controlState===30?{revisionCost:{minimum:9,limit:10}}:{},until:'2026-12-31T00:00:00.000Z'}}}
           if(clarify && item.monitor?.control) {
             item.monitor.control={id:cursor,versionNo,stateCode:30,canPause:false,canAmend:false,waitCode:490,until:'2026-12-31T00:00:00.000Z'}
             item.stageCode=10
@@ -217,6 +217,7 @@ try {
   await expectText('暂停中')
   await expectText('已暂停')
   await page.setViewportSize({width:320,height:700})
+  await expectText(/至少需要 9 步，本任务上限 10 步/u)
   await panel.getByLabel('继续方式').selectOption('people')
   await button('补充并继续').click()
   await panel.getByText(/请填写 1 至 99999/u).waitFor()

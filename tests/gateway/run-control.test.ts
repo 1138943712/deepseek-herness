@@ -85,3 +85,16 @@ test('断线恢复只读出暂停信息，工作区不能把提示误认成正�
   assert.ok(view.waiting)
   assert.match(view.text,/任务中心/u)
 })
+
+test('修改人数只能在最低总步数不超过本任务上限时开放，内外判定必须一致',()=>{
+  const control={...monitor.control!,canAmend:true}
+  for(const [minimum,limit] of [[9,8],[9,9],[8,10],[33,32]]) {
+    const canChangePeople=minimum<=limit
+    const state={...control,canChangePeople,revisionCost:{minimum,limit}}
+    assert.ok(isTimeline(timeline({...monitor,control:state})))
+    assert.ok(!isTimeline(timeline({...monitor,control:{...state,canChangePeople:!canChangePeople}})))
+  }
+  for(const revisionCost of [{minimum:9,limit:33},{minimum:0,limit:8},{minimum:7.5,limit:9},
+    {minimum:1,limit:5,note:'private'}])
+    assert.ok(!isTimeline(timeline({...monitor,control:{...control,revisionCost,canChangePeople:true}})))
+})

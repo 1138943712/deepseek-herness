@@ -27,6 +27,7 @@ export type RunControl={
   canPause:boolean
   canAmend:boolean
   canChangePeople?:boolean
+  revisionCost?:{minimum:number;limit:number}
   waitCode?:470|480|490|500
   until:string
 }
@@ -68,6 +69,12 @@ export function isRunMonitor(value:unknown):value is RunMonitor {
     if(![470,480,490,500].some(n=>n===c.waitCode) || !('stateCode' in c) || c.stateCode!==30 ||
       !('canAmend' in c) || c.canAmend!==false) return false
     keys.push('waitCode')
+  }
+  if(c && typeof c==='object' && 'revisionCost' in c) {
+    const v=c.revisionCost
+    if(!fields(v,['minimum','limit']) || !positive(v.minimum) || v.minimum>64 || !positive(v.limit) || v.limit>32 ||
+      !('canChangePeople' in c) || !('canAmend' in c) || !c.canAmend || c.canChangePeople!==(v.minimum<=v.limit)) return false
+    keys.push('revisionCost')
   }
   return (fields(c,keys) || fields(c,[...keys,'canChangePeople']) && typeof c.canChangePeople==='boolean' &&
     (!c.canChangePeople || c.canAmend===true)) &&

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { readWork } from '../../apps/gateway/work-records.ts'
+import { runCenter } from '../../apps/gateway/work-center.ts'
+import { isTimeline } from '../../packages/contracts/work-center.ts'
 import { pausedChat } from '../../packages/contracts/run-control.ts'
 import { controlRun,runCursorSql } from '../../apps/gateway/run-control.ts'
 import { closeRun,createRun,dispatch,readReceipt,recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
@@ -974,23 +976,34 @@ async function measuredBranches(owner:Account,other:Account) {
       assert.deepEqual(await job.usage(),[[34,20],[26,30]])
       continue
     }
-    const amend=mode==='amend' || mode==='exhausted'
-    if(amend || mode==='restart' || mode==='stale') {
+    const amend=mode==='amend',pause=amend || mode==='exhausted'
+    if(pause || mode==='restart' || mode==='stale') {
       await assert.rejects(first.run(job.turn,event=>{
-        if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===(amend?310:30)) throw Error('模拟核算完成后退出')
+        if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===(pause?310:30)) throw Error('模拟核算完成后退出')
       }),/模拟核算完成后退出/u)
       const saved=({store,binding}:Account)=>store.transaction(binding,async db=>
         (await db.query(`SELECT step_no,position(convert_to('measure12','UTF8') in ciphertext)=0 AS sealed
           FROM app.agent_branch WHERE event_key=$1 ORDER BY step_no`,[job.eventKey])).rows.map(row=>[row.step_no,row.sealed]))
       assert.deepEqual(await saved(other),[])
-      assert.deepEqual(await saved(owner),amend?[[2,true],[3,true],[4,true]]:[[2,true]])
-      if(amend) {
-        people=18
+      assert.deepEqual(await saved(owner),pause?[[2,true],[3,true],[4,true]]:[[2,true]])
+      if(pause) {
+        if(amend) people=18
         const id=await store.transaction(binding,async db=>(await db.query('SELECT '+runCursorSql+
           ' AS id FROM app.agent_run r WHERE r.event_key=$1',[job.eventKey])).rows[0].id)
         await store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:1,actionCode:10}))
-        await store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{
-          id,versionNo:2,actionCode:20,amendment:'人数改成18人，预算不变'}))
+        const preview=()=>store.transaction(binding,db=>runCenter(db,binding,randomUUID(),{kind:'timeline',cursor:null,monitor:true}))
+        const snapshot=await preview()
+        assert.ok(isTimeline(snapshot))
+        const control=snapshot.list.find(r=>r.monitor?.control?.id===id)?.monitor?.control
+        assert.equal(control?.canChangePeople,amend)
+        assert.deepEqual(control.revisionCost,{minimum:9,limit:amend?10:8})
+        const resume=(change:boolean)=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{
+          id,versionNo:2,actionCode:20,...change?{amendment:'人数改成18人，预算不变'}:{}}))
+        if(!amend) {
+          await assert.rejects(resume(true))
+          assert.deepEqual(await preview(),snapshot)
+        }
+        await resume(amend)
       }
       if(mode==='stale') job.input.text=question.replace('12人','18人')
       await job.expire()
@@ -1014,7 +1027,7 @@ async function measuredBranches(owner:Account,other:Account) {
       assert.match(answer,/参与人数/u)
       assert.doesNotMatch(answer,/18人|十八人/u)
       assert.deepEqual(calls,['plan','tool','cost','rain','sign','edit','review'])
-    } else if(mode==='low' || mode==='exhausted') {
+    } else if(mode==='low') {
       assert.match(answer,/上限不足|剩余步骤不足/u)
       assert.deepEqual(calls,amend?['plan','tool','cost','rain']:[])
     } else {
