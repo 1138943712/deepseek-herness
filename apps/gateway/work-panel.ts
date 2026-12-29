@@ -289,14 +289,24 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     },'warn'))
     card.append(bar)
   }
+  // 仅在本页轮询期间复用未变化的卡片。账号切换、主动导航和写操作都会先清空内容。
+  const cardRows=new WeakMap<HTMLElement,{id?:string;snapshot:string}>()
   function renderRuns(data:Timeline) {
-    content.append(el('p','这里显示本人可恢复的文字任务。费用单位为人民币元，估价与实扣分别展示。','tip'))
-    if(!data.list.length) content.append(el('p','此页暂无任务。','tip'))
+    const previous=Array.from(content.querySelectorAll('article'))
+    const nodes:HTMLElement[]=[el('p','这里显示本人可恢复的文字任务。费用单位为人民币元，估价与实扣分别展示。','tip')]
+    if(!data.list.length) nodes.push(el('p','此页暂无任务。','tip'))
     for(const row of data.list) {
+      const snapshot=JSON.stringify(row)
+      const same=previous.findIndex(node=>cardRows.get(node)?.snapshot===snapshot)
+      if(same>=0) {
+        nodes.push(previous.splice(same,1)[0])
+        continue
+      }
       const card=el('article'),head=el('div','','row'),detail=el('details')
       const latest=row.operations.at(-1)
       const retried=row.operations.includes(labels.retry)
-      const delivered=retried && row.stageCode===40 && (row.workId || row.steps.some(s=>s.kind===270 || s.kind===280))
+      const verified=row.stageCode===40 && (row.workId || row.steps.some(s=>s.kind===270 || s.kind===280))
+      const delivered=retried && verified
       const control=row.monitor?.control
       const state=control?.waitCode===500?'等待文字额度':control?.waitCode?'等待补充信息':
         control?.stateCode===30?'已暂停':control?.stateCode===20?'暂停中':
@@ -308,9 +318,12 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       if(row.calls.length) card.append(el('small','工具调用 '+row.steps.filter(s=>s.kind===10 && s.tool!==null).length+
         ' 次 · 合计估价 '+amount(row.calls,'estimate')+' · 合计实扣 '+amount(row.calls,'cost')))
       drawBranches(card,row)
-      const issue=row.steps.findLast(s=>s.reason || (s.kind===90
-        ? !(delivered || latest===labels.retry && row.stageCode===10)
-        : [50,60,70,80,100,110,120,130,140,150].includes(s.kind)))
+      const issue=row.steps.findLast(s=>{
+        if(s.reason) return true
+        if(s.kind===120) return !verified && control?.waitCode!==500
+        if(s.kind===90) return !(delivered || latest===labels.retry && row.stageCode===10)
+        return [50,60,70,80,100,110,130,140,150].includes(s.kind)
+      })
       if(issue || row.stageCode>=50) card.append(el('p',issue?.reason?labels.reasons[issue.reason]??'待核实':
         issue?labels.steps[issue.kind]??'待核实':state,'warn'))
       else if(latest) card.append(el('p',latest,'muted'))
@@ -327,13 +340,25 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
           retried && row.steps.some(s=>s.step===call.step && s.kind===90)?'服务不可用，费用待核实':'待核实')+
         ' · 估价 '+(call.estimate??'未知')+' · 实扣 '+(call.cost??'未知'),'log'))
       if(row.stageCode===60) detail.append(el('p','结果未确认，系统不会自动重发。','warn'))
+      if(control) {
+        const prior=previous.find(node=>cardRows.get(node)?.id===control.id)
+        detail.open=!!prior?.querySelector('details[open]')
+      }
       card.append(detail)
-      content.append(card)
+      cardRows.set(card,{id:control?.id,snapshot})
+      nodes.push(card)
     }
     const bar=el('div','','actions')
     if(cursors.length>1) bar.append(button('上一页',()=>{cursors.pop();void show()}))
     if(data.nextCursor) bar.append(button('下一页',()=>{cursors.push(data.nextCursor!);void show()}))
-    content.append(bar)
+    nodes.push(bar)
+    // 列表按原消息顺序排列。先删除过期节点，再插入新节点，不摘下正在输入的表单。
+    const keep=new Set<Element>(nodes)
+    for(const node of Array.from(content.children)) if(!keep.has(node)) node.remove()
+    for(const [i,node] of nodes.entries()) {
+      const current=content.children.item(i)
+      if(node!==current) content.insertBefore(node,current)
+    }
   }
   async function show(id?:string,quiet=false,target?:Work) {
     if(writing || !panel.open) return
@@ -358,13 +383,11 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       }
       const data=await request(endpoint+path,{signal:cancel.signal})
       if(current!==epoch || !panel.open) return
-      if(quiet && (content.matches(':focus-within') || content.querySelector('details[open]'))) {
-        timer=window.setTimeout(()=>void show(undefined,true),2500)
-        return
-      }
       const top=content.scrollTop
-      content.replaceChildren()
-      notice.textContent=''
+      if(!quiet) {
+        content.replaceChildren()
+        notice.textContent=''
+      }
       if(id) renderWork(data as Work)
       else if(active==='versions') renderVersions(data as WorkPage)
       else if(active==='lessons') renderLessons(data as Lesson[])
@@ -372,8 +395,8 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
         const runs=data as Timeline
         renderRuns(runs)
         if(quiet) content.scrollTop=top
-        // 只轮询只读流水。出现待输入的暂停任务即停止，避免覆盖人员修改。
-        if(runs.list.some(r=>r.monitor?.control) && !runs.list.some(r=>r.monitor?.control?.stateCode===30))
+        // 只轮询只读流水。其他任务等待人工输入时，运行中的任务仍可更新到交付。
+        if(runs.list.some(r=>r.stageCode===30 || r.monitor?.control && r.monitor.control.stateCode!==30))
           timer=window.setTimeout(()=>void show(undefined,true),2500)
       }
     } catch {

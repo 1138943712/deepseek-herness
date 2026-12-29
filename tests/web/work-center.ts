@@ -25,7 +25,7 @@ const task:RunSummary={stageCode:40,resumed:true,workId:latestId,startedAt:now,
     progressText({kindCode:50,operationCode:270,phaseCode:20}),
   ],
   calls:[34,26,26,26,28,30].map((template,i)=>({step:i+1,template,status:i===2?30:20,estimate:i?'0.0000500000':null,cost:i?null:'0.000000'})),
-  steps:[{step:1,kind:160,tool:null,reason:null,ms:17},{step:3,kind:90,tool:null,reason:null,ms:11},
+  steps:[{step:1,kind:160,tool:null,reason:null,ms:17},{step:2,kind:120,tool:null,reason:null,ms:null},{step:3,kind:90,tool:null,reason:null,ms:11},
     {step:6,kind:270,tool:null,reason:null,ms:null}]}
 const empty:RunSummary={stageCode:40,resumed:false,workId:null,startedAt:now,calls:[],steps:[],operations:[]}
 const stopped:RunSummary={...empty,stageCode:60,steps:[{step:1,kind:70,tool:null,reason:null,ms:132}],
@@ -45,6 +45,7 @@ try {
   let projects=[latest,first]
   let conflict=false,delay=false
   let clarify=false,interactive=false,controlState:10|20|30=10,versionNo=1
+  let mixedReads=0
   const commands:number[]=[]
   const pending=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
   const token=()=>employee??'anonymous'
@@ -89,7 +90,12 @@ try {
             item.monitor.groups=[]
             item.calls=[]
           }
-          const result={list:[item],nextCursor:null,hasMore:false}
+          // 同一页首项仍在执行、次项等补充，刷新时一并插入新任务。
+          const live:RunSummary={...empty,stageCode:20,monitor:{groups:[],control:{
+            id:'b'.repeat(64),versionNo:1,stateCode:10,canPause:false,canAmend:false,until:'2026-12-31T00:00:00.000Z'}}}
+          if(clarify && ++mixedReads===3 && item.monitor?.control) item.monitor.control.versionNo=++versionNo
+          const list=!clarify?[item]:mixedReads===1?[live,item]:mixedReads===2?[live,task,item]:[empty,task,item]
+          const result={list,nextCursor:null,hasMore:false}
           assert.ok(isTimeline(result))
           if(controlState===20) controlState=30
           return ok(result)
@@ -230,7 +236,24 @@ try {
   await button('刷新').click()
   await expectText('等待补充信息')
   await panel.getByLabel('参与人数').fill('30')
-  await panel.getByLabel('总预算（元）').fill('555.101')
+  const waiting=content.locator('article').filter({hasText:'等待补充信息'})
+  await waiting.locator('summary').click()
+  const amountInput=panel.getByLabel('总预算（元）')
+  await amountInput.fill('555.101')
+  await amountInput.press('ArrowLeft')
+  await expectText('重试后已交付')
+  assert.equal(await waiting.locator('details[open]').count(),1)
+  assert.equal(await panel.getByLabel('参与人数').inputValue(),'30')
+  assert.equal(await amountInput.inputValue(),'555.101')
+  assert.deepEqual(await amountInput.evaluate(input=>[document.activeElement===input,(input as HTMLInputElement).selectionStart]),[true,6])
+  assert.equal(mixedReads,2)
+  // 另一窗口改变控制版本后，不得沿用上一个版本的输入，也不得自动提交。
+  await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('[aria-label="参与人数"]')?.value==='')
+  assert.equal(await amountInput.inputValue(),'')
+  assert.equal(mixedReads,3)
+  assert.deepEqual(commands,[10,20])
+  await panel.getByLabel('参与人数').fill('30')
+  await amountInput.fill('555.101')
   await button('补齐并继续').click()
   await panel.getByText(/总预算请填写/u).waitFor()
   assert.deepEqual(commands,[10,20])
@@ -346,5 +369,5 @@ try {
   await page.locator('#gate').waitFor()
   assert.equal(await content.textContent(),'')
   assert.deepEqual(errors,[])
-  console.info('PASS Chrome 任务中心。分工进度、暂停续作与取消、金额精度、指令复制、版本、经验、窄屏、换账号和迟到响应均通过。')
+  console.info('PASS Chrome 任务中心。多任务实时交付、输入焦点与版本失效、分工进度、暂停续作与取消、金额精度、指令复制、版本、经验、窄屏、换账号和迟到响应均通过。')
 } finally {await browser.close()}
