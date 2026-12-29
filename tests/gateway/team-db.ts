@@ -6,6 +6,7 @@ import { readWork } from '../../apps/gateway/work-records.ts'
 import { runCenter } from '../../apps/gateway/work-center.ts'
 import { isTimeline } from '../../packages/contracts/work-center.ts'
 import { pausedChat } from '../../packages/contracts/run-control.ts'
+import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { controlRun,runCursorSql } from '../../apps/gateway/run-control.ts'
 import { closeRun,createRun,dispatch,readReceipt,recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
 import { chatService,registerUsage,type Turn } from '../../apps/gateway/chat-service.ts'
@@ -1162,6 +1163,15 @@ async function budgetTests(a:Account,b:Account) {
           ' AS id FROM app.agent_run r WHERE marker=$1 AND stage_code=10',[job.marker])).rows[0].id)
         await job.worker(request).tick()
         const go=(versionNo:number)=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo,actionCode:20}))
+        // 另一账号模拟已积累 53 条有效进度的长任务，同一断点续作不能被长度保护误杀。
+        const long=owner===b
+        if(long) await store.transaction(binding,async db=>{
+          const {rows:[before]}=await db.query('SELECT progress FROM app.agent_run WHERE marker=$1 FOR UPDATE',[job.marker])
+          const earlier=Array.from({length:55-before.progress.length},(_,i)=>({
+            kindCode:50,operationCode:310,phaseCode:i%2?20:10,
+          }))
+          await db.query('UPDATE app.agent_run SET progress=$2::jsonb || progress WHERE marker=$1',[job.marker,JSON.stringify(earlier)])
+        })
         let maxLength=0
         for(let wait=1;wait<=budgetWaits;wait++) {
           const {rows:[state]}=await store.transaction(binding,db=>db.query(
@@ -1178,12 +1188,24 @@ async function budgetTests(a:Account,b:Account) {
           maxLength=Math.max(maxLength,state.progress.length)
           assert.equal((await job.usage()).length,2)
           if(wait>1) await assert.rejects(go(2))
+          if(long && wait===2) assert.equal(state.progress.length,55)
+          if(long && wait===3) {
+            // 再模拟入口已达长度保护的旧流水，已完成步骤仍可见。
+            const pair=[10,20].map(phaseCode=>({kindCode:50,operationCode:310,phaseCode}))
+            await store.transaction(binding,db=>db.query('UPDATE app.agent_run SET progress=$2::jsonb || progress WHERE marker=$1',
+              [job.marker,JSON.stringify(pair)]))
+          }
+          if(long && wait===4) {
+            assert.ok(state.progress.length<55)
+            assert.ok(state.progress.filter((e:ChatProgress)=>e.kindCode===50 && e.operationCode===310 && e.phaseCode===20).length>=24)
+          }
           if(wait===budgetWaits) break
           await go(wait*2)
           await assert.rejects(go(wait*2))
           await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
         }
-        assert.ok(maxLength<20)
+        if(long) assert.equal(maxLength,55)
+        else assert.ok(maxLength<20)
         console.log('PASS 额度不足连续等待',budgetWaits,'次，拒绝旧版本并保留两个成功分工，最长进度',maxLength)
         return
       }

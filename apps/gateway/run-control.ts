@@ -50,18 +50,6 @@ export function runMonitor(id:string,stage:number,progress:ChatProgress[],until:
     ...waitCode?{waitCode}:{},canAmend:!waitCode && stateCode===State.Paused && groups.length>0 && !merging && !amended && !refused}}
 }
 
-/** 只折叠连续的“额度不足、暂停、原样继续”，保留末次等待及之前所有真实执行步骤。 */
-function compactBudgetHistory(progress:ChatProgress[]) {
-  let start=progress.length-2
-  const at=(i:number,code:number)=>{
-    const e=progress[i]
-    return e?.kindCode===50 && e.operationCode===code && e.phaseCode===20
-  }
-  if(!at(start,500) || !at(start+1,400)) return progress
-  while(start>=3 && at(start-3,500) && at(start-2,400) && at(start-1,410)) start-=3
-  return [...progress.slice(0,start),...progress.slice(-2)]
-}
-
 interface ControlRow {
   marker:string; event_key:string; stage_code:number; memory_revision:string; config_version:number
   step_no:number; checkpoint:Buffer; progress:unknown; recover_until:Date; expired:boolean
@@ -114,14 +102,13 @@ export async function controlRun(db:PoolClient,binding:Binding,requestId:string,
     }
     const event:ChatProgress={kindCode:50,operationCode:pausing?400:amendment?420:410,phaseCode:20}
     // 待执行时立即撤销旧执行权，防止继续时旧进程与新领取者并发。已登记时不碰租约和执行权。
-    const progress=control.waitCode===500?compactBudgetHistory(row.progress):row.progress
-    const result=await db.query(`UPDATE app.agent_run SET progress=$4::jsonb,
+    const result=await db.query(`UPDATE app.agent_run SET progress=progress || $4::jsonb,
       checkpoint=coalesce($5::bytea,checkpoint),config_version=$8,changed_at=clock_timestamp(),
       execution_id=CASE WHEN stage_code=10 THEN gen_random_uuid() ELSE execution_id END,
       lease_until=CASE WHEN stage_code=20 THEN lease_until WHEN $6::boolean THEN recover_until ELSE clock_timestamp() END
       WHERE employee_id=$1 AND auth_version=$2 AND event_key=$3 AND stage_code=$7 AND recover_until>clock_timestamp()
         AND (stage_code=10 OR lease_until>clock_timestamp())`,
-      [...ids,JSON.stringify([...progress,event]),updated,pausing,row.stage_code,version])
+      [...ids,JSON.stringify([event]),updated,pausing,row.stage_code,version])
     if(result.rowCount!==1) throw new Rejected(Reason.StaleVersion)
   }
   await db.query('SELECT app.audit($1,$2,$3,$4,NULL)',[requestId,AuditAction.Reconcile,AuditOutcome.Success,row.marker])

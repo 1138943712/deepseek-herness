@@ -183,19 +183,48 @@ export function addInputs(binding:Binding,row:ControlSource,answer:Clarification
   return cipher.seal({...data,answerInputs:answer})
 }
 
+// 同一断点未经派发就再次遇到预算拒绝，先移除连续的等待和继续，再检查剩余容量。
+// 预算拒绝仍逐笔记录在 work_steps，控制版本使用该记录计算，不能复用旧指令。
+function beforeBudgetWait(progress:ChatProgress[]) {
+  let end=progress.length
+  const at=(index:number,code:number)=>{
+    const event=progress[index]
+    return event.kindCode===50 && event.phaseCode===20 && event.operationCode===code
+  }
+  while(end>=3 && at(end-3,500) && at(end-2,400) && at(end-1,410)) end-=3
+  const prior=progress.slice(0,end)
+  if(prior.length<55) return prior
+  // 较长的分工流水为后续合稿和终审预留空间。只省略已有对应结束记录的开始提示。
+  const finished=new Set<number>()
+  const omit=new Set<number>()
+  for(let i=prior.length-1;i>=0;i--) {
+    const e=prior[i]
+    if(e.kindCode!==50 || e.operationCode===370) continue
+    if(e.phaseCode!==10) finished.add(e.operationCode)
+    else if(finished.delete(e.operationCode)) omit.add(i)
+  }
+  return prior.filter((_,i)=>!omit.has(i))
+}
+
 /** 仅冻结尚未登记的下一步。等待不消耗模型时限，恢复有效期和已完成分支均保持不变。 */
 export async function waitAtCheckpoint(db:PoolClient,turn:Turn,operationCode:470|480|490|500,remaining:number) {
   const lease=turn.lease
   if(!lease || turn.recoveryVersion!==3 || !turn.policy || remaining<=0 || !await policyCurrent(db,turn) ||
     await activeRevision(db,turn.binding.employeeId)!==lease.revision) throw new UnverifiedTask()
   const events:ChatProgress[]=[{kindCode:50,operationCode,phaseCode:20},{kindCode:50,operationCode:400,phaseCode:20}]
-  const updated=await db.query(`UPDATE app.agent_run r SET execution_id=gen_random_uuid(),
-      progress=progress || $6::jsonb,lease_until=recover_until,budget_ms=least(budget_ms,$7),changed_at=clock_timestamp()
+  const ids=[turn.binding.employeeId,turn.eventKey,turn.binding.version,lease.owner,lease.step]
+  const {rows:[current]}=await db.query<{progress:unknown}>(`SELECT progress FROM app.agent_run
     WHERE employee_id=$1 AND event_key=$2 AND auth_version=$3 AND execution_id=$4 AND step_no=$5 AND stage_code=10
-      AND lease_until>clock_timestamp() AND recover_until>clock_timestamp() AND jsonb_array_length(progress)<55
+    FOR UPDATE`,ids)
+  if(!Array.isArray(current?.progress) || !current.progress.every(isChatProgress)) throw new UnverifiedTask()
+  const base=operationCode===500?beforeBudgetWait(current.progress):current.progress
+  if(base.length>=55) throw new UnverifiedTask()
+  const updated=await db.query(`UPDATE app.agent_run r SET execution_id=gen_random_uuid(),
+      progress=$6::jsonb,lease_until=recover_until,budget_ms=least(budget_ms,$7),changed_at=clock_timestamp()
+    WHERE employee_id=$1 AND event_key=$2 AND auth_version=$3 AND execution_id=$4 AND step_no=$5 AND stage_code=10
+      AND lease_until>clock_timestamp() AND recover_until>clock_timestamp()
       AND NOT EXISTS (SELECT FROM app.chat_usage u WHERE u.employee_id=r.employee_id AND u.event_key=r.event_key
-        AND u.step_no>=r.step_no)`,[turn.binding.employeeId,turn.eventKey,turn.binding.version,lease.owner,lease.step,
-          JSON.stringify(events),remaining])
+        AND u.step_no>=r.step_no)`,[...ids,JSON.stringify([...base,...events]),remaining])
   if(updated.rowCount!==1) throw new UnverifiedTask()
   return events
 }
