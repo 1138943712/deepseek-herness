@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readDeepSeek } from '../../apps/gateway/deepseek.ts'
-import { blockedChat, completeChat } from '../../apps/gateway/deepseek-chat.ts'
+import { blockedChat, completeChat, completeText } from '../../apps/gateway/deepseek-chat.ts'
 import { chooseImage, missingImage, selectImage } from '../../apps/gateway/image-intent.ts'
 import { toolRequest, type ToolContext } from '../../apps/gateway/chat-tools.ts'
 
@@ -12,6 +12,24 @@ const key = 'synthetic-chat-only'
 const signal = new AbortController().signal
 const fixture = { role:'assistant', content:'六只杯子', reasoning_content:'hidden' }
 const payload = { choices:[{ finish_reason:'stop', message:fixture }], usage:{ prompt_tokens:52, completion_tokens:4 } }
+
+test('质检可单次指定零温度，普通请求继续使用服务商默认值且不开工具',async()=>{
+  const bodies:Record<string,unknown>[]=[]
+  const request:typeof fetch=async(_,init)=>{
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json(payload)
+  }
+  const messages=[{role:'user',content:'核对商品外形'}]
+  const result=await completeText(key,messages,signal,request,true,256,{temperature:0})
+  assert.deepEqual(await completeText(key,messages,signal,request,true,256),result)
+  assert.equal(bodies.length,2)
+  const [review,normal]=bodies
+  assert.equal(Object.hasOwn(normal,'temperature'),false)
+  assert.equal(review.tool_choice,'none')
+  assert.equal(review.tools,undefined)
+  assert.deepEqual(review.response_format,{type:'json_object'})
+  assert.deepEqual(review,{...normal,temperature:0})
+})
 
 test('首轮只开放列表，禁止同批猜测详情或伪造参数，允许后续同批核对两个不同序号',async () => {
   const list = {id:'call_0',type:'function',function:{name:'list_recent_images',arguments:'{}'}}
@@ -22,6 +40,7 @@ test('首轮只开放列表，禁止同批猜测详情或伪造参数，允许�
   const reply = await completeChat(key,'查一下图片进度',[],[],signal,async (_,opts)=>{
     const body = JSON.parse(String(opts?.body))
     assert.equal(body.tool_choice,'auto')
+    assert.equal(Object.hasOwn(body,'temperature'),false)
     assert.deepEqual(body.tools.map((tool:{function:{name:string}})=>tool.function.name),
       ['list_recent_images'])
     return Response.json({...payload,choices:[{finish_reason:'tool_calls',message}]})
@@ -104,6 +123,7 @@ test('自动选工具前后都可直接回答，损坏的协议和查询后的�
 test('普通对话仍可回答和澄清，旧 JSON 意图不再有生图执行权', async () => {
   const route = (text: string, value: object) => completeChat(key,text,[],[],signal,async (_,opts)=>{
     const body = JSON.parse(String(opts?.body))
+    assert.equal(Object.hasOwn(body,'temperature'),false)
     assert.equal(body.response_format.type,'json_object')
     assert.equal(body.messages.at(-1).content,text)
     assert.equal(body.tool_choice,'none')

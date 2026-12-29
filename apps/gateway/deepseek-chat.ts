@@ -181,9 +181,11 @@ type ModelMessage = {
   role: string
   content: string | Array<{type:'text';text:string} | {type:'image_url';image_url:{url:string}}>
 }
+// 仅由后台按次选择低随机性采样，未指定时沿用服务商默认值。
+type TextOptions = { temperature?: 0 }
 export async function completeText(key: string, messages: ModelMessage[], signal: AbortSignal,
-  request: typeof fetch, json: boolean, maxTokens=4096): Promise<Usage & {content?:string}> {
-  return requestCompletion(key,messages,signal,request,json,maxTokens)
+  request: typeof fetch, json: boolean, maxTokens=4096, options?: TextOptions): Promise<Usage & {content?:string}> {
+  return requestCompletion(key,messages,signal,request,json,maxTokens,undefined,options)
 }
 
 // 已交给图片 Agent 的首步不能先查任务列表，查单回合也不授予出图能力。
@@ -193,7 +195,7 @@ function imageTurn(context?:Context) {
 }
 
 async function requestCompletion(key: string, messages: ModelMessage[], signal: AbortSignal,
-  request: typeof fetch, json: boolean, maxTokens: number, context?: Context
+  request: typeof fetch, json: boolean, maxTokens: number, context?: Context, options?: TextOptions
 ): Promise<Usage & {content?:string; tools?:ToolRequest; image?:ImageCall; clarifyBatch?:boolean}> {
   const trace = context?.messages
   // 图片由当前本人消息单独授权，只读策略的工具表并不包含图片动作。两种工具绝不混用。
@@ -203,7 +205,7 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
     chatTools(context.access,context.memory).filter(tool=>!context.policy || context.policy.tools[tool.function.name]) : []
   // 强制返回唯一的意图工具，模型仍须作出生成或澄清的选择。错误回执一律不提交。
   const batch=allowed.length===1 && (allowed[0]==='generate_image_batch' || allowed[0]===referenceTool)
-  const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs,batch)
+  const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs,batch,options)
   const {msg,reason}=response
   const result=usageOf(response)
   if(!msg) return result
@@ -227,7 +229,7 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
 /** 单个计量步骤，所有 Agent 模式共用超时、传输和协议校验。未核实的请求不得重发。 */
 export async function modelStep(key:string,messages:ModelMessage[],trace:ToolContext['messages']|undefined,
   tools:readonly object[],signal:AbortSignal,request:typeof fetch,json:boolean,maxTokens:number,timeoutMs=45000,
-  forceSingleTool=false
+  forceSingleTool=false, options?: TextOptions
 ):Promise<Usage & {msg?:Record<string,unknown>;reason?:unknown;failure?:'unavailable'}> {
   const result:Usage={inputTokens:null,outputTokens:null}
   if(!validKey(key)) return result
@@ -247,7 +249,7 @@ export async function modelStep(key:string,messages:ModelMessage[],trace:ToolCon
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     body: JSON.stringify({ model: chatModel, thinking: {type: 'disabled'},
       ...(tools.length ? { tools } : {}), tool_choice: toolChoice,
-      ...(forceSingleTool ? {temperature:0} : {}),
+      ...(forceSingleTool || options?.temperature===0 ? {temperature:0} : {}),
       ...(json && !tools.length ? {response_format:{type:'json_object'}} : {}),
       stream: false, max_tokens: maxTokens, messages: trace ? [...messages, ...trace] : messages }),
   })
