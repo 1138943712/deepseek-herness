@@ -151,11 +151,13 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
     }
     const list = el('div')
     list.dataset.imageRefs = ''
+    const hint = el('span')
+    hint.dataset.referenceHint = ''
     const status = el('span')
     status.setAttribute('role', 'status')
     const clear = button('清除提示', () => notice(''))
     clear.hidden = true
-    bar.append(list, input, add, ratio, status, clear)
+    bar.append(list, input, add, ratio, hint, status, clear)
     bar.addEventListener('mousedown', event => event.stopPropagation())
     card.prepend(bar)
     const refs: Ref[] = []
@@ -172,6 +174,10 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
     function render() {
       add.disabled = loading || sending || refs.length >= limit
       ratio.disabled = sending
+      hint.hidden = loading || sending || !refs.length
+      hint.textContent = refs.length === 1
+        ? '裂变默认出 2 张，可指定 1–5 张'
+        : '可说「每件商品各做一张场景图」或「合成一张组合图」'
       list.replaceChildren()
       refs.forEach((ref, index) => {
         const item = el('div')
@@ -212,7 +218,7 @@ export function mountImageComposer({ request, record, message }: ComposerPortal,
       render()
       try {
         await action()
-        if (!signal.aborted) notice('首张为主图')
+        if (!signal.aborted) notice('')
       } catch (error) {
         if (!signal.aborted) notice(message(error), true)
       } finally {

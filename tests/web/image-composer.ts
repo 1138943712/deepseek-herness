@@ -119,6 +119,8 @@ try {
   assert.deepEqual(await ratio.locator('option').evaluateAll(items => items.map(el => el.getAttribute('value'))), ['', ...Object.keys(aspectCodes)])
   await upload.setInputFiles(file)
   await refs.first().waitFor()
+  const hint = frame.locator('[data-reference-hint]')
+  assert.match(await hint.innerText(), /裂变默认出 2 张/u)
   for (const kind of ['paste', 'drop']) {
     await editor.evaluate((input, { type, base64 }) => {
       const transfer = new DataTransfer()
@@ -131,6 +133,7 @@ try {
     await refs.nth(kind === 'paste' ? 1 : 2).waitFor()
   }
   assert.equal(ids.length, 3)
+  assert.match(await hint.innerText(), /每件商品.*合成/u)
   assert.equal(await frame.locator('body').getAttribute('data-dragging'), null)
   assert.ok(await frame.getByRole('button', { name: '＋ 参考图' }).isDisabled())
   assert.ok(await frame.locator('[data-image-composer]').evaluate(el => el.scrollWidth <= el.clientWidth))
@@ -151,6 +154,7 @@ try {
   assert.equal(await sent.first().textContent(), '【2 张参考图 · 16:9】把主图配色改成图二')
   assert.equal(await refs.count(), 0)
   assert.equal(await ratio.inputValue(), '')
+  assert.ok(await hint.isHidden())
   await ratio.selectOption('1:1')
   await editor.focus()
   await page.keyboard.insertText('画一幅夜景')
