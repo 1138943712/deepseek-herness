@@ -73,7 +73,7 @@ function reconstruct(job:Job,extras:Extra[]) {
     referenceAssetIds:job.reference_asset_id?[job.reference_asset_id,...extras.map(row=>row.asset_id)]:[]}
   if(job.engine_code===ImageEngine.Local) {
     const edit=localEdit(input,versions)
-    if(!edit || edit.fingerprint!==job.fingerprint) throw new Rejected(Reason.Conflict)
+    if(!edit || outputFingerprint(edit.fingerprint,job.output_no)!==job.fingerprint) throw new Rejected(Reason.Conflict)
     return {input,routed:true,rgb:edit.rgb}
   }
   const routed=outputFingerprint(inputDigest(input,versions,true),job.output_no)===job.fingerprint

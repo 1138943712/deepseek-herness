@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {isDeepStrictEqual} from 'node:util'
 import type {IncomingMessage,ServerResponse} from 'node:http'
 import type {PoolClient} from 'pg'
 import {AuditAction,AuditOutcome,enumRegistry,Reason} from '../../packages/contracts/enums.ts'
@@ -18,9 +19,10 @@ import { recordCode } from './monitor.ts'
 import { imageDecision, imageOrdinal, routedInput, selectImage, type Candidate, type ImageDecision } from './image-intent.ts'
 import { imageVersions, ordinalCandidates } from './image-versions.ts'
 
-import {aspectCodes,aspectOf} from '../../packages/contracts/image-options.ts'
+import {aspectCodes,aspectOf,maxReferences} from '../../packages/contracts/image-options.ts'
 import {imageReview,imageUsage} from './image-usage.ts'
 import {originalRatio,type Selection} from './image-selection.ts'
+import {referencePlan,type ReferencePlan} from './reference-plan.ts'
 
 const projection = 't.task_id AS "taskId", t.stage_code AS "stageCode", t.result_code AS "resultCode",'+
   ' (t.stage_code=30 AND t.next_at IS NOT NULL) AS "isReconciling", t.frozen_at AS "frozenAt",'+
@@ -214,74 +216,18 @@ export function imageApi(store:Store,wake:()=>void) {
     return result.rows
   }
 
-  // 只接收内部已核实的当轮身份和原消息。模型无权提交素材编号、员工或执行模式。
-  async function fromChat(who:Binding,source:MessageKey,text:string,decision:ImageDecision,
-    snapshot:Candidate[],signal:AbortSignal,selected?:string,activeEvent?:string,options:Selection={}) {
-    const request=randomUUID()
-    try {
-      const result=await store.transaction(who,async db=>{
-        const policy=readPolicy()
-        const [session]=keys(source)
-        // 意图识别可能只摘出主体。保留本轮完整约束，避免丢失画风、布局和禁止项。
-        const input:ImageInput={...source,instruction:text.trim(),inputTypeCode:10,referenceAssetIds:[]}
-        if(selected) {
-          if (imageOrdinal(text)) return '请只指定一种来源，使用所选参考图或会话中的图片序号。'
-          input.inputTypeCode=20
-          input.referenceAssetIds=[selected,...options.additional??[]]
-        } else if(decision.action==='edit') {
-          const target=selectImage(text,snapshot,activeEvent)
-          if(typeof target==='string') return target
-          await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[who.employeeId])
-          const current=await candidates(db,who,session,text)
-          if(target.mode!==policy.mode || JSON.stringify(current)!==JSON.stringify(snapshot))
-            return '当前会话的图片状态已变化，请指定要修改的图片。'
-          input.inputTypeCode=20
-          if(!target.assetId) throw new Rejected(Reason.NotFound)
-          input.referenceAssetIds=[target.assetId]
-        }
-        const solid=policy.mode===ImageMode.Live && policy.selfService && solidBackgroundColor(text)
-        if(solid && input.referenceAssetIds.length!==1) return '只换背景颜色时，请选一张底图。'
-        if(options.aspectRatio) input.aspectRatio=options.aspectRatio
-        if(input.referenceAssetIds.length && (solid || !options.aspectRatio)) {
-          const {rows:[origin]}=await db.query(`SELECT f.width,f.height,t.aspect_ratio_code FROM app.asset f
-            LEFT JOIN app.image_task t ON (f.employee_id,f.asset_id)=(t.employee_id,t.output_asset_id)
-            WHERE f.employee_id=$1 AND f.asset_id=$2`,[who.employeeId,input.referenceAssetIds[0]])
-          if(!origin) throw new Rejected(Reason.NotFound)
-          if(solid && options.aspectRatio) {
-            const [w,h]=options.aspectRatio.split(':').map(Number)
-            if(Math.abs(origin.width*h/(origin.height*w)-1)>.02) return '换底会保留原图尺寸，请取消指定画幅后再试。'
-          }
-          input.aspectRatio??=origin.aspect_ratio_code ? aspectOf(origin.aspect_ratio_code) : originalRatio(origin.width,origin.height)
-        }
-        signal.throwIfAborted()
-        const entry=await registerImage(db,who,input,policy,true,true)
-        await db.query('SELECT app.audit($1,$2,10,$3,NULL)',[request,AuditAction.ImageSubmit,entry.task.taskId])
-        return entry
-      })
-      if(typeof result==='string') return result
-      if(result.created) wake()
-      return taskReply(result.task)
-    } catch(e) {
-      const code=e instanceof Rejected?e.code:Reason.Unavailable
-      await store.audit(who,request,AuditAction.ImageSubmit,AuditOutcome.Denied,code).catch(()=>console.error('生图审计失败',request))
-      return hints[code]??'暂时无法核实，请查原单'
-    }
-  }
-  /** 只供已核实本人本轮原话的内部生图工具。整批与逐图审计一次提交，事务外才唤醒。 */
-  async function fromBatch(who:Binding,source:MessageKey,prompts:string[],signal:AbortSignal,options:Selection={}) {
+  /** 一批只授权一次，所有引用、画幅和逐图审计在本人事务内校验。失败时整组回滚，提交后才唤醒。 */
+  async function submitGroup(who:Binding,signal:AbortSignal,
+    build:(db:PoolClient,policy:ImagePolicy)=>Promise<ImageInput[]|string>) {
     const request=randomUUID()
     try {
       signal.throwIfAborted()
-      if(source.outputIndex!==1 || options.selected!==undefined || options.additional?.length ||
-        !Array.isArray(prompts) || prompts.length<2 || prompts.length>5) throw new Rejected(Reason.InvalidField)
-      const inputs:ImageInput[]=Array.from(prompts,instruction=>{
-        if(typeof instruction!=='string' || !imageDecision({action:'create',description:instruction},instruction))
-          throw new Rejected(Reason.InvalidField)
-        return {...source,instruction,inputTypeCode:10,referenceAssetIds:[],aspectRatio:options.aspectRatio}
-      })
-      const entries=await store.transaction(who,async db=>{
+      const result=await store.transaction(who,async db=>{
         const policy=readPolicy()
         if(policy.mode===ImageMode.Live && !policy.selfService) throw new Rejected(Reason.Forbidden)
+        const inputs=await build(db,policy)
+        if(typeof inputs==='string') return inputs
+        if(!inputs.length || inputs.length>5) throw new Rejected(Reason.InvalidField)
         signal.throwIfAborted()
         const entries=await registerOutputs(db,who,inputs,policy,true,true)
         for(const {task} of entries)
@@ -289,14 +235,112 @@ export function imageApi(store:Store,wake:()=>void) {
         signal.throwIfAborted()
         return entries
       })
-      if(entries[0].created) wake()
-      return entries.map(({task})=>taskReply(task)).join('\n\n')
+      if(typeof result==='string') return result
+      if(result[0].created) wake()
+      return result.map(({task})=>taskReply(task)).join('\n\n')
     } catch(e) {
       const code=e instanceof Rejected?e.code:Reason.Unavailable
-      await store.audit(who,request,AuditAction.ImageSubmit,AuditOutcome.Denied,code).catch(()=>console.error('批量生图审计失败',request))
+      await store.audit(who,request,AuditAction.ImageSubmit,AuditOutcome.Denied,code).catch(()=>console.error('生图审计失败',request))
       signal.throwIfAborted()
       return hints[code]??'暂时无法核实，请查原单'
     }
+  }
+
+  /** 本轮明确选中优先。隐式来源只能用本会话的快照，登记前再次定位，拒绝中途插入的新图。 */
+  async function references(db:PoolClient,who:Binding,policy:ImagePolicy,source:MessageKey,text:string,
+    snapshot:Candidate[],selected:string|undefined,activeEvent:string|undefined,options:Selection) {
+    if(options.selected!==undefined && options.selected!==selected || !selected && options.additional?.length)
+      throw new Rejected(Reason.InvalidField)
+    if(selected) {
+      if(imageOrdinal(text)) return '请只指定一种来源，使用所选参考图或会话中的图片序号。'
+      const ids=[selected,...options.additional??[]]
+      if(ids.length>maxReferences || new Set(ids).size!==ids.length) throw new Rejected(Reason.InvalidField)
+      return ids
+    }
+    const target=selectImage(text,snapshot,activeEvent)
+    if(typeof target==='string') return target
+    if(!target.assetId || !target.sha256) throw new Rejected(Reason.NotFound)
+    const [session,event]=keys(source)
+    const changed='当前会话的图片状态已变化，请指定要修改的图片。'
+    if(target.mode!==policy.mode) return changed
+    await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[who.employeeId])
+    const current=await candidates(db,who,session,text)
+    if(!isDeepStrictEqual(current,snapshot)) {
+      // 同一原消息的并发重放也会改变候选列表。只允许查回已绑定这一来源的原组，仍逐张复核指纹。
+      const prior=await db.query('SELECT 1 FROM app.image_task WHERE employee_id=$1 AND auth_version=$2 '+
+        'AND session_key=$3 AND event_key=$4 AND output_no=1 AND reference_asset_id=$5 AND reference_sha256=$6',
+        [who.employeeId,who.version,session,event,target.assetId,target.sha256])
+      if(!prior.rowCount) return changed
+    }
+    return [target.assetId]
+  }
+
+  /** 分商品时各自继承主参考的画幅。纯换底不允许改变原尺寸，也不退回付费生成。 */
+  async function applyAspect(db:PoolClient,who:Binding,policy:ImagePolicy,input:ImageInput) {
+    if(!isImageInput(input)) throw new Rejected(Reason.InvalidField)
+    const solid=policy.mode===ImageMode.Live && policy.selfService && solidBackgroundColor(input.instruction)
+    if(solid && input.referenceAssetIds.length!==1) return '只换背景颜色时，请选一张底图。'
+    if(!input.referenceAssetIds.length || !solid && input.aspectRatio) return
+    const {rows:[origin]}=await db.query('SELECT f.width,f.height,t.aspect_ratio_code FROM app.asset f '+
+      'LEFT JOIN app.image_task t ON (f.employee_id,f.asset_id)=(t.employee_id,t.output_asset_id) '+
+      'WHERE f.employee_id=$1 AND f.asset_id=$2',[who.employeeId,input.referenceAssetIds[0]])
+    if(!origin) throw new Rejected(Reason.NotFound)
+    if(solid && input.aspectRatio) {
+      const [w,h]=input.aspectRatio.split(':').map(Number)
+      if(Math.abs(origin.width*h/(origin.height*w)-1)>.02) return '换底会保留原图尺寸，请取消指定画幅后再试。'
+    }
+    input.aspectRatio??=origin.aspect_ratio_code ? aspectOf(origin.aspect_ratio_code) : originalRatio(origin.width,origin.height)
+  }
+
+  // 只接收内部已核实的当轮身份和原消息。模型无权提交素材编号、员工或执行模式。
+  function fromChat(who:Binding,source:MessageKey,text:string,decision:ImageDecision,
+    snapshot:Candidate[],signal:AbortSignal,selected?:string,activeEvent?:string,options:Selection={}) {
+    return submitGroup(who,signal,async(db,policy)=>{
+      if(!selected && (options.selected!==undefined || options.additional?.length)) throw new Rejected(Reason.InvalidField)
+      const ids=selected || decision.action==='edit' ?
+        await references(db,who,policy,source,text,snapshot,selected,activeEvent,options) : []
+      if(typeof ids==='string') return ids
+      // 意图识别可能只摘出主体。保留本轮完整约束，避免丢失画风、布局和禁止项。
+      const input:ImageInput={...source,instruction:text.trim(),inputTypeCode:ids.length?20:10,
+        referenceAssetIds:ids,aspectRatio:options.aspectRatio}
+      return await applyAspect(db,who,policy,input) ?? [input]
+    })
+  }
+
+  /** 只供已核实本人本轮原话的内部文生图工具。 */
+  function fromBatch(who:Binding,source:MessageKey,prompts:string[],signal:AbortSignal,options:Selection={}) {
+    return submitGroup(who,signal,async()=>{
+      if(source.outputIndex!==1 || options.selected!==undefined || options.additional?.length ||
+        !Array.isArray(prompts) || prompts.length<2 || prompts.length>5) throw new Rejected(Reason.InvalidField)
+      return Array.from(prompts,instruction=>{
+        if(typeof instruction!=='string' || !imageDecision({action:'create',description:instruction},instruction))
+          throw new Rejected(Reason.InvalidField)
+        return {...source,instruction,inputTypeCode:10 as const,referenceAssetIds:[],aspectRatio:options.aspectRatio}
+      })
+    })
+  }
+
+  /** 只从本轮原话重建计划。模型不能指定张数、替换某个分支、引入其他来源或将缺图降级为文生图。 */
+  function fromReference(who:Binding,source:MessageKey,text:string,plan:ReferencePlan,
+    snapshot:Candidate[],signal:AbortSignal,selected?:string,activeEvent?:string,options:Selection={}) {
+    return submitGroup(who,signal,async(db,policy)=>{
+      const count=selected ? 1+(options.additional?.length??0) : 0
+      const verified=referencePlan(text,count)
+      if(!verified || verified==='clarify' || !isDeepStrictEqual(verified,plan)) throw new Rejected(Reason.InvalidField)
+      const ids=await references(db,who,policy,source,text,snapshot,selected,activeEvent,options)
+      if(typeof ids==='string') return ids
+      const inputs:ImageInput[]=[]
+      for(const {prompt,indexes} of verified.items) {
+        if(!imageDecision({action:'edit',description:prompt},prompt)) throw new Rejected(Reason.InvalidField)
+        const input:ImageInput={...source,instruction:prompt,inputTypeCode:20,aspectRatio:options.aspectRatio,
+          referenceAssetIds:indexes.map(index=>ids[index])}
+        const error=await applyAspect(db,who,policy,input)
+        if(error) return error
+        inputs.push(input)
+      }
+      if(new Set(inputs.flatMap(input=>input.referenceAssetIds)).size!==ids.length) throw new Rejected(Reason.InvalidField)
+      return inputs
+    })
   }
   const proofs=new Map<string,number>()
   const proof=(who:Binding,input:ImageInput)=>digest(who.employeeId,String(who.version),...keys(input),inputDigest(input,null))
@@ -378,6 +422,6 @@ export function imageApi(store:Store,wake:()=>void) {
       send(Math.floor(code/100),null,hints[code]??'暂时无法核实，请查原单',code)
     }
   }
-  return {authorize,handle,candidates,fromChat,fromBatch,recentForChat,statusForChat}
+  return {authorize,handle,candidates,fromChat,fromBatch,fromReference,recentForChat,statusForChat}
 }
 export type ImageApi=ReturnType<typeof imageApi>

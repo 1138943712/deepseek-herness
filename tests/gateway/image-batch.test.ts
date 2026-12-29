@@ -63,7 +63,7 @@ test('批量工具只处理一个确定的生成决定，顺序、比例及身�
     source:{sessionId:'s',sourceMessageId:'e',outputIndex:1},omitHistory:true,aspectRatio:'4:3',recoveryVersion:3,policy}
   let calls=0
   const agent=imageAgent({authorize:unexpected,handle:unexpected,candidates:unexpected,recentForChat:unexpected,
-    statusForChat:unexpected,fromChat:unexpected,async fromBatch(who,source,prompts,signal,options){
+    statusForChat:unexpected,fromChat:unexpected,fromReference:unexpected,async fromBatch(who,source,prompts,signal,options){
       calls++
       assert.deepEqual(who,turn.binding)
       assert.deepEqual(source,turn.source)

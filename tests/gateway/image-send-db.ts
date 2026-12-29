@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import sharp from 'sharp'
+import { publish } from '../../apps/gateway/assets.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { imageUsageKey } from '../../apps/gateway/image-branch.ts'
 import { sha256 } from '../../apps/gateway/image-builder.ts'
@@ -11,6 +12,7 @@ import { readPolicy } from '../../apps/gateway/image-policy.ts'
 import { runImageBatch } from '../../apps/gateway/image-runner.ts'
 import { imageReview } from '../../apps/gateway/image-usage.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
+import { referencePlan } from '../../apps/gateway/reference-plan.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
 import { ImageMode, ImageResult, ImageStage, type ImageRequest, type MessageKey } from '../../packages/contracts/image.ts'
@@ -129,8 +131,114 @@ async function fixture(store:Store,blue:boolean) {
     assert.equal(wakes,1)
     assert.equal(await step(),0)
     assert.equal(submitted.length,5)
+    assert.ok(rows[1].output_asset_id)
+    return rows[1].output_asset_id
   }
-  return {register,run}
+  async function references(other:string) {
+    const original=(await tasks())[1].output_asset_id
+    assert.ok(original)
+    const extra=blue?'9402':'9403'
+    const width=128,height=96
+    const bytes=await sharp({create:{width,height,channels:3,background:blue?'skyblue':'pink'}}).png().toBuffer()
+    const asset={assetId:extra,publicId:randomUUID(),width,height,byteSize:bytes.length,sha256:sha256(bytes)}
+    await publish(root,asset,bytes,async()=>{
+      await store.transaction(who,db=>db.query(
+        'INSERT INTO app.asset(employee_id,asset_id,public_id,sha256,byte_size,width,height) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [employeeId,extra,asset.publicId,asset.sha256,bytes.length,width,height]))
+    })
+    const first=await mock.download()
+    const vary='参考这个图裂变其他的图',each='这两个商品分别生成一张场景主图',combine='将这两张参考图的商品合成一张组合图'
+    const build=(text:string,count:number)=>{
+      const plan=referencePlan(text,count)
+      assert.ok(plan && plan!=='clarify',text)
+      return plan
+    }
+    const submit=(message:string,text:string,ids:string[],plan=build(text,ids.length))=>
+      api.fromReference(who,{...source,sourceMessageId:message},text,plan,[],signal,ids[0],undefined,{additional:ids.slice(1)})
+    const key=(message:string)=>digest('chat',source.sessionId,message)
+    const results=(message:string)=>store.transaction(who,async db=>(await db.query(
+      'SELECT reference_asset_id,output_no,aspect_ratio_code,result_code FROM app.image_task '+
+      'WHERE employee_id=$1 AND session_key=$2 AND event_key=$3 ORDER BY output_no',[employeeId,sessionKey,key(message)])).rows)
+    for(const message of ['each','combine','vary','history'])
+      assert.ok(await store.transaction(who,db=>memoryStore(db,employeeId,randomUUID()).claim({sessionKey,eventKey:key(message)})))
+    const tampered=build(vary,1)
+    tampered.items[0].prompt='生成一张其他图'
+    assert.match(await submit('vary',vary,[original],tampered),/核对生图参数/u)
+    const varying=build(vary,1)
+    await assert.rejects(api.fromReference(who,{...source,sourceMessageId:'vary'},vary,varying,[],AbortSignal.abort(),original),{name:'AbortError'})
+    assert.equal((await results('vary')).length,0)
+    for(const text of [each,combine]) {
+      assert.match(await submit('each',text,[original,other]),/找不到该内容/u)
+      assert.equal((await results('each')).length,0)
+    }
+    // 显式比例跳过原图画幅查询，第二件商品在登记时才发现无权引用，第一件必须随事务回滚。
+    assert.match(await api.fromReference(who,{...source,sourceMessageId:'each'},each,build(each,2),[],signal,
+      original,undefined,{additional:[other],aspectRatio:'3:2'}),/找不到该内容/u)
+    assert.equal((await results('each')).length,0)
+    assert.equal(wakes,1)
+    const [accepted,replay]=await Promise.all([submit('each',each,[original,extra]),submit('each',each,[original,extra])])
+    assert.equal(accepted,replay)
+    assert.equal(accepted.split('\n\n').length,2)
+    assert.match(await submit('each',each,[extra,original]),/其他参数/u)
+    assert.match(await submit('each',combine,[original,extra]),/其他参数/u)
+    assert.match(await submit('combine',combine,[extra,original]),/参考图生图任务已登记/u)
+    assert.match(await submit('vary',vary,[extra]),/参考图生图任务已登记/u)
+    assert.equal(wakes,4)
+    const observed:Buffer[][]=[]
+    const execute=()=>runImageBatch(store,{root,policy:readPolicy,mock,chatKey:'fixture-only',
+      async optimize(){return {inputTokens:20,outputTokens:5,detail:''}},
+      async analyze(_key,reference,_question,_request,_signal,others=[]) {
+        observed.push([reference,...others])
+        return {inputTokens:31,outputTokens:7,description:color+'的主体。'}
+      }})
+    async function drain(expected:number) {
+      for(let i=0;i<8 && await execute();i++) { /* 只推进已有任务 */ }
+      assert.equal(await execute(),0)
+      assert.equal(submitted.length,5+expected)
+      assert.equal(observed.length,expected)
+    }
+    await drain(5)
+    const shape=(asset:string,no:number,ratio:number)=>({
+      reference_asset_id:asset,output_no:no,aspect_ratio_code:ratio,result_code:ImageResult.Success,
+    })
+    assert.deepEqual(await results('each'),[shape(original,1,10),shape(extra,2,40)])
+    assert.deepEqual(await results('combine'),[shape(extra,1,40)])
+    assert.deepEqual(await results('vary'),[shape(extra,1,40),shape(extra,2,40)])
+    const markers=(files:Buffer[])=>files.map(sha256).join('/')
+    const expected=[[first.bytes],[bytes],[bytes,first.bytes],[bytes],[bytes]].map(markers).sort()
+    assert.deepEqual(observed.map(markers).sort(),expected)
+    assert.deepEqual(submitted.slice(5).map(({reference,additionalReferences})=>{
+      assert.ok(reference)
+      return markers([reference,...additionalReferences??[]])
+    }).sort(),expected)
+    const history={...source,sourceMessageId:'history'}
+    const selected=await candidates(vary)
+    assert.equal(await api.fromReference(who,history,vary,build(vary,0),selected,signal,undefined,key('vary')),chooseImage)
+    const request='参考上一张图裂变两张'
+    const plan=build(request,0)
+    const prior=await candidates(request)
+    const changed=structuredClone(prior)
+    changed[0].sha256='0'.repeat(64)
+    assert.match(await api.fromReference(who,history,request,plan,changed,signal),/已变化/u)
+    assert.equal((await results('history')).length,0)
+    const repeat=()=>api.fromReference(who,history,request,plan,prior,signal)
+    const [one,two]=await Promise.all([repeat(),repeat()])
+    assert.equal(one,two)
+    assert.match(one,/参考图生图任务已登记/u)
+    await drain(7)
+    assert.ok(prior[0].assetId)
+    assert.deepEqual(await results('history'),[shape(prior[0].assetId,1,40),shape(prior[0].assetId,2,40)])
+    assert.equal(await repeat(),one)
+    assert.equal(wakes,5)
+    const usage=['each','combine','vary','history'].flatMap(message=>
+      Array.from({length:message==='combine'?1:2},(_,i)=>imageUsageKey('image-vision',key(message),i+1)))
+    const metered=await store.transaction(who,db=>db.query(
+      'SELECT count(*)::int AS calls,sum(input_tokens+output_tokens)::int AS tokens FROM app.chat_usage '+
+      'WHERE employee_id=$1 AND event_key=ANY($2::text[]) AND status_code=20',[employeeId,usage]))
+    assert.deepEqual(metered.rows,[{calls:7,tokens:266}])
+    assert.equal(await execute(),0)
+  }
+  return {register,run,references}
 }
 
 assert.deepEqual(process.argv.slice(2),['--isolated','--image-send'])
@@ -140,8 +248,10 @@ try {
   const left=await fixture(a,true),right=await fixture(b,false)
   const [first,second]=await Promise.all([left.register(),right.register()])
   assert.equal(new Set([...first,...second]).size,10)
-  await Promise.all([left.run(second[0]),right.run(first[0])])
+  const [assetA,assetB]=await Promise.all([left.run(second[0]),right.run(first[0])])
   console.info('PASS 双账号同原消息各 5 图、每人峰值 3。10 次模拟优化及提交，9 次归档，1 笔未知未补发。重放、用量、序号与跨账号访问通过。真实外发 0 次。')
+  await Promise.all([left.references(assetB),right.references(assetA)])
+  console.info('PASS 两账号各 7 张参考图输出，逐商品、组合、裂变、上图续作、画幅、视觉用量与重放验证通过，跨账号引用零发单。真实外发 0 次。')
 } finally {
   await Promise.all([a.close(),b.close()])
 }
