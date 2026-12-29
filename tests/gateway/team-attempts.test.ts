@@ -29,7 +29,7 @@ for(const invalid of [{start:0},{templates:[31]},{failed:[-1]},{failed:[3]},{fai
 
 test('拒绝重叠或突破第 12 步的重试批次',()=>{
   assert.equal(isAttempts([first,{...second,start:6}]),false)
-  assert.equal(isAttempts([{...second,start:12}]),false)
+  assert.equal(isAttempts([{...second,start:32}]),false)
   assert.equal(isAttempts([{...second,start:11}]),true)
 })
 

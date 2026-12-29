@@ -36,7 +36,7 @@ function cryptoFor(kind:'work'|'branch',binding:Binding,...references:(string|nu
 const hashPattern=/^[a-f0-9]{64}$/u
 function branchKey(turn:Turn,step:number,inputHash:string) {
   const {binding,eventKey,lease}=turn
-  if(!lease || !positive(step) || step>12 || !hashPattern.test(inputHash)) throw new Rejected(Reason.InvalidField)
+  if(!lease || !positive(step) || step>32 || !hashPattern.test(inputHash)) throw new Rejected(Reason.InvalidField)
   return [binding.employeeId,eventKey,step,binding.version,lease.owner,lease.revision,inputHash]
 }
 

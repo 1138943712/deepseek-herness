@@ -27,7 +27,7 @@ test('v15 执行策略严格校验预算、字段、布尔开关和工具名，�
   assert.ok(isAgentPolicy({...policy,maxSteps:12,budgetMs:180000,requestTimeoutMs:90000,maxTokens:8192}))
   assert.ok(isAgentPolicy({...policy,maxSteps:1,budgetMs:5000,requestTimeoutMs:1000,maxTokens:256,readRetries:0}))
   for (const invalid of [{employeeId:'101'},{model:'another'},{tools:{...policy.tools,execute:true}},{tools:{}},
-    {tools:{...policy.tools,calculate:1}},{memoryEnabled:0},{maxSteps:13},{budgetMs:180001},{maxTokens:8193},
+    {tools:{...policy.tools,calculate:1}},{memoryEnabled:0},{maxSteps:33},{budgetMs:180001},{maxTokens:8193},
     {requestTimeoutMs:90100},{budgetMs:5000,requestTimeoutMs:5001},{maxCorrections:2},{maxReplans:3},
     {readRetries:3},{maxSteps:0},{maxTokens:255},{readRetries:1.5},{configVersion:0},{recoveryHours:'1'}])
     assert.ok(!isAgentPolicy({...policy,...invalid}))

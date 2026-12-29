@@ -1,3 +1,5 @@
+import { limitsMarkup, mountLimits } from './limits-panel.ts'
+import { limitsPath, isAgentLimits } from '../../packages/contracts/agent-limits.ts'
 import { budgetMarkup, mountBudget } from './budget-panel.ts'
 import { budgetPath, isAgentBudget } from '../../packages/contracts/agent-budget.ts'
 import { connectorMarkup, mountConnectors } from './connector-panel.ts'
@@ -13,7 +15,7 @@ import { dashboardElements, renderDashboard, renderCosts, renderDeliveries } fro
 
 type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
 const params={
-  budget:budgetPath,connectors:connectorsPath,costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
+  limits:limitsPath,budget:budgetPath,connectors:connectorsPath,costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
   deliveries:agentDeliveriesPath,outcomes:deliveryOutcomeCodes,outcomeLabels:deliveryOutcomeLabels,reasons:deliveryReasonLabels,
   path:agentPolicyPath,overview:agentOverviewPath,stale:Reason.StaleVersion,
   steps:agentStepCodes,labels:agentStepLabels,codes:agentToolCodes,tools:agentToolLabels,
@@ -108,7 +110,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </header>
 <main>
   <div class="row"><h1>Agent 管理</h1>
-    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#agent-budget">预算</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#connectors">外接工具</a><a href="#recovery">断点恢复</a></nav>
+    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#agent-budget">预算</a><a href="#limits">步数</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#connectors">外接工具</a><a href="#recovery">断点恢复</a></nav>
   </div>
   <article id="overview">
     <div class="row"><div><h2>运行概览</h2><p>最近七天 · 上海时间 · 全部工作区汇总</p></div>
@@ -129,13 +131,14 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
     <div id="cost-dashboard"></div>
   </article>
   ${budgetMarkup}
+  ${limitsMarkup}
   ${connectorMarkup}
   <form id="settings" method="post">
     <section id="execution">
       <div class="row"><h2>执行策略</h2><span id="version"></span></div>
       <p>对话模型固定为 deepseek-flash。单次超时不能超过整轮预算。本地复算与修正不消耗模型请求。</p>
       <div class="grid">
-        ${field('maxSteps','最大模型步数',1,12,'步')}
+        ${field('maxSteps','最大模型步数',1,32,'步')}
         ${field('budgetMs','整轮时间预算',5000,180000,'毫秒')}
         ${field('requestTimeoutMs','单次请求超时',1000,90000,'毫秒')}
         ${field('maxTokens','单次最大输出',256,8192,'Token')}
@@ -173,7 +176,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </main>
 <script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},
   ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()},
-  ${isAgentDeliveries.toString()},${renderDeliveries.toString()},${mountConnectors.toString()},${isConnectorList.toString()},${mountBudget.toString()},${isAgentBudget.toString()})</script>
+  ${isAgentDeliveries.toString()},${renderDeliveries.toString()},${mountConnectors.toString()},${isConnectorList.toString()},${mountBudget.toString()},${isAgentBudget.toString()},${mountLimits.toString()},${isAgentLimits.toString()})</script>
 </body></html>`
 }
 
@@ -183,6 +186,7 @@ function mountAdmin(
   validDeliveries:typeof isAgentDeliveries,renderResults:typeof renderDeliveries,
   mount:typeof mountConnectors,validList:typeof isConnectorList,
   budgetMount:typeof mountBudget,budgetCheck:typeof isAgentBudget,
+  limitMount:typeof mountLimits,limitCheck:typeof isAgentLimits,
 ) {
   function get<T extends HTMLElement>(id:string, type:new()=>T) {
     const el = document.getElementById(id)
@@ -375,6 +379,9 @@ function mountAdmin(
       }
     } finally {busy=false;update()}
   }
+  const limits=limitMount(config.limits,request,limitCheck,session.signal,()=>!busy && !edits(),async()=>{
+    if(!busy && !edits()) await change(false)
+  })
   const budget=budgetMount(config.budget,request,budgetCheck,session.signal,()=>!busy && !edits(),async()=>{
     if(!busy && !edits()) await change(false)
   })
@@ -392,6 +399,7 @@ function mountAdmin(
         csrf=data.csrf
         connectors()
         budget()
+        limits()
         await Promise.all([change(false),overview(),costs(),deliveries()])
       }
     } catch {

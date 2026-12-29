@@ -70,6 +70,6 @@ export function isTimeline(value:unknown):value is Timeline {
     r.operations.every(op=>typeof op==='string' && op.length<=120) && Array.isArray(r.steps) &&
     r.steps.every(s=>fields(s,['step','kind','tool','ms','reason']) && positive(s.step) && positive(s.kind) &&
       (s.tool===null || positive(s.tool)) && (s.ms===null || s.ms===0 || positive(s.ms)) && (s.reason===null || positive(s.reason))) &&
-    Array.isArray(r.calls) && r.calls.length<=12 && r.calls.every((c,i)=>fields(c,['step','template','status','estimate','cost']) &&
+    Array.isArray(r.calls) && r.calls.length<=32 && r.calls.every((c,i)=>fields(c,['step','template','status','estimate','cost']) &&
       c.step===i+1 && positive(c.template) && positive(c.status) && money(c.estimate) && money(c.cost)))
 }

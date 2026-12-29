@@ -1,3 +1,4 @@
+import { limitsPath, isAgentLimits, type AgentLimits } from '../../packages/contracts/agent-limits.ts'
 import { budgetPath, isAgentBudget, type AgentBudget } from '../../packages/contracts/agent-budget.ts'
 import { connectorsPath, isConnectorChange, isConnectorList, type ConnectorChange } from '../../packages/contracts/connectors.ts'
 import { connectorView, deployedConnectors } from './connector-manifest.ts'
@@ -46,6 +47,16 @@ export function adminStore() {
       const result = await pool.query(fields + 'agent_setting_save($1,$2,$3)',[id,value.recoveryHours,value.configVersion])
       // 旧版本返回空集，拒绝记录已在数据库事务内提交。
       return result.rowCount ? parse(result.rows[0]) : undefined
+    },
+    async limits(id:string,change?:AgentLimits) {
+      const result=await (change
+        ? pool.query<{policy:unknown}>('SELECT app.agent_limits_save($1,$2,$3,$4,$5,$6,$7) AS policy',
+            [id,change.configVersion,change.chat,change.lookup,change.analysis,change.team,change.project])
+        : pool.query<{policy:unknown}>('SELECT app.agent_limits_snapshot() AS policy'))
+      const value=result.rows[0]?.policy
+      if(value===null && change) return
+      if(!isAgentLimits(value)) throw Error('分级步数设置异常')
+      return value
     },
     async budget(id:string,change?:AgentBudget) {
       const result=await (change
@@ -100,7 +111,7 @@ export function adminStore() {
   }
 }
 type FullAdmin = NonNullable<ReturnType<typeof adminStore>>
-export type AdminStore = Omit<FullAdmin,'connectors'|'budget'> & Partial<Pick<FullAdmin,'connectors'|'budget'>>
+export type AdminStore = Omit<FullAdmin,'connectors'|'budget'|'limits'> & Partial<Pick<FullAdmin,'connectors'|'budget'|'limits'>>
 interface AdminSession { id:string; csrf:string; expires:number; lastUsed:number }
 const idle = 30 * 60_000
 const token = () => randomBytes(32).toString('base64url')
@@ -152,6 +163,21 @@ export function adminSessions(store:AdminStore) {
     }
     const closing = url.pathname===authPaths.logout && req.method==='POST'
     try {
+      if(url.pathname===limitsPath) {
+        if(!store.limits || req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
+        if(url.search || req.method!=='GET' && req.method!=='PATCH' ||
+          req.method==='GET' && (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)))
+          throw new Rejected(Reason.InvalidField)
+        const body=req.method==='PATCH'?await readInput(req):undefined
+        if(req.method==='PATCH' && !isAgentLimits(body)) throw new Rejected(Reason.InvalidField)
+        if(!valid(session)) throw new Rejected()
+        session.lastUsed=Date.now()
+        const result=await store.limits(id,isAgentLimits(body)?body:undefined)
+        if(!valid(session)) throw new Rejected()
+        if(!result) return reply(res,null,'配置已更新，请重新读取分级步数',Reason.StaleVersion)
+        if(!isAgentLimits(result)) throw Error('分级步数格式异常')
+        return reply(res,result,body?'分级步数设置已保存':'已读取分级步数')
+      }
       if(url.pathname===budgetPath) {
         if(!store.budget || req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
         if(url.search || req.method!=='GET' && req.method!=='PATCH' ||

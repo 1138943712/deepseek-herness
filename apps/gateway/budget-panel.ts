@@ -36,7 +36,7 @@ export function mountBudget(path:string,request:(path:string,change?:object)=>Pr
     const count=steps.valueAsNumber
     estimate.textContent=!current?'':!valid(next)?'金额最多 6 位整数和 4 位小数，并发只允许 1 至 5 的整数。':
       limit<0.35?'预算不足一次预占，将阻止新增请求。':
-      Number.isInteger(count) && count>0 && count<=12?'按页面的 '+count+' 步计算，最多预占 '+(count*0.35).toFixed(2)+
+      Number.isInteger(count) && count>0 && count<=32?'按页面的 '+count+' 步计算，最多预占 '+(count*0.35).toFixed(2)+
         ' 元。'+(Math.round(limit*10000)<count*3500?'预算较低，整批预占可能被拒绝。':''):''
   }
   function clear() {

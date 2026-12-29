@@ -90,7 +90,7 @@ export function isAgentPolicy(value:unknown, codes=agentToolCodes):value is Agen
   if (!record(value) || Object.keys(value).length!==11 || !record(value.tools)) return false
   const tools=value.tools
   return integer(value.recoveryHours,1,168) && integer(value.configVersion,1,2147483647) &&
-    integer(value.maxSteps,1,12) && integer(value.budgetMs,5_000,180_000) &&
+    integer(value.maxSteps,1,32) && integer(value.budgetMs,5_000,180_000) &&
     integer(value.requestTimeoutMs,1_000,90_000) && value.requestTimeoutMs<=value.budgetMs &&
     integer(value.maxTokens,256,8192) && integer(value.maxCorrections,0,1) &&
     integer(value.maxReplans,0,2) && integer(value.readRetries,0,2) && typeof value.memoryEnabled==='boolean' &&

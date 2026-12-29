@@ -28,7 +28,7 @@ export function isAttempts(value:unknown):value is Attempt[] {
       last=offset
     }
     first=item.start+item.templates.length+item.failed.length
-    if(first>13) return false
+    if(first>33) return false
   }
   return true
 }

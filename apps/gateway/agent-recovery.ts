@@ -1,3 +1,4 @@
+import { allocateSteps } from './task-limits.ts'
 import { isAttempts,positions,type Attempt } from './team-attempts.ts'
 import { isAmendment,pausedChat,pauseRequested } from '../../packages/contracts/run-control.ts'
 import { isWorkId } from '../../packages/contracts/work-records.ts'
@@ -190,6 +191,7 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
     /刚才|接着|上面|上次|前面|上一(?:个|条|次|份)|继续|照旧|刚说|如上|照着|前文|按原来|它|另一张/u.test(turn.text)
   const revision=await activeRevision(db,binding.employeeId)
   if(phase3) turn.anchor=await projectAnchor(db,turn,revision)
+  if(phase3 && route && turn.policy) turn.policy=await allocateSteps(db,turn.policy,turn.text,route,!!turn.anchor)
   if(phase3) turn.sources=turn.anchor===undefined && route==='task' ? await taskSources(db,turn,revision,input.sessionId) : []
   else if(!memoryDirectives(turn.text).discardHistory) prepare?.(turn,revision)
   const owner=randomUUID()
