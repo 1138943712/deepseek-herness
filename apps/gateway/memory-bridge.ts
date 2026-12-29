@@ -1,4 +1,5 @@
 import { plannedReference, referenceHelp } from './reference-agent.ts'
+import { noPrevious, revisionRequest } from './project-edit.ts'
 import { autoBriefRoute } from './team-route.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { batchHelp, batchPrompts, intentRoute } from './intent-route.ts'
@@ -135,10 +136,10 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
         const inquiry=!!chat && policy.inquiry
         const limits=chat && recoveryVersion===3 ? await readAgentPolicy(db) : undefined
         const natural=!!(chat && limits && pureText && isAgentMarker({marker}) &&
-          !selected && !direct && !items.length && autoBriefRoute(choice.instruction))
+          !selected && !direct && !items.length && (revisionRequest(choice.instruction) || autoBriefRoute(choice.instruction)))
         ticket.refs=natural || team || direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
-          const omitHistory=!!reference || !!batch || natural || team || inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
+          const omitHistory=noPrevious(text) || !!reference || !!batch || natural || team || inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
           ticket.chat={binding,...event,policy:limits,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
           // 不给图片操作登记可重放的文字断点。普通对话、查单和清单仍须校验原消息。

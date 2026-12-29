@@ -1,3 +1,7 @@
+import { isWorkId } from '../../packages/contracts/work-records.ts'
+import { projectAnchor, prepareProject } from './project-session.ts'
+import { hasWork, lessonRevision, saveWork } from './work-records.ts'
+import { teamInstruction } from './team-instruction.ts'
 import type { ConstraintIndex } from './team-constraints.ts'
 import { retryRead } from './task-read.ts'
 import { isAgentPolicy, type AgentPolicy } from '../../packages/contracts/agent-settings.ts'
@@ -48,6 +52,7 @@ export async function settleRunStop(db:PoolClient,turn:Turn,step:number,signal:A
     await recordAgentStep(db,turn.eventKey,step,cause)
 }
 interface Data {
+  anchor?:string|null
   recoveryVersion?:2|3
   policy?:AgentPolicy
   sources?:Turn["sources"]
@@ -61,6 +66,7 @@ interface Data {
 function isData(raw:unknown): raw is Data {
   if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 && raw.recoveryVersion!==3 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
+  if(raw.anchor!=null && !isWorkId(raw.anchor)) return false
   if(raw.recoveryVersion===3 && (!isAgentPolicy(raw.policy)||!validSources(raw.sources))) return false
   if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
   if(raw.prior!==undefined && (!fields(raw.prior,['eventId','hash']) || typeof raw.prior.eventId!=='string'
@@ -74,7 +80,8 @@ export async function activeRevision(db:PoolClient,employee:string) {
   const {rows}=await db.query<{revision:string}>(`SELECT coalesce(string_agg(
     memory_id::text || ':' || version_no::text, ',' ORDER BY memory_id),'') AS revision
     FROM app.memory_version WHERE employee_id=$1 AND status_code=20`,[employee])
-  return digest(rows[0].revision)
+  const styles=await lessonRevision(db,employee)
+  return styles?digest(rows[0].revision,styles):digest(rows[0].revision)
 }
 
 // 使用独立派生密钥，绑定账号、原消息、记忆版本与步骤。换实例或密钥轮换后旧断点失效。
@@ -123,7 +130,8 @@ async function taskSources(db:PoolClient,turn:Turn,revision:string,sessionId:str
 }
 
 export async function policyCurrent(db:PoolClient,turn:Turn) {
-  return !turn.policy || (await readAgentPolicy(db)).configVersion===turn.policy.configVersion
+  return (!turn.policy || (await readAgentPolicy(db)).configVersion===turn.policy.configVersion) &&
+    (!turn.anchor || await hasWork(db,turn.binding,turn.anchor,turn.lease?.revision))
 }
 
 /** 与原消息去重记录一起提交。请求未登记前即使实例退出也可核对原事件。 */
@@ -137,16 +145,17 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
   const requiresPrior=route!=='task' && !!turn.previousEventKey && !turn.omitHistory &&
     /刚才|接着|上面|上次|前面|上一(?:个|条|次|份)|继续|照旧|刚说|如上|照着|前文|按原来|它|另一张/u.test(turn.text)
   const revision=await activeRevision(db,binding.employeeId)
-  if(phase3) turn.sources=route==='task' ? await taskSources(db,turn,revision,input.sessionId) : []
+  if(phase3) turn.anchor=await projectAnchor(db,turn,revision)
+  if(phase3) turn.sources=turn.anchor===undefined && route==='task' ? await taskSources(db,turn,revision,input.sessionId) : []
   else if(!memoryDirectives(turn.text).discardHistory) prepare?.(turn,revision)
   const owner=randomUUID()
   const inputHash=digest(input.sessionId,input.eventId,input.text)
   const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
-      memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint)
+      memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint,parent_work_id)
     SELECT $1,$2,$3,$4,$5,$6,10,1,$9,$7,clock_timestamp()+interval '15 seconds',
-      clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8 FROM app.agent_settings WHERE singleton=1`,
+      clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8,$10 FROM app.agent_settings WHERE singleton=1`,
     [binding.employeeId,eventKey,marker,binding.version,revision,inputHash,
-     owner,context(binding,eventKey,revision,1).seal({refs,scope,requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion,sources:turn.sources,policy:turn.policy}),remaining])
+     owner,context(binding,eventKey,revision,1).seal({anchor:turn.anchor,refs,scope,requiresPrior:turn.anchor===undefined && requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion,sources:turn.sources,policy:turn.policy}),remaining,turn.anchor??null])
   if(result.rowCount!==1) throw Error('未取得断点恢复配置')
   return {marker,inputHash,owner,revision,step:1,remaining,progress:[]}
 }
@@ -179,7 +188,7 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
     step+width>turn.policy.maxSteps)) throw new UnverifiedTask()
   const next=out.answer ? step : step+width
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
-  const data:Data={sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  const data:Data={anchor:turn.anchor,sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
   let payload:unknown=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
@@ -208,6 +217,11 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
       AND step_no=$4 AND stage_code IN (10,20) AND recover_until>clock_timestamp() AND lease_until>clock_timestamp()`,
     [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[]),sources])
   if(result.rowCount!==1) throw Error('任务已撤销或过期')
+  // 仅已通过终审的文字与逐字恢复的旧稿可以成为版本。未确认交付前由行策略隐藏。
+  const checked=out.template===30 && out.events?.some(e=>e.kindCode===50 && e.phaseCode===20 &&
+    (e.operationCode===270 || e.operationCode===280))
+  if(out.answer && (checked || turn.project?.restore===out.answer))
+    await saveWork(db,turn,out.answer,turn.project?.parentId,turn.project?.brief??teamInstruction(turn.text)??turn.text)
 }
 
 const clear=`checkpoint=NULL,execution_id=NULL,lease_until=NULL,changed_at=clock_timestamp()`
@@ -434,7 +448,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
             throw new UnverifiedTask()
           return prior.text
         }))
-        turn.task=route==='task' ? parseTask([...history,turn.text]) : undefined
+        turn.task=turn.anchor===undefined && route==='task' ? parseTask([...history,turn.text]) : undefined
       }
       if(turn.prior) {
         const prior=await source(marker,turn.prior.eventId).catch(()=>undefined)
@@ -447,7 +461,10 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
     }
     try {
       if(!turn.recoveryVersion) return await respond(turn,controller.signal,progress)
-      if(turn.recoveryVersion===3) await verifySource()
+      if(turn.recoveryVersion===3) {
+        await verifySource()
+        if(!await store.transaction(turn.binding,db=>prepareProject(db,turn))) throw new UnverifiedTask()
+      }
       turn.verifySource=verifySource
       const answer=await respond(turn,controller.signal,progress)
       const final=await recoverReceipt(store,turn.binding,marker,(_id,event)=>verifiedRead(event))
@@ -489,7 +506,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         checkpoint:data.checkpoint,focusKey:data.focusKey}
       const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
         refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true,recoveryVersion:data.recoveryVersion,
-        policy:data.policy,sources:data.sources,source:{sessionId:input.sessionId,sourceMessageId:input.eventId,outputIndex:1}}
+        anchor:data.anchor,policy:data.policy,sources:data.sources,source:{sessionId:input.sessionId,sourceMessageId:input.eventId,outputIndex:1}}
       if(data.prior && memoryDirectives(turn.text).discardHistory) throw new UnverifiedTask()
       if(data.prior) {
         const original=await source(marker,data.prior.eventId).catch(()=>undefined)

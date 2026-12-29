@@ -1,3 +1,4 @@
+import { localOnly } from './project-edit.ts'
 import { plannedReference, referenceHelp, referenceTemplateVersion } from './reference-agent.ts'
 import { teamRuntime } from './team-runtime.ts'
 import { rosterInput } from './task-context.ts'
@@ -120,6 +121,7 @@ const rosterNotice='请去掉清单中的个人资料后再试，本轮没有外
 export function localNotice(text: string, pureText: boolean, key: string): string | undefined {
   if (!pureText) return '普通对话只接收文字，本轮未向 DeepSeek 发送附件或消息。'
   if (!text.trim()) return '请输入 1 至 2000 字的纯文本，本轮未调用 DeepSeek。'
+  if (localOnly(text)) return '本轮要求仅限本地处理，已停止模型请求。可在文件分析中离线筛选并下载报告。'
   if (blockedChat(text,key)) return '消息可能包含凭据或隐私数据，请移除后再发送。本轮没有外发对话。'
   if (rosterInput(text)) return rosterNotice
   if (lookupPolicy(text)==='outside') return outsideLookup
@@ -160,6 +162,24 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if(notice===rosterNotice && turn.recoveryVersion===3 && turn.lease && !turn.selected)
       return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(notice,'forbidden')
     if (notice) return notice
+    if(turn.project) {
+      if(!turn.lease || !turn.verifySource || !turn.policy || turn.recoveryVersion!==3) throw new UnverifiedTask()
+      const context={store,turn,key,request,signal,remaining,progress}
+      if(turn.project.blocked) return teamRuntime(context).decline(
+        '没有找到可唯一修改的同会话版本或条件。请提供完整的文字方案与本次要求。','missing_context')
+      const {restore,brief}=turn.project
+      if(!restore) return runWriting(context,brief,'assess')
+      await turn.verifySource()
+      await store.transaction(binding,async db=>{
+        await memoryStore(db,employee,randomUUID()).lock()
+        if(turn.lease?.step!==1 || !await policyCurrent(db,turn) ||
+          turn.lease.revision!==await activeRevision(db,employee)) throw new UnverifiedTask()
+        signal.throwIfAborted()
+        await recordAgentStep(db,eventKey,1,'local_result')
+        await persistStep(db,turn,1,remaining(),{answer:restore,events:[{kindCode:50,operationCode:230,phaseCode:20}]})
+      })
+      return restore
+    }
     const reference=plannedReference(turn)
     if(reference==='clarify') return referenceHelp
     const batch=reference?undefined:batchPrompts(text,turn.selected)

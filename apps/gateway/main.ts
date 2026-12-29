@@ -1,3 +1,5 @@
+import { centerRequest } from './work-center.ts'
+import { centerPath } from '../../packages/contracts/work-center.ts'
 import { handleToolRpc, mcpPath } from './tool-mcp.ts'
 import { rmSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -46,6 +48,12 @@ async function serve(req: IncomingMessage, res: ServerResponse, url: URL, reques
   }
   // 浏览器带上当前页的令牌，旧标签页不能凭新账号的 Cookie 读取数据。
   if (req.method !== 'GET' || req.headers['x-csrf-token'] || path === agentReceiptsPath) auth.requireCsrf(req,session)
+  if (path.startsWith(centerPath+'/')) {
+    auth.requireCsrf(req,session)
+    if(!await session.valid()) throw new Rejected()
+    const data=await centerRequest(req,url,db,session,requestId)
+    return reply(res,data,req.method==='GET'?'查询成功':'已更新个人任务')
+  }
   if (path === mcpPath) {
     if(url.search) throw new Rejected(Reason.InvalidField)
     return handleToolRpc(req,res,db,session)
