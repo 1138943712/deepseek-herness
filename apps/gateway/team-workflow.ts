@@ -198,7 +198,7 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
     // 批次登记前读取本人的受控分工稿，不把材料交给无关分支，不在提交事务内再开启读事务。
     const originals=evidence && replan?await Promise.all(receipts.map((_,i)=>load(flow,i+1))):undefined
     const answer=await batch<QualityDecision|ReplanDecision>(previous,[{template:reviewer,operation:260,
-      run:o=>checkBrief(o,question,constraints,draft,dynamic && replan && spare()>=3,extra,flow.reviewRetry)}],async([result],db,[reviewStep])=>{
+      run:o=>checkBrief(o,question,constraints,draft,dynamic && replan && spare()>=3,extra,flow.reviewRetry,flow.reviewIssue)}],async([result],db,[reviewStep])=>{
       const candidate=result.action==='replan'?draft:withoutLedger(result.answer,evidence)
       const outcome=result.action==='replan'?undefined:result.action==='clarify'?
         {reason:'clarify' as const,answer:result.answer}:deliverChecked(question,constraints,candidate,evidence)
@@ -212,6 +212,14 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
           await recordAgentStep(db,eventKey,reviewStep,'replan')
           const revised=local?next.revised.map(id=>planEvent(graph,constraints.clauses,id)):[]
           return {...checkpoint(),events:[taskEvent(100),...revised]}
+        }
+        if(local && !local.redo.length && result.action!=='replan' && spare()===1) {
+          const correction:Entry={reviewIssue:local.issue}
+          if(replay(initial,[...entries,correction],count,limits())) {
+            entries.push(correction)
+            await recordAgentStep(db,eventKey,reviewStep,'correction')
+            return {...checkpoint(),events:[taskEvent(110)]}
+          }
         }
       }
       if(!outcome || outcome.reason) {

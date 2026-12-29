@@ -883,11 +883,13 @@ async function measuredBranches(owner:Account,other:Account) {
   const question='请自主规划青禾书社读书会方案，参与人数12人，每人餐费38元，场地费200元，总预算700元，先核算总费用和结余，再根据预算安排签到流程，最后列出雨天预案。'
   const {store,binding}=owner
   for(const mode of ['low','normal','repeatCap','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge',
-    'forcedMerge','branchConflict','branchRestart','branchLimited','dedup','reviewEmpty','reviewRestart','reviewRepeated','reviewLimited']) {
+    'forcedMerge','branchConflict','branchRestart','branchLimited','dedup','reviewEmpty','reviewRestart','reviewRepeated','reviewLimited',
+    'lastRepair','lastRestart','lastRepeat','lastLimited','lastOriginal']) {
+    const last=mode.startsWith('last')
     const localized=mode.startsWith('branch')
     const merge=mode==='merge' || mode==='forcedMerge'
     const job=await setup(owner,question,false,{sessionId:randomUUID(),eventId:randomUUID(),
-      maxSteps:mode==='low'?4:mode==='reviewLimited'?7:localized?mode==='branchLimited'?10:11:mode==='amend' || merge?10:8})
+      maxSteps:mode==='low'?4:mode==='reviewLimited' || mode==='lastLimited'?7:localized?mode==='branchLimited'?10:11:mode==='amend' || merge?10:8})
     const calls:string[]=[]
     let people=12
     const request:typeof fetch=async(_,init)=>{
@@ -954,11 +956,19 @@ async function measuredBranches(owner:Account,other:Account) {
         if(localized && calls.filter(c=>c==='edit').length===1) return reply(text+'参与人数共18人。')
         if(mode==='dedup') return reply(text+'\n\n餐费 38 元 × 12 人 = 456 元、场地费 200 元。\n按 12 人核算，合计 656 元，预算 700 元，结余 44 元。')
         if(mode==='repeatCap') return reply(text+'总预算为700元，按计划签到。')
-        if(merge && calls.filter(c=>c==='edit').length===1) return reply(text+'合计 999 元')
+        if((merge || last && mode!=='lastOriginal') && calls.filter(c=>c==='edit').length===1) return reply(text+'合计 999 元')
         return reply(text)
       }
       calls.push('review')
       assert.ok(data.draft)
+      if(last) {
+        const retry=calls.filter(c=>c==='review').length===2
+        assert.equal(data.draft,mode==='lastOriginal'?text:text+'合计 999 元')
+        assert.equal(body.messages[0].content.includes('总费用有误'),retry)
+        assert.doesNotMatch(JSON.stringify(body),/998 元/u)
+        if(!retry || mode==='lastRepeat') return checked('repair',8,'fixed',text+'合计 998 元')
+        return mode==='lastOriginal'?checked('pass',8):checked('repair',8,'fixed',text)
+      }
       if(mode.startsWith('review')) {
         const retry=calls.filter(c=>c==='review').length===2
         assert.equal(body.messages[0].content.includes('上次终审声明修订'),retry)
@@ -1020,7 +1030,7 @@ async function measuredBranches(owner:Account,other:Account) {
         assert.deepEqual(await saved(owner),[])
         continue
       }
-    } else if(mode==='reviewRestart') {
+    } else if(mode==='reviewRestart' || mode==='lastRestart') {
       await assert.rejects(first.run(job.turn,event=>{
         if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===110) throw Error('终审待纠正时中断')
       }),/终审待纠正时中断/u)
@@ -1041,7 +1051,12 @@ async function measuredBranches(owner:Account,other:Account) {
     } else await first.run(job.turn)
     const answer=(await job.read())?.reply
     assert.ok(answer,mode)
-    if(mode==='branchLimited') {
+    if(mode==='lastLimited' || mode==='lastRepeat') {
+      assert.doesNotMatch(answer,/998|999|入口签到/u)
+      assert.match(answer,/合计|未通过|核算/u)
+      assert.deepEqual(calls,['plan','tool','cost','rain','sign','edit','review',...mode==='lastRepeat'?['review']:[]])
+      assert.equal((await job.usage()).length,calls.length)
+    } else if(mode==='branchLimited') {
       assert.match(answer,/参与人数/u)
       assert.doesNotMatch(answer,/18人|十八人/u)
       assert.deepEqual(calls,['plan','tool','cost','rain','sign','edit','review'])
@@ -1064,7 +1079,7 @@ async function measuredBranches(owner:Account,other:Account) {
       }
       assert.deepEqual(calls,['plan','tool',...mode==='decisionRetry'?['tool']:[],'cost','rain',
         ...amend?['tool','cost']:mode==='correction'?['cost']:[],'sign',...mode==='retry'?['sign']:[],
-        'edit','review',...mode.startsWith('review')?['review']:merge?['edit','review']:localized?['rain','sign','edit','review']:[]],mode)
+        'edit','review',...last || mode.startsWith('review')?['review']:merge?['edit','review']:localized?['rain','sign','edit','review']:[]],mode)
       const expected=calls.map(name=>[name==='plan'?34:name==='edit'?28:name==='review'?30:26,20])
       if(mode==='retry') expected[4][1]=30
       if(mode==='decisionRetry') expected[1][1]=30

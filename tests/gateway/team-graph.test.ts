@@ -319,3 +319,22 @@ test('明确要求拆解时拒绝把所有条款塞进唯一分组',async()=>{
   const value=await planWriting(model(JSON.stringify(compact)),[...clauses,'提醒'],5)
   assert.equal(value.diagnostic,'bad_assignment')
 })
+
+test('核算末步纠正保留成功终审和原合稿，只接受一次固定原因，不能突破策略',()=>{
+  const measured=[{plan,measure:1},{queried:1},...merged.slice(1)]
+  const repair={reviewIssue:'fact_total'}
+  const entries=[...measured,repair]
+  const cap={...limits,maxSteps:8}
+  const flow=replay('dynamic',entries,4,cap)
+  assert.deepEqual(flow?.previous,[34,26,26,26,26,28,30])
+  assert.equal(flow?.draft,6)
+  assert.equal(flow?.feedback,'')
+  assert.equal(flow?.corrections,1)
+  assert.equal(flow?.reviewIssue,'fact_total')
+  assert.equal(restoreFlow(fixture(entries),index,'dynamic',8,cap)?.draft,6)
+  for(const change of [{maxSteps:7},{maxSteps:9},{maxReplans:0},{maxCorrections:0}])
+    assert.equal(replay('dynamic',entries,4,{...cap,...change}),undefined)
+  for(const altered of [[...merged,repair],[...entries,repair],[...entries,{invalidReview:true}],
+    [...measured,{reviewIssue:'__proto__'}],[...measured,{reviewIssue:'other'}],[...measured,{...repair,text:'内容'}]])
+    assert.equal(replay('dynamic',altered,4,cap),undefined)
+})

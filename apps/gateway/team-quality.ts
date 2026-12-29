@@ -1,3 +1,4 @@
+import { correctionFor } from './branch-repair.ts'
 import { factIssue,factTitle } from './branch-facts.ts'
 import { checkDelivery } from './team-numbers.ts'
 import { handoff,type Handoff } from './branch-delivery.ts'
@@ -125,9 +126,9 @@ function same(expected:readonly string[],actual:unknown) {
 export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
   draft:string):Promise<TeamResult<QualityDecision>>
 export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string,replan:boolean,extra?:Handoff,recheck?:boolean):Promise<TeamResult<QualityDecision|ReplanDecision>>
+  draft:string,replan:boolean,extra?:Handoff,recheck?:boolean,reviewIssue?:string):Promise<TeamResult<QualityDecision|ReplanDecision>>
 export async function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string,replan=false,extra?:Handoff,recheck=false):Promise<TeamResult<QualityDecision|ReplanDecision>> {
+  draft:string,replan=false,extra?:Handoff,recheck=false,reviewIssue?:string):Promise<TeamResult<QualityDecision|ReplanDecision>> {
   const denied={inputTokens:null,outputTokens:null,failure:'forbidden'} as const
   if(!validBrief(question,options.key,4000) || !validBrief(draft,options.key,12000)) return denied
   // 用原话重新核对完整性。只发送本地重建的字段，防止漏查和调用方对象夹带私有信息。
@@ -152,7 +153,9 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   const prompt='facts' in material?combinedInstructions:instructions
   const redirect=replan?'\n若某些条款需要原分工重新论证，不能直接修正，改为只返回 {"redo":[1]}。数组填需重做的原条款编号，不得重复。缺少用户信息仍须澄清。':''
   const advice=evidence?'\n核算已由网关完成。账目字段由 evidence 确认即可，无须为补写账目选择修订。若不需要改正文，必须用 pass、全部 ok 和空 answer。修订必须至少有一项 fixed，且 answer 要有实际修改。':''
-  const correction=recheck?'\n上次终审声明修订却未给出一致的修订标记和改稿。请独立复核原稿，严格按上述协议作答。':''
+  const guidanceForIssue=reviewIssue && correctionFor(reviewIssue)
+  const correction=guidanceForIssue?'\n上次终审结果仍与核算冲突。'+guidanceForIssue+
+    '请按 evidence 重新核对原合稿。正文有误时必须返回完整修订稿，保留执行细节，金额与算式由网关补齐。':recheck?'\n上次终审声明修订却未给出一致的修订标记和改稿。请独立复核原稿，严格按上述协议作答。':''
   const result=await teamStep(options,prompt(count,evidence?transfer.guidance:guidance+transfer.guidance)+redirect+advice+correction,content)
   if(result.failure) return result
   const usage=usageOf(result)

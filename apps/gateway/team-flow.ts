@@ -9,7 +9,7 @@ import type { PriorStep } from './team-runtime.ts'
 export const planner=34,writer=26,editor=28,reviewer=30
 export const assignmentSteps=[310,320,330,340,350] as const
 export type Limits=Pick<AgentPolicy,'maxSteps'|'maxReplans'|'maxCorrections'>
-export type Entry={plan:WorkGraph;measure?:number;people?:true}|{queried:number}|{changed:number}|{needs:number[];invalid:number}|{edited:true}|{invalidReview:true}|{redo:number[];issue:string}
+export type Entry={plan:WorkGraph;measure?:number;people?:true}|{queried:number}|{changed:number}|{needs:number[];invalid:number}|{edited:true}|{invalidReview:true}|{reviewIssue:string}|{redo:number[];issue:string}
 export interface Flow {
   graph:WorkGraph
   receipts:number[]
@@ -19,6 +19,7 @@ export interface Flow {
   previous:PriorStep[]
   retry:number
   reviewRetry?:true
+  reviewIssue?:string
   corrections:number
   replans:number
   measure?:{clause:number;group:number;step:number}
@@ -96,6 +97,14 @@ export function replay(initial:WorkGraph|'dynamic',entries:readonly unknown[],co
       if(!fields(entry,['edited']) || entry.edited!==true || !flow.receipts.every(Boolean)) return
       flow.previous.push(editor)
       flow.draft=flow.previous.length
+    } else if(fields(entry,['reviewIssue'])) {
+      // 有效终审回执与核算冲突，最后一步只重审原合稿。保留已计量的成功回执及合稿摘要。
+      if(typeof entry.reviewIssue!=='string' || !Object.hasOwn(factFeedback,entry.reviewIssue) ||
+        !flow.measure || flow.reviewRetry || flow.previous.length+2!==limits.maxSteps ||
+        flow.replans>=limits.maxReplans || ++flow.corrections>limits.maxCorrections) return
+      flow.reviewRetry=true
+      flow.reviewIssue=entry.reviewIssue
+      flow.previous.push(reviewer)
     } else if(fields(entry,['invalidReview'])) {
       if(entry.invalidReview!==true || !flow.measure || flow.reviewRetry || ++flow.corrections>limits.maxCorrections) return
       flow.reviewRetry=true
