@@ -40,6 +40,7 @@ execute_tests() {
   suite=image-db.ts
   if [ "${1:-}" = "--agent-team" ]; then suite=team-db.ts; fi
   if [ "${1:-}" = "--agent-six" ]; then suite=project-db.ts; fi
+  if [ "${1:-}" = "--agent-control" ]; then suite=run-control-db.ts; fi
   if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
   if [ "${1:-}" = "--image-agent" ]; then suite=image-agent-db.ts; fi
   if [ "${1:-}" = "--image-send" ]; then suite=image-send-db.ts; fi
@@ -62,7 +63,7 @@ if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ] 
   execute_tests "$1"
   exit 0
 fi
-if [ "${1:-}" = "--agent-six" ]; then
+if [ "${1:-}" = "--agent-six" ] || [ "${1:-}" = "--agent-control" ]; then
   execute_tests "$1"
   exit 0
 fi

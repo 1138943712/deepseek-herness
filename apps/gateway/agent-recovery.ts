@@ -1,4 +1,5 @@
 import { isAttempts,positions,type Attempt } from './team-attempts.ts'
+import { isAmendment,pausedChat,pauseRequested } from '../../packages/contracts/run-control.ts'
 import { isWorkId } from '../../packages/contracts/work-records.ts'
 import { projectAnchor, prepareProject } from './project-session.ts'
 import { hasWork, lessonRevision, saveWork } from './work-records.ts'
@@ -34,9 +35,13 @@ export interface AgentLease {
   progress:ChatProgress[]
   checkpoint?:unknown
   attempts?:Attempt[]
+  amendment?:string
+  supportsAmendment?:boolean
+  paused?:boolean
   focusKey?:string
 }
 export class UnverifiedTask extends Error {}
+export class RunPaused extends Error {}
 class UserStopped extends Error {}
 
 /** 回执与请求账本分别结算。只有首次成功写入终态的执行者登记停止原因。 */
@@ -55,6 +60,8 @@ export async function settleRunStop(db:PoolClient,turn:Turn,step:number,signal:A
 }
 interface Data {
   attempts?:Attempt[]
+  supportsAmendment?:boolean
+  control?:{amendment:string}
   anchor?:string|null
   recoveryVersion?:2|3
   policy?:AgentPolicy
@@ -70,6 +77,9 @@ function isData(raw:unknown): raw is Data {
   if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 && raw.recoveryVersion!==3 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
   if(raw.attempts!==undefined && (raw.recoveryVersion!==3 || !isAttempts(raw.attempts))) return false
+  if(raw.supportsAmendment!==undefined && (raw.supportsAmendment!==true || raw.recoveryVersion!==3)) return false
+  if(raw.control!==undefined && (!raw.supportsAmendment || !fields(raw.control,['amendment']) ||
+    !isAmendment(raw.control.amendment))) return false
   if(raw.anchor!=null && !isWorkId(raw.anchor)) return false
   if(raw.recoveryVersion===3 && (!isAgentPolicy(raw.policy)||!validSources(raw.sources))) return false
   if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
@@ -138,6 +148,36 @@ export async function policyCurrent(db:PoolClient,turn:Turn) {
     (!turn.anchor || await hasWork(db,turn.binding,turn.anchor,turn.lease?.revision,turn.text))
 }
 
+type ControlSource=Pick<Row,'event_key'|'memory_revision'|'step_no'|'checkpoint'>
+function editable(binding:Binding,row:ControlSource) {
+  const cipher=context(binding,row.event_key,row.memory_revision,row.step_no)
+  const data=cipher.open(row.checkpoint)
+  if(!isData(data) || !data.supportsAmendment || data.control || !data.attempts ||
+    !record(data.checkpoint) || data.checkpoint.flow!==1 || data.refs.length || data.sources?.length || data.prior)
+    return
+  const layout=positions({step:row.step_no,attempts:data.attempts})
+  if(!layout || layout.pending) return
+  const first=Array.isArray(data.checkpoint.entries)?data.checkpoint.entries[0]:undefined
+  return {cipher,data,canChangePeople:record(first) && positive(first.measure) && first.people===true}
+}
+
+/** 旧版分工没有主动声明修订能力，不允许把修改指令交给会忽略它的执行器。 */
+export function changesAllowed(binding:Binding,row:ControlSource) {
+  try {
+    const enabled=editable(binding,row)
+    return {canAmend:!!enabled,canChangePeople:!!enabled?.canChangePeople}
+  } catch {return {canAmend:false,canChangePeople:false}}
+}
+
+/** 只在员工已暂停的文字分工断点上附加一次指令，不修改原消息哈希、历史尝试或回执序号。 */
+export function amendCheckpoint(binding:Binding,row:ControlSource,amendment:string) {
+  const enabled=editable(binding,row)
+  if(!enabled || !isAmendment(amendment) || amendment.startsWith('人数') && !enabled.canChangePeople)
+    throw new UnverifiedTask()
+  const {data,cipher}=enabled
+  return cipher.seal({...data,control:{amendment}})
+}
+
 /** 与原消息去重记录一起提交。请求未登记前即使实例退出也可核对原事件。 */
 export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Input,prepare?:(turn:Turn,revision:string)=>void) {
   const {binding,eventKey,refs,scope}=turn
@@ -194,6 +234,8 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const next=out.answer ? step : step+width
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
   const data:Data={attempts:out.attempts??lease.attempts,anchor:turn.anchor,sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  if(lease.supportsAmendment) data.supportsAmendment=true
+  if(lease.amendment) data.control={amendment:lease.amendment}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
   let payload:unknown=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
@@ -219,9 +261,18 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
       execution_id=CASE WHEN $5::smallint=30 THEN NULL ELSE execution_id END,
       lease_until=CASE WHEN $5::smallint=30 THEN NULL ELSE clock_timestamp()+interval '10 seconds'+$11*interval '1 millisecond' END
     FROM app.agent_settings s WHERE singleton=1 AND r.employee_id=$1 AND event_key=$2 AND execution_id=$3
-      AND step_no=$4 AND stage_code IN (10,20) AND recover_until>clock_timestamp() AND lease_until>clock_timestamp()`,
+      AND step_no=$4 AND stage_code IN (10,20) AND recover_until>clock_timestamp() AND lease_until>clock_timestamp()
+    RETURNING r.progress`,
     [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[]),sources,out.waitMs??0])
   if(result.rowCount!==1) throw Error('任务已撤销或过期')
+  // 已登记批次照常入账。持有行锁时再检查暂停，移交执行权与持久化断点必须一起提交。
+  if(stage===Stage.Ready && pauseRequested(result.rows[0].progress)) {
+    const held=await db.query(`UPDATE app.agent_run SET execution_id=gen_random_uuid(),lease_until=recover_until
+      WHERE employee_id=$1 AND event_key=$2 AND execution_id=$3 AND stage_code=10`,
+      [binding.employeeId,eventKey,lease.owner])
+    if(held.rowCount!==1) throw new UnverifiedTask()
+    lease.paused=true
+  }
   // 仅已通过终审的文字与逐字恢复的旧稿可以成为版本。未确认交付前由行策略隐藏。
   const checked=out.template===30 && out.events?.some(e=>e.kindCode===50 && e.phaseCode===20 &&
     (e.operationCode===270 || e.operationCode===280))
@@ -310,7 +361,9 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string,
   // 批次开始时就登记角色，便于断流后看到在途分工。取消或租约过期也要关闭尚未结束的角色。
   const progress=row.progress
   if(statusCode===RecoveryStatus.Stopped && Array.isArray(progress) && progress.every(isChatProgress)) {
-    const active=progress.filter(item=>item.kindCode===50 && item.operationCode!==370).filter(item=>item.operationCode>=140)
+    // 暂停指令不是角色回执；取消时仍须关闭暂停前已经登记、尚未返回的分工。
+    const active=progress.filter(item=>item.kindCode===50 && item.operationCode!==370)
+      .filter(item=>item.operationCode>=140 && ![400,410,420].includes(item.operationCode))
     const lastEnd=active.findLastIndex(item=>item.phaseCode!==10)
     for(const event of active.slice(lastEnd+1)) progress.push({...event,phaseCode:30})
   }
@@ -477,6 +530,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       if(final?.statusCode!==RecoveryStatus.Completed || final.reply!==answer) throw Error('最终答复尚未核实')
       return answer
     } catch(error) {
+      if(error instanceof RunPaused) return pausedChat
       if(error instanceof UnverifiedTask && turn.recoveryVersion) {
         // 只终止本执行者未发送的步骤，或刚完成而原消息已撤销的待交付结果。
         await store.transaction(turn.binding,async db=>{
@@ -507,8 +561,11 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         || row.budget_ms<=0 || !Array.isArray(row.progress) || !row.progress.every(isChatProgress)) throw Error()
       const data=context(binding,eventKey,revision,step).open(row.checkpoint)
       if(!isData(data) || data.requiresPrior && !data.prior || (step>1)!==(data.checkpoint!==undefined)) throw Error()
+      if(pauseRequested(row.progress) ||
+        !!data.control!==row.progress.some(e=>e.kindCode===50 && e.operationCode===420)) throw new UnverifiedTask()
       const lease:AgentLease={marker,inputHash:row.input_hash,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
-        checkpoint:data.checkpoint,attempts:data.attempts,focusKey:data.focusKey}
+        checkpoint:data.checkpoint,attempts:data.attempts,focusKey:data.focusKey,
+        amendment:data.control?.amendment,supportsAmendment:data.supportsAmendment}
       const layout=positions(lease)
       if(!layout || layout.pending && (layout.pending.until>Date.now()+30000 || !data.policy || step+layout.pending.failed.length-1>data.policy.maxSteps)) throw new UnverifiedTask()
       if(layout.pending) {

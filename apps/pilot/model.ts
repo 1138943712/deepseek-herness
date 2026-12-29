@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { imageReply, imageToolName } from '../../plugins/harness/image.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
 import { ChatStep, chatData, interruptedChat as interrupted, progressText, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
+import { pausedChat } from '../../packages/contracts/run-control.ts'
 import { httpOutcome, metrics } from './monitor.ts'
 
 // 限制编码后的整个 JSON 请求，含历史、工具说明和图片。
@@ -187,7 +188,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, firstC
           delete delta.content
           delta.tool_calls = fallback.tool_calls
         } else delta.content = local ? delta.content + answer : answer
-        if(task) delta.content='> 执行记录结束\n\n'+delta.content
+        if(task) delta.content=(answer===pausedChat?'> 本轮等待继续\n\n':'> 执行记录结束\n\n')+delta.content
         else if (queries) delta.content = '> 共调用 ' + queries + ' 次工具\n\n' + delta.content
       } catch {
         delta.content = (task ? '> 执行记录中断\n\n' : queries ? '> 已记录 ' + queries + ' 次工具调用\n\n' : '') + interrupted

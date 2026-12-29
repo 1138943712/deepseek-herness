@@ -51,7 +51,7 @@ async function serve(req: IncomingMessage, res: ServerResponse, url: URL, reques
   if (path.startsWith(centerPath+'/')) {
     auth.requireCsrf(req,session)
     if(!await session.valid()) throw new Rejected()
-    const data=await centerRequest(req,url,db,session,requestId)
+    const data=await centerRequest(req,url,db,session,requestId,memoryServer.cancelAgent)
     return reply(res,data,req.method==='GET'?'查询成功':'已更新个人任务')
   }
   if (path === mcpPath) {

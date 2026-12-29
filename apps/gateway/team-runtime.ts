@@ -4,7 +4,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { matchesUsage, positions, type PriorStep, type Attempt } from './team-attempts.ts'
 import type { ChatProgress, TaskOperation } from '../../packages/contracts/chat-progress.ts'
 import type { Reference } from '../../packages/contracts/memory.ts'
-import { activeRevision, dispatch, persistStep, policyCurrent, settleRunStop, UnverifiedTask } from './agent-recovery.ts'
+import { activeRevision, dispatch, persistStep, policyCurrent, settleRunStop, UnverifiedTask, RunPaused } from './agent-recovery.ts'
 import { recordAgentStep } from './agent-settings-runtime.ts'
 import { registerUsage, settleUsage, type Turn } from './chat-service.ts'
 import { chatModel } from './deepseek-chat.ts'
@@ -249,7 +249,9 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
       lease.checkpoint=saved.checkpoint
       if(saved.attempts) lease.attempts=saved.attempts
     }
+    if(lease.paused) progress?.(taskEvent(400))
     for(const event of saved.events) progress?.(event)
+    if(lease.paused) throw new RunPaused()
     if(saved.attempts) return batch(previous,members,combine,reserve,correct,canRetry)
     return saved.answer
   }

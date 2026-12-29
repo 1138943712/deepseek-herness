@@ -34,6 +34,9 @@ const stopped:RunSummary={...empty,stageCode:60,steps:[{step:1,kind:70,tool:null
 const browser=await chromium.launch({channel:'chrome',headless:true})
 try {
   const context=await browser.newContext({viewport:{width:1280,height:900},locale:'zh-CN',serviceWorkers:'block'})
+  await context.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+    async writeText(text:string) {Object.assign(window,{copiedForTest:text})},
+  }}))
   const page=await context.newPage()
   page.setDefaultTimeout(5000)
   const errors:string[]=[],writes:string[]=[]
@@ -41,6 +44,8 @@ try {
   let lessons:Lesson[]=[]
   let projects=[latest,first]
   let conflict=false,delay=false
+  let interactive=false,controlState:10|20|30=10,versionNo=1
+  const commands:number[]=[]
   const pending=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
   const token=()=>employee??'anonymous'
   page.on('pageerror',e=>errors.push(e.message))
@@ -66,12 +71,41 @@ try {
       const query=centerQuery(method,url,method==='POST'?req.postDataJSON():undefined)
       assert.ok(query,method+' '+path)
       if(query.kind==='timeline') {
+        assert.equal(query.monitor,true)
+        if(interactive) {
+          const item:RunSummary={...empty,stageCode:controlState===30?10:20,
+            calls:[{step:1,template:34,status:20,estimate:'0.0100000000',cost:'0.000000'},
+              {step:2,template:26,status:20,estimate:'0.0000000001',cost:'0.000000'}],
+            steps:[{step:2,kind:10,tool:50,reason:null,ms:2}],
+            monitor:{groups:[
+              {groupNo:1,titleCode:20,after:[],phaseCode:20},
+              {groupNo:2,titleCode:30,after:[1],phaseCode:null},
+            ],control:{id:cursor,versionNo,stateCode:controlState,canPause:controlState===10,
+              canAmend:controlState===30,canChangePeople:controlState===30,until:'2026-12-31T00:00:00.000Z'}}}
+          const result={list:[item],nextCursor:null,hasMore:false}
+          assert.ok(isTimeline(result))
+          if(controlState===20) controlState=30
+          return ok(result)
+        }
         assert.ok(!query.cursor || query.cursor===cursor)
         const more=employee===userA && !query.cursor
         const list=more?[task,...Array.from({length:19},()=>empty)]:employee===userA?[stopped]:[]
         const result={list,hasMore:more,nextCursor:more?cursor:null}
         assert.ok(isTimeline(result))
         return ok(result)
+      }
+      if(query.kind==='control') {
+        assert.ok(interactive)
+        assert.equal(query.id,cursor)
+        assert.equal(query.versionNo,versionNo++)
+        commands.push(query.actionCode)
+        if(query.actionCode===10) controlState=20
+        if(query.actionCode===20) {
+          assert.equal(query.amendment,'人数改成18人，预算不变')
+          controlState=10
+        }
+        if(query.actionCode===30) interactive=false
+        return ok(null)
       }
       if(query.kind==='versions') {
         const rows=employee===userA?projects:[]
@@ -164,6 +198,28 @@ try {
   assert.match(details,/估价 未知 · 实扣 0\.000000/u)
   assert.match(details,/估价 0\.0000500000 · 实扣 未知/u)
   await width()
+  interactive=true
+  await button('刷新').click()
+  await expectText(/工具调用 1 次 · 合计估价 0\.0100000001 · 合计实扣 0/u)
+  assert.equal(await card.getByRole('listitem').count(),2)
+  await expectText(/依赖分工 1/u)
+  await button('暂停执行').click()
+  await expectText('暂停中')
+  await expectText('已暂停')
+  await page.setViewportSize({width:320,height:700})
+  await panel.getByLabel('继续方式').selectOption('people')
+  await button('补充并继续').click()
+  await panel.getByText(/请填写 1 至 99999/u).waitFor()
+  assert.deepEqual(commands,[10])
+  await panel.getByLabel('新人数').fill('18')
+  await width()
+  await button('补充并继续').click()
+  await button('暂停执行').waitFor()
+  page.once('dialog',dialog=>void dialog.accept())
+  await button('取消任务').click()
+  await expectText('动态规划 · 6 次模型请求')
+  assert.deepEqual(commands,[10,20,30])
+  await page.setViewportSize({width:1280,height:900})
   await button('下一页').click()
   await expectText('超时')
   await card.locator('summary').click()
@@ -171,6 +227,9 @@ try {
   await button('上一页').click()
   await button('查看成稿').click()
   await expectText('甲版终稿')
+  await button('复制跨会话续作指令').click()
+  assert.equal(await page.evaluate(()=>Reflect.get(window,'copiedForTest')),'续作项目 '+latestId+'，人数改为18人，其他不变')
+  assert.deepEqual(writes,[])
   assert.equal(await content.locator('pre').innerText(),latest.answer)
   assert.equal(await content.locator('img').count(),0)
   await button('查看来源版本').click()
@@ -264,5 +323,5 @@ try {
   await page.locator('#gate').waitFor()
   assert.equal(await content.textContent(),'')
   assert.deepEqual(errors,[])
-  console.info('PASS Chrome 任务中心。模拟登录、计划与费用、分页、来源版本、经验变更和冲突、窄屏、换账号清理及迟到响应均通过。')
+  console.info('PASS Chrome 任务中心。分工进度、暂停续作与取消、金额精度、指令复制、版本、经验、窄屏、换账号和迟到响应均通过。')
 } finally {await browser.close()}

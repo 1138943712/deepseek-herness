@@ -1,0 +1,94 @@
+import type { PoolClient } from 'pg'
+import { AuditAction,AuditOutcome,Reason } from '../../packages/contracts/enums.ts'
+import { isChatProgress,type ChatProgress } from '../../packages/contracts/chat-progress.ts'
+import { RunStage as Stage } from '../../packages/contracts/agent-recovery.ts'
+import { controlActions as Action,controlStates as State,pauseRequested,
+  type ControlCommand,type RunMonitor } from '../../packages/contracts/run-control.ts'
+import { activeRevision,amendCheckpoint,closeRun } from './agent-recovery.ts'
+import { readAgentPolicy } from './agent-settings-runtime.ts'
+import { memoryStore } from './memory-store.ts'
+import { Rejected,type Binding } from './store.ts'
+
+// 仅用已有的员工范围分页标识定位任务。绝不把 marker、原事件键、执行权令牌投影给页面。
+export const runCursorSql=`encode(sha256(convert_to('runs/'||r.employee_id::text||'/'||
+  r.auth_version::text||'/'||r.event_key,'UTF8')),'hex')`
+
+/** 只显示最近一次分工尝试的进度。重排依赖后，上次草稿不再代表本轮完成。 */
+export function runMonitor(id:string,stage:number,progress:ChatProgress[],until:Date,expired:boolean):RunMonitor {
+  const groups:RunMonitor['groups']=[]
+  let attempts=0,writing=false,amended=false,merging=false,finalizing=false
+  for(const e of progress) {
+    if(e.kindCode!==50) continue
+    if(e.operationCode===370) {
+      groups[e.groupNo-1]={groupNo:e.groupNo,titleCode:e.titleCode,after:e.after,phaseCode:null}
+      continue
+    }
+    if(e.operationCode===250) writing=true
+    if(e.operationCode===360) merging=true
+    if(e.operationCode===260) finalizing=e.phaseCode===10
+    if(e.operationCode===400) attempts++
+    if(e.operationCode===420) amended=true
+    const index=e.operationCode/10-31
+    if(groups[index]) groups[index].phaseCode=e.phaseCode
+  }
+  if(expired || stage!==Stage.Ready && stage!==Stage.Sending) {
+    for(const group of groups) if(group?.phaseCode===10) group.phaseCode=30
+    return {groups,control:null}
+  }
+  // 版本只随人工指令前进，模型在两次读取间正常推进不会导致暂停意图丢失。
+  const held=pauseRequested(progress)
+  const stateCode=held?(stage===Stage.Sending?State.Pausing:State.Paused):State.Running
+  const last=progress.findLast(e=>e.kindCode===50 && e.operationCode!==400)
+  const refused=last?.kindCode===50 && last.operationCode===390
+  return {groups,control:{id,versionNo:1+2*attempts-Number(held),stateCode,until:until.toISOString(),
+    canPause:writing && !held && !finalizing && attempts<3 && progress.length<48,
+    canAmend:stateCode===State.Paused && groups.length>0 && !merging && !amended && !refused}}
+}
+
+interface ControlRow {
+  marker:string; event_key:string; stage_code:number; memory_revision:string; config_version:number
+  step_no:number; checkpoint:Buffer; progress:unknown; recover_until:Date; expired:boolean
+}
+
+/** 控制操作不执行模型。暂停保全当前批次，继续只交给原有领取器，取消在事务提交后才中止本进程请求。 */
+export async function controlRun(db:PoolClient,binding:Binding,requestId:string,command:ControlCommand) {
+  const {id,versionNo,actionCode,amendment}=command
+  const args=[binding.employeeId,binding.version,id]
+  await memoryStore(db,binding.employeeId,requestId).lock()
+  const {rows:[row]}=await db.query<ControlRow>(`SELECT marker,event_key,stage_code,memory_revision,config_version,
+    step_no,checkpoint,progress,recover_until,recover_until<=clock_timestamp() AS expired
+    FROM app.agent_run r WHERE employee_id=$1 AND auth_version=$2 AND `+runCursorSql+'=$3 FOR UPDATE',args)
+  if(!row) throw new Rejected(Reason.NotFound)
+  if(!Array.isArray(row.progress) || !row.progress.every(isChatProgress)) throw new Rejected(Reason.Unavailable)
+  const {control}=runMonitor(id,row.stage_code,row.progress,row.recover_until,row.expired)
+  if(!control || versionNo!==control.versionNo) throw new Rejected(Reason.StaleVersion)
+  if('valid' in binding && typeof binding.valid==='function' && !await binding.valid()) throw new Rejected()
+
+  const ids=[binding.employeeId,binding.version,row.event_key]
+  if(actionCode===Action.Cancel) {
+    if(!await closeRun(db,binding,row.marker,Stage.Cancelled)) throw new Rejected(Reason.StaleVersion)
+  } else {
+    const pausing=actionCode===Action.Pause
+    if(pausing ? !control.canPause : actionCode!==Action.Continue || control.stateCode!==State.Paused ||
+      amendment!==undefined && !control.canAmend) throw new Rejected(Reason.StaleVersion)
+    if(!pausing && (await activeRevision(db,binding.employeeId)!==row.memory_revision ||
+        (await readAgentPolicy(db)).configVersion!==row.config_version)) throw new Rejected(Reason.StaleVersion)
+    let updated:Buffer|null=null
+    if(amendment!==undefined) {
+      try {updated=amendCheckpoint(binding,row,amendment)}
+      catch {throw new Rejected(Reason.StaleVersion)}
+    }
+    const event:ChatProgress={kindCode:50,operationCode:pausing?400:amendment?420:410,phaseCode:20}
+    // 待执行时立即撤销旧执行权，防止继续时旧进程与新领取者并发。已登记时不碰租约和执行权。
+    const result=await db.query(`UPDATE app.agent_run SET progress=progress || $4::jsonb,
+      checkpoint=coalesce($5::bytea,checkpoint),changed_at=clock_timestamp(),
+      execution_id=CASE WHEN stage_code=10 THEN gen_random_uuid() ELSE execution_id END,
+      lease_until=CASE WHEN stage_code=20 THEN lease_until WHEN $6::boolean THEN recover_until ELSE clock_timestamp() END
+      WHERE employee_id=$1 AND auth_version=$2 AND event_key=$3 AND stage_code=$7 AND recover_until>clock_timestamp()
+        AND (stage_code=10 OR lease_until>clock_timestamp())`,
+      [...ids,JSON.stringify([event]),updated,pausing,row.stage_code])
+    if(result.rowCount!==1) throw new Rejected(Reason.StaleVersion)
+  }
+  await db.query('SELECT app.audit($1,$2,$3,$4,NULL)',[requestId,AuditAction.Reconcile,AuditOutcome.Success,row.marker])
+  return actionCode===Action.Cancel?row.marker:undefined
+}

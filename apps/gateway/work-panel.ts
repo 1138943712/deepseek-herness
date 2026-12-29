@@ -1,8 +1,9 @@
 import { agentRoleLabels, agentStepLabels, agentToolLabels, deliveryReasonLabels } from '../../packages/contracts/agent-settings.ts'
 import { runStageRegistry } from '../../packages/contracts/agent-recovery.ts'
 import { lessonOptions, lessonStatusRegistry, type Work, type Lesson, type WorkPage } from '../../packages/contracts/work-records.ts'
-import { taskLabels } from '../../packages/contracts/chat-progress.ts'
-import type { Timeline } from '../../packages/contracts/work-center.ts'
+import { planTitles,taskLabels } from '../../packages/contracts/chat-progress.ts'
+import type { RunSummary,Timeline } from '../../packages/contracts/work-center.ts'
+import type { RunControl } from '../../packages/contracts/run-control.ts'
 
 export const workPanelStyle=`
 #workOpen{display:flex;align-items:center;gap:6px;border:1px solid var(--line)}
@@ -27,6 +28,15 @@ export const workPanelStyle=`
 #workPanel .actions{margin:10px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #workPanel .tip{font-size:13px;color:var(--muted);margin-top:14px}
 #workPanel .log{border-left:2px solid var(--line);padding-left:12px;margin-top:8px;font-size:13px;line-height:1.9}
+#workPanel .branches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:6px;margin:2px 0;padding:0;list-style:none}
+#workPanel .branches li{display:grid;gap:3px;align-content:start;padding:9px 11px;border-left:3px solid #b8c5d5;background:#f5f7fb;border-radius:4px;font-size:13px}
+#workPanel .branches [data-phase="10"]{border-color:var(--blue);color:var(--blue)}
+#workPanel .branches [data-phase="20"]{border-color:#308466}
+#workPanel .branches [data-phase="30"]{border-color:#aa3e24}
+#workPanel .controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-block:4px}
+#workPanel .controls small{width:100%}
+#workPanel .controls input{width:95px;padding:7px;border-radius:8px;font:inherit;border:1px solid var(--line)}
+#workPanel .controls input[hidden]{display:none}
 #workNotice{font-size:13px;padding:4px 0;overflow-wrap:anywhere;color:var(--muted)}
 @media(max-width:980px){#desk>header{min-height:48px;height:auto;flex-wrap:wrap;gap:6px;padding-block:4px}}
 @media(max-width:600px){#workPanel main{padding-inline:16px}#desk>header .brand{margin-right:auto}#desk>header #identity{margin-left:0;display:block;max-width:35vw}#desk>header button{font-size:12px;padding:5px}}
@@ -39,6 +49,7 @@ export const workMarkup=`<dialog id="workPanel" aria-labelledby="workHeading">
 
 export const workLabels={
   retry:taskLabels[390],
+  plans:planTitles,
   stages:runStageRegistry.labels as Record<number,string>,roles:agentRoleLabels,tools:agentToolLabels,
   reasons:deliveryReasonLabels,steps:agentStepLabels,lessons:lessonStatusRegistry.labels as Record<number,string>,options:lessonOptions,
 }
@@ -51,6 +62,7 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
   let active='runs',page=1
   let epoch=0,writing=false
   let cancel:AbortController|undefined
+  let timer:number|undefined
   const cursors=['']
   function el<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cls='') {
     const node=document.createElement(tag)
@@ -67,6 +79,7 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
   const date=(raw:string)=>new Date(raw).toLocaleString('zh-CN',{hour12:false})
   const endpoint='agent-center/'
   function clear() {
+    window.clearTimeout(timer)
     epoch++
     cancel?.abort()
     content.replaceChildren()
@@ -88,11 +101,15 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
   }
   async function mutate(path:string,data:object,next:string) {
     if(writing) return
-    const current=epoch
+    window.clearTimeout(timer)
+    const current=++epoch
+    cancel?.abort()
+    cancel=new AbortController()
     writing=true
     notice.textContent='正在保存…'
     try {
-      await request(endpoint+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:cancel?.signal})
+      const result=await request(endpoint+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:cancel.signal})
+      if(path==='run-controls' && result!==null) throw Error('无法核实操作')
       if(current!==epoch) return
       writing=false
       change(next)
@@ -118,6 +135,10 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     actions.append(button('复制成稿',()=>void copy(work.answer).then(()=>{
       if(current===epoch) notice.textContent='已复制成稿'
     },()=>{if(current===epoch) notice.textContent='复制未完成，请手动选择正文。'})))
+    actions.append(button('复制跨会话续作指令',()=>void copy('续作项目 '+work.id+'，人数改为18人，其他不变').then(()=>{
+      if(current===epoch) notice.textContent='已复制示例。请把人数修改替换为你的要求后再发送。'
+    },()=>{if(current===epoch) notice.textContent='复制未完成，请重试。'})),
+      el('small','可在本人其他会话粘贴。发送前替换示例中的修改要求，原稿将再次提供给模型。'))
     const selector=options()
     const feedback=el('div','','actions')
     feedback.append(selector,button('保存为待确认经验',()=>void mutate('feedback',{workId:work.id,content:selector.value},'lessons')))
@@ -146,7 +167,7 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     }
   }
   function renderVersions(data:WorkPage) {
-    content.append(el('p','方案与聊天分开保存，删除聊天后仍需在此删除项目。同一会话中，紧接上一份成稿可说“预算改为450元，其他不变”或“恢复到第1版”。可引用最近24小时内且授权和记忆未变化的版本。','tip'))
+    content.append(el('p','方案与聊天分开保存，删除聊天后仍需在此删除项目。同一会话中，紧接上一份成稿可说“预算改为450元，其他不变”或“恢复到第1版”。跨会话时请打开目标成稿，复制续作指令。','tip'))
     if(!data.total) content.append(el('p','暂无版本。通过校验并交付的文字方案会保存在这里。','tip'))
     for(const row of data.list) {
       const card=el('article')
@@ -163,6 +184,78 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       content.append(bar)
     }
   }
+  function drawBranches(card:HTMLElement,row:RunSummary) {
+    const groups=row.monitor?.groups
+    if(!groups?.length) return
+    const list=el('ol','','branches')
+    list.setAttribute('aria-label','分工依赖与最近一次执行进度')
+    for(const {groupNo,titleCode,after,phaseCode} of groups) {
+      const item=el('li')
+      item.dataset.phase=String(phaseCode)
+      const phase=phaseCode===10?'进行中':phaseCode===20?'已完成':phaseCode===30?'已停止':
+        row.stageCode>=50?'未执行':'等待执行'
+      item.append(el('strong','分工 '+groupNo+' · '+labels.plans[titleCode]),
+        el('small',after.length?'依赖分工 '+after.join('、'):'独立分工'),el('span',phase))
+      list.append(item)
+    }
+    card.append(list)
+  }
+  function amount(calls:RunSummary['calls'],key:'estimate'|'cost') {
+    if(!calls.length || calls.some(c=>c[key]===null)) return '未知'
+    let total=0n
+    for(const call of calls) {
+      const value=call[key]
+      if(!value || !/^\d{1,10}(?:\.\d{1,10})?$/u.test(value)) return '未知'
+      const [whole,part='']=value.split('.')
+      total+=BigInt(whole+part.padEnd(10,'0'))
+    }
+    const digits=String(total).padStart(11,'0')
+    return (digits.slice(0,-10)+'.'+digits.slice(-10)).replace(/\.?0+$/u,'')
+  }
+  function controls(card:HTMLElement,state:RunControl) {
+    const {id,versionNo,stateCode,until,canPause,canAmend}=state
+    if(!/^[a-f0-9]{64}$/u.test(id) || !Number.isSafeInteger(versionNo) || ![10,20,30].includes(stateCode)) return
+    const bar=el('div','','controls')
+    const submit=(actionCode:number,amendment?:string)=>void mutate('run-controls',
+      {id,versionNo,actionCode,...amendment?{amendment}:{}},'runs')
+    if(canPause) bar.append(button('暂停执行',()=>submit(10)))
+    if(stateCode===20) bar.append(el('small','已登记的请求仍需收齐回执，已确认失败前不会补发。'))
+    if(stateCode===30) {
+      bar.append(el('small','断点保留至 '+date(until)+'，继续后仍按原任务的剩余额度执行。'))
+      const select=el('select'),people=el('input')
+      select.setAttribute('aria-label','继续方式')
+      select.add(new Option('按原计划继续',''))
+      if(canAmend) {
+        if(state.canChangePeople) select.add(new Option('修改人数，预算不变','people'))
+        for(const item of labels.options) select.add(new Option('合稿时'+item,item))
+        people.setAttribute('aria-label','新人数')
+        people.placeholder='人数'
+        people.hidden=true
+        people.inputMode='numeric'
+        people.maxLength=5
+        bar.append(select,people,el('small','每个任务可补充一次。'+
+          (state.canChangePeople?'修改人数仅适用于已指定人数的活动预算核算。':'')))
+      }
+      const resume=button('继续执行',()=>{
+        if(select.value==='people' && !/^[1-9]\d{0,4}$/u.test(people.value)) {
+          notice.textContent='请填写 1 至 99999 的整数人数。'
+          people.focus()
+          return
+        }
+        submit(20,select.value==='people'?'人数改成'+people.value+'人，预算不变':select.value)
+      },'primary')
+      select.onchange=()=>{
+        people.hidden=select.value!=='people'
+        resume.textContent=select.value?'补充并继续':'继续执行'
+        if(!people.hidden) people.focus()
+      }
+      bar.append(resume)
+    }
+    bar.append(button('取消任务',()=>{
+      if(confirm('确认取消这个任务？已发送的模型请求仍可能计费。')) submit(30)
+    },'warn'))
+    card.append(bar)
+  }
   function renderRuns(data:Timeline) {
     content.append(el('p','这里显示本人可恢复的文字任务。费用单位为人民币元，估价与实扣分别展示。','tip'))
     if(!data.list.length) content.append(el('p','此页暂无任务。','tip'))
@@ -171,17 +264,23 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       const latest=row.operations.at(-1)
       const retried=row.operations.includes(labels.retry)
       const delivered=retried && row.stageCode===40 && (row.workId || row.steps.some(s=>s.kind===270 || s.kind===280))
-      const state=delivered?'重试后已交付':labels.stages[row.stageCode]??'未知阶段'
+      const control=row.monitor?.control
+      const state=control?.stateCode===30?'已暂停':control?.stateCode===20?'暂停中':
+        delivered?'重试后已交付':labels.stages[row.stageCode]??'未知阶段'
       head.append(el('span',state+(row.resumed?' · 已续跑':''),row.stageCode>=50?'warn':'tag'),el('small',date(row.startedAt)))
       if(row.workId) head.append(button('查看成稿',()=>void show(row.workId!)))
       const summary=row.calls.length?(labels.roles[row.calls[0].template]??'文字任务')+' · '+row.calls.length+' 次模型请求':'本地步骤 · 暂无模型请求'
       card.append(head,el('h3',summary))
+      if(row.calls.length) card.append(el('small','工具调用 '+row.steps.filter(s=>s.kind===10 && s.tool!==null).length+
+        ' 次 · 合计估价 '+amount(row.calls,'estimate')+' · 合计实扣 '+amount(row.calls,'cost')))
+      drawBranches(card,row)
       const issue=row.steps.findLast(s=>s.reason || (s.kind===90
         ? !(delivered || latest===labels.retry && row.stageCode===10)
         : [50,60,70,80,100,110,120,130,140,150].includes(s.kind)))
       if(issue || row.stageCode>=50) card.append(el('p',issue?.reason?labels.reasons[issue.reason]??'待核实':
         issue?labels.steps[issue.kind]??'待核实':state,'warn'))
       else if(latest) card.append(el('p',latest,'muted'))
+      if(control) controls(card,control)
       detail.append(el('summary','计划、步骤与费用'))
       for(const text of row.operations) detail.append(el('p',text,'log'))
       for(const step of row.steps) detail.append(el('p',step.step+' · '+(labels.steps[step.kind]??'步骤 '+step.kind)+
@@ -199,29 +298,45 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     if(data.nextCursor) bar.append(button('下一页',()=>{cursors.push(data.nextCursor!);void show()}))
     content.append(bar)
   }
-  async function show(id?:string) {
+  async function show(id?:string,quiet=false) {
     if(writing || !panel.open) return
+    window.clearTimeout(timer)
     const current=++epoch
     cancel?.abort()
     cancel=new AbortController()
-    content.replaceChildren()
-    content.scrollTop=0
-    notice.textContent='正在读取…'
+    if(!quiet) {
+      content.replaceChildren()
+      content.scrollTop=0
+      notice.textContent='正在读取…'
+    }
     for(const tab of tabs) tab.setAttribute('aria-current',String(tab.dataset.view===active))
     const cursor=cursors.at(-1)
     const path=id?'versions/'+encodeURIComponent(id):active==='versions'?'versions?pageNum='+page:
-      active==='runs' && cursor?'runs?cursor='+encodeURIComponent(cursor):active
+      active==='runs'?'runs?monitor=1'+(cursor?'&cursor='+encodeURIComponent(cursor):''):active
     try {
       const data=await request(endpoint+path,{signal:cancel.signal})
       if(current!==epoch || !panel.open) return
+      if(quiet && (content.matches(':focus-within') || content.querySelector('details[open]'))) {
+        timer=window.setTimeout(()=>void show(undefined,true),2500)
+        return
+      }
+      const top=content.scrollTop
+      content.replaceChildren()
       notice.textContent=''
       if(id) renderWork(data as Work)
       else if(active==='versions') renderVersions(data as WorkPage)
       else if(active==='lessons') renderLessons(data as Lesson[])
-      else renderRuns(data as Timeline)
+      else {
+        const runs=data as Timeline
+        renderRuns(runs)
+        if(quiet) content.scrollTop=top
+        // 只轮询只读流水。出现待输入的暂停任务即停止，避免覆盖人员修改。
+        if(runs.list.some(r=>r.monitor?.control) && !runs.list.some(r=>r.monitor?.control?.stateCode===30))
+          timer=window.setTimeout(()=>void show(undefined,true),2500)
+      }
     } catch {
       if(current!==epoch) return
-      content.replaceChildren()
+      if(!quiet) content.replaceChildren()
       notice.textContent='无法读取当前记录，请刷新后再试。'
     }
   }

@@ -3,6 +3,7 @@ import { isRecoveryData, RecoveryStatus } from '../../packages/contracts/agent-r
 import { fields } from '../../packages/contracts/memory.ts'
 import { interruptedChat, progressText, type ChatProgress, type ChatReply } from '../../packages/contracts/chat-progress.ts'
 import { gateway } from '../../plugins/harness/gateway.ts'
+import { pausedChat,pauseRequested } from '../../packages/contracts/run-control.ts'
 
 type Resolve = (marker:string, signal:AbortSignal, progress?:(event:ChatProgress)=>void) => Promise<ChatReply>
 
@@ -35,6 +36,7 @@ export function reconnectChat(resolve:Resolve, send = gateway, pause = async (ms
       if (!fields(body,['code','data','message']) || body.code !== 200 || typeof body.message !== 'string'
         || !body.message.trim() || !isRecoveryData(body.data)) break
       const {progress:events, reply, statusCode} = body.data
+      if(statusCode===RecoveryStatus.Working && pauseRequested(events)) return {reply:pausedChat,local:false}
       if (emitted.some((name,i) => !events[i] || progressText(events[i]) !== name)) {
         // 失效结果可能只返回停止原因，不能借此替换已有进度或重用旧回答。
         if (statusCode === RecoveryStatus.Stopped) return {reply, local:false}

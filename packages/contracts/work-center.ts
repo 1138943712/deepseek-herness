@@ -1,8 +1,10 @@
 import { fields, positive } from './memory.ts'
 import { isWorkId, lessonOptions, type LessonAction } from './work-records.ts'
+import { isControlCommand,isRunMonitor,type ControlCommand,type RunMonitor } from './run-control.ts'
 
 export const centerPath='/api/v1/agent-center'
 export interface RunSummary {
+  monitor?:RunMonitor
   stageCode:number
   startedAt:string
   resumed:boolean
@@ -13,7 +15,8 @@ export interface RunSummary {
 }
 export interface Timeline { list:RunSummary[]; nextCursor:string|null; hasMore:boolean }
 export type CenterQuery =
-  | {kind:'timeline';cursor:string|null}
+  | {kind:'timeline';cursor:string|null;monitor?:true}
+  | ({kind:'control'} & ControlCommand)
   | {kind:'versions';page:number}
   | {kind:'work'|'remove';id:string}
   | {kind:'lessons'}
@@ -27,7 +30,9 @@ export function centerQuery(method:string|undefined,url:URL,body?:unknown):Cente
   if(method==='GET' && body===undefined) {
     if(path==='/runs') {
       const cursor=params.get('cursor')
-      if(!params.size || params.size===1 && cursor && /^[a-f0-9]{64}$/u.test(cursor)) return {kind:'timeline',cursor}
+      const monitor=params.get('monitor')==='1'
+      if(params.size===Number(monitor)+Number(cursor!==null) && (cursor===null || /^[a-f0-9]{64}$/u.test(cursor)))
+        return monitor?{kind:'timeline',cursor,monitor}:{kind:'timeline',cursor}
     }
     if(path==='/versions') {
       const page=params.get('pageNum')
@@ -37,6 +42,7 @@ export function centerQuery(method:string|undefined,url:URL,body?:unknown):Cente
     if(!params.size && path.startsWith('/versions/') && isWorkId(path.slice(10))) return {kind:'work',id:path.slice(10)}
   }
   if(method!=='POST' || params.size) return
+  if(path==='/run-controls' && isControlCommand(body)) return {kind:'control',...body}
   if(path==='/remove-project' && fields(body,['rootId']) && isWorkId(body.rootId)) return {kind:'remove',id:body.rootId}
   if(path==='/feedback' && fields(body,['workId','content']) && isWorkId(body.workId) &&
     typeof body.content==='string' && lessonOptions.includes(body.content)) return {kind:'feedback',id:body.workId,content:body.content}
@@ -55,7 +61,10 @@ export function isTimeline(value:unknown):value is Timeline {
   if(!fields(value,['list','nextCursor','hasMore']) || typeof value.hasMore!=='boolean' ||
     !(value.hasMore?typeof value.nextCursor==='string' && /^[a-f0-9]{64}$/u.test(value.nextCursor):value.nextCursor===null) ||
     !Array.isArray(value.list) || value.list.length>20 || value.hasMore && value.list.length!==20) return false
-  return value.list.every(r=>fields(r,['stageCode','startedAt','resumed','workId','operations','steps','calls']) &&
+  const base=['stageCode','startedAt','resumed','workId','operations','steps','calls']
+  return value.list.every(r=>(fields(r,base) || fields(r,[...base,'monitor']) && isRunMonitor(r.monitor) &&
+    (!r.monitor.control || r.stageCode===10 && r.monitor.control.stateCode!==20 ||
+      r.stageCode===20 && r.monitor.control.stateCode!==30)) &&
     positive(r.stageCode) && typeof r.startedAt==='string' && Number.isFinite(Date.parse(r.startedAt)) && typeof r.resumed==='boolean' &&
     (r.workId===null || isWorkId(r.workId)) && Array.isArray(r.operations) && r.operations.length<=64 &&
     r.operations.every(op=>typeof op==='string' && op.length<=120) && Array.isArray(r.steps) &&

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { isAgentMarker, isAgentSource, isRecoveryData, RecoveryStatus } from '../../packages/contracts/agent-recovery.ts'
 import { detachedPath, isDetachedTurn, sourceIdentifier, sourcePath, type DetachedTurn, type VerifiedTurn } from '../../packages/contracts/agent-source.ts'
 import { interruptedChat } from '../../packages/contracts/chat-progress.ts'
+import { pausedChat } from '../../packages/contracts/run-control.ts'
 import { fields, record } from '../../packages/contracts/memory.ts'
 import { gateway } from './gateway.ts'
 import { openHistory, sourceHash, type History, type HistoryKey, type StorageDomain } from './agent-history.ts'
@@ -79,7 +80,7 @@ export function finalMessage(data:unknown):boolean {
   if (data.message.content.some(block=>record(block) && block.type==='tool-call')) return false
   const text=data.message.content.filter(block=>record(block) && block.type==='text' && typeof block.text==='string')
     .map(block=>block.text).join('').trim()
-  return !!text && !text.endsWith(interruptedChat)
+  return !!text && !text.endsWith(interruptedChat) && !text.endsWith(pausedChat)
 }
 
 // 外部时限由网关掌握，最长 7 天。此处额外保留一天只用于状态核对，不扩大恢复权限。

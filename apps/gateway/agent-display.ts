@@ -3,6 +3,7 @@ import { request as send, type ServerResponse } from 'node:http'
 import { RecoveryStatus, RunStage, type RecoveryData } from '../../packages/contracts/agent-recovery.ts'
 import { detachedPath, isVerifiedTurn, sourceIdentifier, type DetachedTurn, type VerifiedTurn, type InlineReceipt } from '../../packages/contracts/agent-source.ts'
 import { progressText } from '../../packages/contracts/chat-progress.ts'
+import { pauseRequested } from '../../packages/contracts/run-control.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { fields } from '../../packages/contracts/memory.ts'
 import { closeRun, recoverReceipt } from './agent-recovery.ts'
@@ -38,7 +39,8 @@ async function readDetached(sessionId:string,before?:number):Promise<VerifiedTur
 
 export function inlineReceipt(item:DetachedTurn,data:RecoveryData):InlineReceipt {
   const waiting=data.statusCode===RecoveryStatus.Working
-  const label=waiting?'正在恢复原任务…':data.statusCode===RecoveryStatus.Completed?'已恢复原任务':'任务已停止'
+  const label=waiting?(pauseRequested(data.progress)?'等待暂停或继续，请到任务中心查看。':'正在恢复原任务…'):
+    data.statusCode===RecoveryStatus.Completed?'已恢复原任务':'任务已停止'
   const lines=[label,...data.progress.map(progressText)]
   if(data.reply) lines.push('',data.reply)
   return {eventId:item.eventId,turn:item.turn,waiting,text:lines.join('\n')}
@@ -362,10 +364,10 @@ export function mountAgentDisplay(doc:Document,session:AbortSignal,
       const parent=change.target instanceof win.Element?change.target:change.target.parentElement
       if(parent?.closest('[data-agent-receipt]')) return false
       const selector='[data-chat-flow-kind="assistant-step"]'
-      const tip='无法核实本轮对话结果'
-      if(parent?.closest(selector) && parent.textContent?.includes(tip)) return true
+      const tip=/无法核实本轮对话结果|本轮已请求暂停/u
+      if(parent?.closest(selector) && tip.test(parent.textContent??'')) return true
       return Array.from(change.addedNodes).some(node=>node instanceof win.Element
-        && (node.matches(selector) || node.querySelector(selector)) && node.textContent?.includes(tip))
+        && (node.matches(selector) || node.querySelector(selector)) && tip.test(node.textContent??''))
     })
     if(queued) return
     queued=true
