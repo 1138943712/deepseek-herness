@@ -24,6 +24,10 @@ export const taskLabels = {
   420:'已补充要求，将核对原任务后继续',
   450:'【只读工具】选择已授权的数据源',
   460:'【工具核对】整理已验证的字段',
+  470:'请在任务中心补充活动人数',
+  480:'请在任务中心补充活动总预算',
+  490:'请在任务中心补充活动人数和总预算',
+  500:'文字额度不足，本批没有发送，已保留断点',
 } as const
 export type TaskOperation=keyof typeof taskLabels
 // 规划消息只允许本轮的有界序号、依赖和预定义分类。模型返回的标题与任务内容不会出现在公开进度中。
@@ -59,7 +63,7 @@ export function isChatProgress(event: unknown): event is ChatProgress {
   }
   if(fields(event,['kindCode','operationCode','phaseCode'])) return event.kindCode===ChatStep.Task &&
     typeof event.operationCode==='number' && Object.hasOwn(taskLabels,event.operationCode) &&
-    (event.phaseCode===20 || ![390,400,410,420].includes(event.operationCode) && (event.phaseCode===10 || event.phaseCode===30))
+    (event.phaseCode===20 || ![390,400,410,420,470,480,490,500].includes(event.operationCode) && (event.phaseCode===10 || event.phaseCode===30))
   if (fields(event,['kindCode','count'])) {
     if (event.kindCode === ChatStep.List) return event.count === 0 || event.count === 1 || event.count === 2
     return event.kindCode === ChatStep.MemoryList && typeof event.count === 'number'
@@ -76,7 +80,7 @@ export function progressText(event: ChatProgress): string {
   if(event.kindCode===ChatStep.Task && event.operationCode===370)
     return '【协作调度】分工 '+event.groupNo+' · '+planTitles[event.titleCode]+' · '+
       (event.after.length?'依赖分工 '+event.after.join('、'):'可独立执行')
-  if(event.kindCode===ChatStep.Task && [390,400,410,420].includes(event.operationCode)) return taskLabels[event.operationCode]
+  if(event.kindCode===ChatStep.Task && [390,400,410,420,470,480,490,500].includes(event.operationCode)) return taskLabels[event.operationCode]
   if(event.kindCode===ChatStep.Task) return taskLabels[event.operationCode]+' · '+
     (event.phaseCode===10?'进行中':event.phaseCode===20?'已完成':'已停止')
   if (event.kindCode === ChatStep.List) return '查询生图记录 · 找到 ' + event.count + ' 条'

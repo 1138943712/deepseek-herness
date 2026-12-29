@@ -167,8 +167,69 @@ async function exercise({store,binding,center}:Account,other:Account,mode:Scenar
   })
 }
 
+async function clarify({store,binding,center}:Account,other:Account,changed:boolean) {
+  const original='帮我做一个公司团建方案'
+  const marker=randomUUID(),sessionId=randomUUID(),eventId=randomUUID()
+  const input={sessionId,eventId,text:original}
+  const turn:Turn={binding,eventKey:digest('chat',sessionId,eventId),sessionKey:digest('chat',sessionId),
+    text:input.text,refs:[],recoveryVersion:3,omitHistory:true,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
+  turn.lease=await store.transaction(binding,async db=>{
+    const memory=memoryStore(db,binding.employeeId,randomUUID())
+    await memory.lock()
+    assert.ok(await memory.claim(turn))
+    return createRun(db,turn,marker,input)
+  })
+  const read=()=>store.transaction(binding,db=>readReceipt(db,binding,marker))
+  const row=async()=>{
+    const result=await center({kind:'timeline',cursor:null,monitor:true})
+    assert.ok(isTimeline(result))
+    for(const privateText of [marker,turn.eventKey,original,style,'5432.10']) assert.ok(!JSON.stringify(result).includes(privateText))
+    return result.list[0]
+  }
+  let calls=0
+  const draft='团建按30人组织，总预算5432.10元。先集合分组，再开展室内协作游戏，最后复盘。'
+  const service=chatService(store,'synthetic-only',imageApi(store,()=>assert.fail('禁止生图')),async(_,init)=>{
+    calls++
+    const arg=JSON.parse(JSON.parse(String(init?.body)).messages[1].content)
+    if(calls===1) {
+      assert.equal(arg.question,original+'，参与人数30人，总预算5432.10元。')
+      return envelope({mode:'single',answer:draft})
+    }
+    return envelope({decision:'pass',...Object.fromEntries(arg.numbered.map(([i]:[number])=>['c'+i,'ok'])),answer:''})
+  })
+  const restart=()=>{
+    const w=recoveryWorker(store,service.respond,async m=>m===marker?input:null)
+    w.close()
+    return w
+  }
+  assert.equal(await restart().run(turn),pausedChat)
+  await restart().tick()
+  const state=(await row()).monitor?.control
+  assert.equal(state?.waitCode,490)
+  assert.equal(calls,0)
+  const cmd={kind:'control',id:state!.id,versionNo:state!.versionNo,actionCode:20} as const
+  await assert.rejects(center(cmd))
+  await assert.rejects(center({...cmd,answer:{people:30}}))
+  await assert.rejects(center({...cmd,answer:{amount:'0.012',people:30}}))
+  const go={...cmd,answer:{amount:'5432.10',people:30}}
+  await assert.rejects(other.center(go))
+  assert.equal((await Promise.allSettled([center(go),center(go)])).filter(r=>r.status==='fulfilled').length,1)
+  assert.equal((await row()).monitor?.control?.stateCode,10)
+  if(changed) input.text+='，新要求'
+  await Promise.all([restart().tick(),restart().tick()])
+  assert.equal(calls,changed?0:2)
+  if(changed) assert.equal((await row()).stageCode,RunStage.Invalidated)
+  else {
+    assert.equal((await read())?.reply,draft)
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)))
+  }
+  console.log('PASS 同一任务补齐并发提交、字段隔离、原文校验，修改原文',changed)
+}
+
 try {
   const [one,two]=await Promise.all([account(a),account(b)])
+  await clarify(one,two,false)
+  await clarify(two,one,true)
   await exercise(one,two,'deliver')
   await exercise(two,one,'cancel')
   await exercise(one,two,'cancelSending')

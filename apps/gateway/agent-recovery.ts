@@ -1,6 +1,7 @@
 import { allocateSteps } from './task-limits.ts'
 import { isAttempts,positions,type Attempt } from './team-attempts.ts'
-import { isAmendment,pausedChat,pauseRequested } from '../../packages/contracts/run-control.ts'
+import { missingInputs,withInputs } from './agent-clarify.ts'
+import { isAmendment,pausedChat,pauseRequested,validInputs,type Clarification } from '../../packages/contracts/run-control.ts'
 import { isWorkId } from '../../packages/contracts/work-records.ts'
 import { projectAnchor, prepareProject } from './project-session.ts'
 import { hasWork, lessonRevision, saveWork } from './work-records.ts'
@@ -37,6 +38,7 @@ export interface AgentLease {
   checkpoint?:unknown
   attempts?:Attempt[]
   amendment?:string
+  answerInputs?:Clarification
   supportsAmendment?:boolean
   paused?:boolean
   focusKey?:string
@@ -61,6 +63,7 @@ export async function settleRunStop(db:PoolClient,turn:Turn,step:number,signal:A
 }
 interface Data {
   attempts?:Attempt[]
+  answerInputs?:Clarification
   supportsAmendment?:boolean
   control?:{amendment:string}
   anchor?:string|null
@@ -77,6 +80,7 @@ interface Data {
 function isData(raw:unknown): raw is Data {
   if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 && raw.recoveryVersion!==3 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
+  if(raw.answerInputs!==undefined && (raw.recoveryVersion!==3 || !validInputs(raw.answerInputs))) return false
   if(raw.attempts!==undefined && (raw.recoveryVersion!==3 || !isAttempts(raw.attempts))) return false
   if(raw.supportsAmendment!==undefined && (raw.supportsAmendment!==true || raw.recoveryVersion!==3)) return false
   if(raw.control!==undefined && (!raw.supportsAmendment || !fields(raw.control,['amendment']) ||
@@ -150,6 +154,32 @@ export async function policyCurrent(db:PoolClient,turn:Turn) {
 }
 
 type ControlSource=Pick<Row,'event_key'|'memory_revision'|'step_no'|'checkpoint'>
+export function addInputs(binding:Binding,row:ControlSource,answer:Clarification) {
+  const cipher=context(binding,row.event_key,row.memory_revision,row.step_no)
+  const data=cipher.open(row.checkpoint)
+  if(row.step_no!==1 || !isData(data) || data.recoveryVersion!==3 || data.answerInputs || data.control ||
+    data.checkpoint || data.anchor!==undefined || data.sources?.length || data.refs.length || data.prior ||
+    !validInputs(answer)) throw new UnverifiedTask()
+  return cipher.seal({...data,answerInputs:answer})
+}
+
+/** 仅冻结尚未登记的下一步。等待不消耗模型时限，恢复有效期和已完成分支均保持不变。 */
+export async function waitAtCheckpoint(db:PoolClient,turn:Turn,operationCode:470|480|490|500,remaining:number) {
+  const lease=turn.lease
+  if(!lease || turn.recoveryVersion!==3 || !turn.policy || remaining<=0 || !await policyCurrent(db,turn) ||
+    await activeRevision(db,turn.binding.employeeId)!==lease.revision) throw new UnverifiedTask()
+  const events:ChatProgress[]=[{kindCode:50,operationCode,phaseCode:20},{kindCode:50,operationCode:400,phaseCode:20}]
+  const updated=await db.query(`UPDATE app.agent_run r SET execution_id=gen_random_uuid(),
+      progress=progress || $6::jsonb,lease_until=recover_until,budget_ms=least(budget_ms,$7),changed_at=clock_timestamp()
+    WHERE employee_id=$1 AND event_key=$2 AND auth_version=$3 AND execution_id=$4 AND step_no=$5 AND stage_code=10
+      AND lease_until>clock_timestamp() AND recover_until>clock_timestamp() AND jsonb_array_length(progress)<55
+      AND NOT EXISTS (SELECT FROM app.chat_usage u WHERE u.employee_id=r.employee_id AND u.event_key=r.event_key
+        AND u.step_no>=r.step_no)`,[turn.binding.employeeId,turn.eventKey,turn.binding.version,lease.owner,lease.step,
+          JSON.stringify(events),remaining])
+  if(updated.rowCount!==1) throw new UnverifiedTask()
+  return events
+}
+
 function editable(binding:Binding,row:ControlSource) {
   const cipher=context(binding,row.event_key,row.memory_revision,row.step_no)
   const data=cipher.open(row.checkpoint)
@@ -236,6 +266,7 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
   const next=out.answer ? step : step+width
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
   const data:Data={attempts:out.attempts??lease.attempts,anchor:turn.anchor,sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  if(lease.answerInputs) data.answerInputs=lease.answerInputs
   if(lease.supportsAmendment) data.supportsAmendment=true
   if(lease.amendment) data.control={amendment:lease.amendment}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
@@ -526,6 +557,19 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         if(!await store.transaction(turn.binding,db=>prepareProject(db,turn))) throw new UnverifiedTask()
       }
       turn.verifySource=verifySource
+      const lease=turn.lease!
+      const needed=turn.recoveryVersion===3 && !turn.refs.length && !turn.sources?.length && !turn.prior &&
+        !turn.selected && turn.anchor===undefined && !turn.project && !turn.task && !turn.additional?.length &&
+        !turn.aspectRatio && !turn.taskData && turn.omitHistory && turn.source ? missingInputs(turn.text) : undefined
+      if(lease.answerInputs) {
+        if(!needed || !validInputs(lease.answerInputs,needed)) throw new UnverifiedTask()
+        // 已验证的是不可变原消息。数值只从该任务的密文中恢复，不能从相邻对话推测。
+        turn.text=withInputs(turn.text,lease.answerInputs)
+      } else if(needed && lease.step===1) {
+        const events=await store.transaction(turn.binding,db=>waitAtCheckpoint(db,turn,needed,lease.remaining))
+        for(const event of events) progress?.(event)
+        return pausedChat
+      }
       const answer=await respond(turn,controller.signal,progress)
       const final=await recoverReceipt(store,turn.binding,marker,(_id,event)=>verifiedRead(event))
       controller.signal.throwIfAborted()
@@ -567,7 +611,7 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
         !!data.control!==row.progress.some(e=>e.kindCode===50 && e.operationCode===420)) throw new UnverifiedTask()
       const lease:AgentLease={marker,inputHash:row.input_hash,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
         checkpoint:data.checkpoint,attempts:data.attempts,focusKey:data.focusKey,
-        amendment:data.control?.amendment,supportsAmendment:data.supportsAmendment}
+        answerInputs:data.answerInputs,amendment:data.control?.amendment,supportsAmendment:data.supportsAmendment}
       const layout=positions(lease)
       if(!layout || layout.pending && (layout.pending.until>Date.now()+30000 || !data.policy || step+layout.pending.failed.length-1>data.policy.maxSteps)) throw new UnverifiedTask()
       if(layout.pending) {

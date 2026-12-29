@@ -6,7 +6,15 @@ import { lessonOptions } from './work-records.ts'
 export const controlStates={Running:10,Pausing:20,Paused:30} as const
 export const controlActions={Pause:10,Continue:20,Cancel:30} as const
 export const pausedChat='本轮已请求暂停，请到任务中心查看进度或继续执行。'
+export type Clarification={people?:number;amount?:string}
+export function validInputs(raw:unknown,code?:number):raw is Clarification {
+  if(!fields(raw,['people','amount']) && !fields(raw,['people']) && !fields(raw,['amount'])) return false
+  if('people' in raw && (!positive(raw.people) || raw.people>99999)) return false
+  if('amount' in raw && (typeof raw.amount!=='string' || !/^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/u.test(raw.amount))) return false
+  return code===undefined || code===('people' in raw?'amount' in raw?490:470:480)
+}
 export type ControlCommand={
+  answer?:Clarification
   id:string
   versionNo:number
   actionCode:typeof controlActions[keyof typeof controlActions]
@@ -19,6 +27,7 @@ export type RunControl={
   canPause:boolean
   canAmend:boolean
   canChangePeople?:boolean
+  waitCode?:470|480|490|500
   until:string
 }
 export interface RunMonitor {
@@ -35,10 +44,12 @@ export function isAmendment(value:unknown):value is string {
 /** 只接收本人的有限修订指令。应用层仍须核验原文、可修改阶段和剩余预算。 */
 export function isControlCommand(value:unknown):value is ControlCommand {
   if(!fields(value,['id','versionNo','actionCode']) &&
+    !fields(value,['id','versionNo','actionCode','answer']) &&
     !fields(value,['id','versionNo','actionCode','amendment'])) return false
   return identity(value.id) && positive(value.versionNo) &&
     (value.actionCode===controlActions.Pause || value.actionCode===controlActions.Continue ||
       value.actionCode===controlActions.Cancel) &&
+    (!('answer' in value) || value.actionCode===controlActions.Continue && validInputs(value.answer)) &&
     (!('amendment' in value) || value.actionCode===controlActions.Continue && isAmendment(value.amendment))
 }
 
@@ -53,6 +64,11 @@ export function isRunMonitor(value:unknown):value is RunMonitor {
   const c=value.control
   if(c===null) return true
   const keys=['id','versionNo','stateCode','canPause','canAmend','until']
+  if(c && typeof c==='object' && 'waitCode' in c) {
+    if(![470,480,490,500].some(n=>n===c.waitCode) || !('stateCode' in c) || c.stateCode!==30 ||
+      !('canAmend' in c) || c.canAmend!==false) return false
+    keys.push('waitCode')
+  }
   return (fields(c,keys) || fields(c,[...keys,'canChangePeople']) && typeof c.canChangePeople==='boolean' &&
     (!c.canChangePeople || c.canAmend===true)) &&
     identity(c.id) && positive(c.versionNo) && (c.stateCode===10 || c.stateCode===20 || c.stateCode===30) &&

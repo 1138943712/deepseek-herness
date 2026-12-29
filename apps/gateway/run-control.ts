@@ -2,9 +2,9 @@ import type { PoolClient } from 'pg'
 import { AuditAction,AuditOutcome,Reason } from '../../packages/contracts/enums.ts'
 import { isChatProgress,type ChatProgress } from '../../packages/contracts/chat-progress.ts'
 import { RunStage as Stage } from '../../packages/contracts/agent-recovery.ts'
-import { controlActions as Action,controlStates as State,pauseRequested,
+import { controlActions as Action,controlStates as State,pauseRequested,validInputs,
   type ControlCommand,type RunMonitor } from '../../packages/contracts/run-control.ts'
-import { activeRevision,amendCheckpoint,closeRun } from './agent-recovery.ts'
+import { activeRevision,addInputs,amendCheckpoint,closeRun } from './agent-recovery.ts'
 import { readAgentPolicy } from './agent-settings-runtime.ts'
 import { memoryStore } from './memory-store.ts'
 import { Rejected,type Binding } from './store.ts'
@@ -39,10 +39,12 @@ export function runMonitor(id:string,stage:number,progress:ChatProgress[],until:
   const held=pauseRequested(progress)
   const stateCode=held?(stage===Stage.Sending?State.Pausing:State.Paused):State.Running
   const last=progress.findLast(e=>e.kindCode===50 && e.operationCode!==400)
+  const code=held && last?.kindCode===50?last.operationCode:undefined
+  const waitCode=code===470 || code===480 || code===490 || code===500?code:undefined
   const refused=last?.kindCode===50 && last.operationCode===390
   return {groups,control:{id,versionNo:1+2*attempts-Number(held),stateCode,until:until.toISOString(),
     canPause:writing && !held && !finalizing && attempts<3 && progress.length<48,
-    canAmend:stateCode===State.Paused && groups.length>0 && !merging && !amended && !refused}}
+    ...waitCode?{waitCode}:{},canAmend:!waitCode && stateCode===State.Paused && groups.length>0 && !merging && !amended && !refused}}
 }
 
 interface ControlRow {
@@ -74,6 +76,11 @@ export async function controlRun(db:PoolClient,binding:Binding,requestId:string,
     if(!pausing && (await activeRevision(db,binding.employeeId)!==row.memory_revision ||
         (await readAgentPolicy(db)).configVersion!==row.config_version)) throw new Rejected(Reason.StaleVersion)
     let updated:Buffer|null=null
+    if(control.waitCode && control.waitCode!==500) {
+      if(!validInputs(command.answer,control.waitCode) || amendment!==undefined) throw new Rejected(Reason.InvalidField)
+      try {updated=addInputs(binding,row,command.answer)}
+      catch {throw new Rejected(Reason.StaleVersion)}
+    } else if(command.answer!==undefined) throw new Rejected(Reason.InvalidField)
     if(amendment!==undefined) {
       try {updated=amendCheckpoint(binding,row,amendment)}
       catch {throw new Rejected(Reason.StaleVersion)}

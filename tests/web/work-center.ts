@@ -44,7 +44,7 @@ try {
   let lessons:Lesson[]=[]
   let projects=[latest,first]
   let conflict=false,delay=false
-  let interactive=false,controlState:10|20|30=10,versionNo=1
+  let clarify=false,interactive=false,controlState:10|20|30=10,versionNo=1
   const commands:number[]=[]
   const pending=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
   const token=()=>employee??'anonymous'
@@ -82,6 +82,13 @@ try {
               {groupNo:2,titleCode:30,after:[1],phaseCode:null},
             ],control:{id:cursor,versionNo,stateCode:controlState,canPause:controlState===10,
               canAmend:controlState===30,canChangePeople:controlState===30,until:'2026-12-31T00:00:00.000Z'}}}
+          if(clarify && item.monitor?.control) {
+            item.monitor.control={id:cursor,versionNo,stateCode:30,canPause:false,canAmend:false,waitCode:490,until:'2026-12-31T00:00:00.000Z'}
+            item.stageCode=10
+            item.steps=[]
+            item.monitor.groups=[]
+            item.calls=[]
+          }
           const result={list:[item],nextCursor:null,hasMore:false}
           assert.ok(isTimeline(result))
           if(controlState===20) controlState=30
@@ -101,7 +108,10 @@ try {
         commands.push(query.actionCode)
         if(query.actionCode===10) controlState=20
         if(query.actionCode===20) {
-          assert.equal(query.amendment,'人数改成18人，预算不变')
+          if(clarify) {
+            assert.deepEqual(query.answer,{people:30,amount:'555.10'})
+            clarify=false
+          } else assert.equal(query.amendment,'人数改成18人，预算不变')
           controlState=10
         }
         if(query.actionCode===30) interactive=false
@@ -215,10 +225,22 @@ try {
   await width()
   await button('补充并继续').click()
   await button('暂停执行').waitFor()
+  clarify=true
+  await button('刷新').click()
+  await expectText('等待补充信息')
+  await panel.getByLabel('参与人数').fill('30')
+  await panel.getByLabel('总预算（元）').fill('555.101')
+  await button('补齐并继续').click()
+  await panel.getByText(/总预算请填写/u).waitFor()
+  assert.deepEqual(commands,[10,20])
+  await width()
+  await panel.getByLabel('总预算（元）').fill('555.10')
+  await button('补齐并继续').click()
+  await button('暂停执行').waitFor()
   page.once('dialog',dialog=>void dialog.accept())
   await button('取消任务').click()
   await expectText('动态规划 · 6 次模型请求')
-  assert.deepEqual(commands,[10,20,30])
+  assert.deepEqual(commands,[10,20,20,30])
   await page.setViewportSize({width:1280,height:900})
   await button('下一页').click()
   await expectText('超时')

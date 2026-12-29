@@ -220,7 +220,32 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       {id,versionNo,actionCode,...amendment?{amendment}:{}},'runs')
     if(canPause) bar.append(button('暂停执行',()=>submit(10)))
     if(stateCode===20) bar.append(el('small','已登记的请求仍需收齐回执，已确认失败前不会补发。'))
-    if(stateCode===30) {
+    if(stateCode===30 && state.waitCode && state.waitCode!==500) {
+      const people=el('input'),amount=el('input')
+      const needPeople=state.waitCode!==480,needAmount=state.waitCode!==470
+      bar.append(el('small','尚未调用模型。补齐后按原任务继续，截止 '+date(until)))
+      for(const [input,label,show] of [[people,'参与人数',needPeople],[amount,'总预算（元）',needAmount]] as const) {
+        if(!show) continue
+        input.setAttribute('aria-label',label)
+        input.placeholder=label
+        input.inputMode=input===people?'numeric':'decimal'
+        input.maxLength=input===people?5:11
+        bar.append(input)
+      }
+      bar.append(button('补齐并继续',()=>{
+        if(needPeople && !/^[1-9]\d{0,4}$/u.test(people.value)) {
+          notice.textContent='请填写 1 至 99999 的整数人数。'
+          return people.focus()
+        }
+        if(needAmount && !/^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/u.test(amount.value)) {
+          notice.textContent='总预算请填写非负金额，最多 8 位整数、2 位小数。'
+          return amount.focus()
+        }
+        void mutate('run-controls',{id,versionNo,actionCode:20,answer:{
+          ...needPeople?{people:Number(people.value)}:{},...needAmount?{amount:amount.value}:{}}},'runs')
+      },'primary'))
+    } else if(stateCode===30) {
+      if(state.waitCode===500) bar.append(el('small','本批未发出。额度可用后再继续，仍受原任务的步数和时间限制。'))
       bar.append(el('small','断点保留至 '+date(until)+'，继续后仍按原任务的剩余额度执行。'))
       const select=el('select'),people=el('input')
       select.setAttribute('aria-label','继续方式')
@@ -265,7 +290,8 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       const retried=row.operations.includes(labels.retry)
       const delivered=retried && row.stageCode===40 && (row.workId || row.steps.some(s=>s.kind===270 || s.kind===280))
       const control=row.monitor?.control
-      const state=control?.stateCode===30?'已暂停':control?.stateCode===20?'暂停中':
+      const state=control?.waitCode===500?'等待文字额度':control?.waitCode?'等待补充信息':
+        control?.stateCode===30?'已暂停':control?.stateCode===20?'暂停中':
         delivered?'重试后已交付':labels.stages[row.stageCode]??'未知阶段'
       head.append(el('span',state+(row.resumed?' · 已续跑':''),row.stageCode>=50?'warn':'tag'),el('small',date(row.startedAt)))
       if(row.workId) head.append(button('查看成稿',()=>void show(row.workId!)))
@@ -280,6 +306,9 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       if(issue || row.stageCode>=50) card.append(el('p',issue?.reason?labels.reasons[issue.reason]??'待核实':
         issue?labels.steps[issue.kind]??'待核实':state,'warn'))
       else if(latest) card.append(el('p',latest,'muted'))
+      if(row.stageCode===60) card.append(el('small','等待外部结果核实。请核对原请求，系统不会自动重发。'))
+      else if(!control && issue?.kind===60) card.append(el('small','权限待确认。请联系管理员核对工具授权，原任务已停止。'))
+      else if(control?.stateCode===30 && !control.waitCode) card.append(el('small','等待人工确认，可核对分工后继续。'))
       if(control) controls(card,control)
       detail.append(el('summary','计划、步骤与费用'))
       for(const text of row.operations) detail.append(el('p',text,'log'))
