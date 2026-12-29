@@ -96,6 +96,7 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
     const started=jobs.map(job=>taskEvent(job.operation,10))
     const constraints=step===1?index:undefined
     const fixed=constraints?taskEvent(250):undefined
+    let concurrency=jobs.length
     const retained=new Map<number,T>()
     signal.throwIfAborted()
     if(pending) {
@@ -107,6 +108,11 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
     await store.transaction(binding,async db=>{
       await lock(db)
       if(!await current(db) || !remaining()) throw new UnverifiedTask()
+      if(jobs.length>1) {
+        const {rows:[limit]}=await db.query('SELECT app.agent_parallel_limit() AS width')
+        if(!Number.isSafeInteger(limit?.width) || limit.width<1 || limit.width>5) throw new UnverifiedTask()
+        concurrency=Math.min(jobs.length,limit.width)
+      }
       const {rows}=await db.query(`SELECT u.step_no,u.status_code,u.template_version,u.model_id,
           EXISTS(SELECT FROM app.work_steps($2) s WHERE s.step_no=u.step_no AND s.kind_code=90) AS refused
         FROM app.chat_usage u WHERE u.employee_id=$1 AND u.event_key=$2 ORDER BY u.step_no`,[employee,eventKey])
@@ -196,10 +202,20 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
       return {events:all,answer:decision.answer,checkpoint:decision.checkpoint,attempts:undefined}
     }
     const sends=jobs.map((job,i)=>new Send(String(step+i),job))
-    const settled=await fanOut(sends,{concurrency:jobs.length},async(job,i)=>{
+    const settled=await fanOut(sends,{concurrency},async(job,i)=>{
       const now=performance.now()
       let result:TeamResult<T>
       try {
+        if(i>=concurrency) {
+          signal.throwIfAborted()
+          await turn.verifySource?.()
+          await store.transaction(binding,async db=>{
+            const active=await db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND event_key=$2
+              AND execution_id=$3 AND stage_code=20 AND step_no=$4 AND recover_until>clock_timestamp()`,
+              [employee,eventKey,lease!.owner,step])
+            if(!active.rowCount || !await current(db) || !remaining()) throw new UnverifiedTask()
+          })
+        }
         if(i===0 && fixed) progress?.(fixed)
         progress?.(started[i])
         signal.throwIfAborted()

@@ -38,7 +38,7 @@ docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot -f /op
   -c "ALTER DATABASE pilot SET pilot.image_runtime_test='isolated'"
 execute_tests() {
   suite=image-db.ts
-  if [ "${1:-}" = "--agent-team" ]; then suite=team-db.ts; fi
+  if [ "${1:-}" = "--agent-team" ] || [ "${1:-}" = "--agent-budget" ]; then suite=team-db.ts; fi
   if [ "${1:-}" = "--agent-six" ]; then suite=project-db.ts; fi
   if [ "${1:-}" = "--agent-control" ]; then suite=run-control-db.ts; fi
   if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
@@ -61,6 +61,16 @@ if [ "${1:-}" = "--image-quality" ] || [ "${1:-}" = "--image-quality-timeout" ] 
   docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
     -c 'UPDATE app.image_quota SET day_count=NULL,month_count=NULL,version_no=version_no+1 WHERE employee_id IN (101,102)'
   execute_tests "$1"
+  exit 0
+fi
+if [ "${1:-}" = "--agent-budget" ]; then
+  # 两个员工同一天各能预占一批。并发为一，第二个角色发送前须复核。
+  docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
+    -c "SET ROLE pilot_agent_admin; SELECT app.agent_budget_save(gen_random_uuid(),1,NULL,0.70,1)"
+  execute_tests "$1"
+  docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
+    -c "SET ROLE pilot_agent_admin; SELECT app.agent_budget_save(gen_random_uuid(),2,0,NULL,1)"
+  execute_tests "$1" --zero
   exit 0
 fi
 if [ "${1:-}" = "--agent-six" ] || [ "${1:-}" = "--agent-control" ]; then

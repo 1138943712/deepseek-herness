@@ -1,3 +1,4 @@
+import { budgetPath, isAgentBudget, type AgentBudget } from '../../packages/contracts/agent-budget.ts'
 import { connectorsPath, isConnectorChange, isConnectorList, type ConnectorChange } from '../../packages/contracts/connectors.ts'
 import { connectorView, deployedConnectors } from './connector-manifest.ts'
 import { randomBytes } from 'node:crypto'
@@ -46,6 +47,16 @@ export function adminStore() {
       // 旧版本返回空集，拒绝记录已在数据库事务内提交。
       return result.rowCount ? parse(result.rows[0]) : undefined
     },
+    async budget(id:string,change?:AgentBudget) {
+      const result=await (change
+        ? pool.query<{policy:unknown}>('SELECT app.agent_budget_save($1,$2,$3,$4,$5) AS policy',
+            [id,change.configVersion,change.taskCny,change.dayCny,change.parallelLimit])
+        : pool.query<{policy:unknown}>('SELECT app.agent_budget_snapshot() AS policy'))
+      const value=result.rows[0]?.policy
+      if(value===null && change) return
+      if(!isAgentBudget(value)) throw Error('金额与并发设置异常')
+      return value
+    },
     async connectors(id:string,change?:ConnectorChange) {
       const manifest=deployedConnectors()
       if(change && manifest.hash!==change.manifestHash) throw new Rejected(Reason.StaleVersion)
@@ -89,7 +100,7 @@ export function adminStore() {
   }
 }
 type FullAdmin = NonNullable<ReturnType<typeof adminStore>>
-export type AdminStore = Omit<FullAdmin,'connectors'> & Partial<Pick<FullAdmin,'connectors'>>
+export type AdminStore = Omit<FullAdmin,'connectors'|'budget'> & Partial<Pick<FullAdmin,'connectors'|'budget'>>
 interface AdminSession { id:string; csrf:string; expires:number; lastUsed:number }
 const idle = 30 * 60_000
 const token = () => randomBytes(32).toString('base64url')
@@ -141,6 +152,21 @@ export function adminSessions(store:AdminStore) {
     }
     const closing = url.pathname===authPaths.logout && req.method==='POST'
     try {
+      if(url.pathname===budgetPath) {
+        if(!store.budget || req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
+        if(url.search || req.method!=='GET' && req.method!=='PATCH' ||
+          req.method==='GET' && (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)))
+          throw new Rejected(Reason.InvalidField)
+        const body=req.method==='PATCH'?await readInput(req):undefined
+        if(req.method==='PATCH' && !isAgentBudget(body)) throw new Rejected(Reason.InvalidField)
+        if(!valid(session)) throw new Rejected()
+        session.lastUsed=Date.now()
+        const result=await store.budget(id,isAgentBudget(body)?body:undefined)
+        if(!valid(session)) throw new Rejected()
+        if(!result) return reply(res,null,'配置已更新，请重新读取预算',Reason.StaleVersion)
+        if(!isAgentBudget(result)) throw Error('预算格式异常')
+        return reply(res,result,body?'预算设置已保存':'已读取预算')
+      }
       if(url.pathname===connectorsPath) {
         if(!store.connectors || req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
         if(url.search || req.method!=='GET' && req.method!=='PATCH' ||

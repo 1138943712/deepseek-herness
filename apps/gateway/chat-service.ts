@@ -151,6 +151,19 @@ const accepted = (result: Completion) => !!(result.answer || result.image || res
 export function chatService(store: Store, key: string, images: ImageApi, request: typeof fetch = fetch, root='/opt/private-assets') {
   const history = recentChat()
   async function respond(turn: Turn, client: AbortSignal, progress?: (event: ChatProgress) => void): Promise<string> {
+    const deadline=performance.now()+(turn.lease?.remaining??0)
+    try {
+      return await respondUnchecked(turn,client,progress)
+    } catch(error) {
+      // 预占事务已整体回滚，写入独立终态。不能让恢复进程把额度拒绝当作临时网络错误。
+      if(!turn.lease || !turn.policy || turn.recoveryVersion!==3 || !error || typeof error!=='object' ||
+        !('code' in error) || error.code!=='P7B01') throw error
+      const remaining=()=>Math.max(0,Math.floor(deadline-performance.now()))
+      const runtime=teamRuntime({store,turn,key,request,signal:client,remaining,progress})
+      return runtime.decline('本次请求超出单任务或当日文字预算，已停止。未发出本批请求。','budget')
+    }
+  }
+  async function respondUnchecked(turn: Turn, client: AbortSignal, progress?: (event: ChatProgress) => void): Promise<string> {
     const budget=turn.lease?.remaining ?? 50_000
     const deadline=performance.now()+budget
     const remaining=()=>Math.max(0,Math.floor(deadline-performance.now()))

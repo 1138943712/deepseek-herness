@@ -1,3 +1,5 @@
+import { budgetMarkup, mountBudget } from './budget-panel.ts'
+import { budgetPath, isAgentBudget } from '../../packages/contracts/agent-budget.ts'
 import { connectorMarkup, mountConnectors } from './connector-panel.ts'
 import { connectorsPath, isConnectorList } from '../../packages/contracts/connectors.ts'
 import { toolCatalog } from './tool-center.ts'
@@ -11,7 +13,7 @@ import { dashboardElements, renderDashboard, renderCosts, renderDeliveries } fro
 
 type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
 const params={
-  connectors:connectorsPath,costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
+  budget:budgetPath,connectors:connectorsPath,costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
   deliveries:agentDeliveriesPath,outcomes:deliveryOutcomeCodes,outcomeLabels:deliveryOutcomeLabels,reasons:deliveryReasonLabels,
   path:agentPolicyPath,overview:agentOverviewPath,stale:Reason.StaleVersion,
   steps:agentStepCodes,labels:agentStepLabels,codes:agentToolCodes,tools:agentToolLabels,
@@ -69,6 +71,7 @@ section+section,footer{border-top:1px solid var(--line)}
 .metrics strong{font-size:21px;display:block;overflow-wrap:anywhere}
 label{display:block;font-weight:550;margin-bottom:6px}
 .toggle{gap:10px;margin:0;padding:8px;border-radius:8px;background:#f7f9fc}
+#agent-budget input[type=text]{width:150px;min-width:0;max-width:100%;font-size:16px}
 input[type=number]{width:125px;font-size:16px}
 input[type=checkbox]{margin:0;accent-color:var(--blue);width:18px;height:18px}
 .scroll{overflow:auto;margin:12px 0}
@@ -93,6 +96,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
   section,article,footer{padding:16px}h1{font-size:23px}.buttons{width:100%;justify-content:flex-end}
   .metrics{grid-template-columns:1fr 1fr;padding:12px}.metrics strong{font-size:17px}
   .grid{grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:12px}
+  #agent-budget .grid{grid-template-columns:1fr}
   .input{gap:5px}input[type=number]{width:96px;padding:7px 8px}nav{gap:10px}
   .toggle{font-size:13px;padding:7px;gap:6px}
 }
@@ -104,7 +108,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </header>
 <main>
   <div class="row"><h1>Agent 管理</h1>
-    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#connectors">外接工具</a><a href="#recovery">断点恢复</a></nav>
+    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#agent-budget">预算</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#connectors">外接工具</a><a href="#recovery">断点恢复</a></nav>
   </div>
   <article id="overview">
     <div class="row"><div><h2>运行概览</h2><p>最近七天 · 上海时间 · 全部工作区汇总</p></div>
@@ -124,6 +128,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
     <p id="cost-loading" role="status">正在加载费用…</p>
     <div id="cost-dashboard"></div>
   </article>
+  ${budgetMarkup}
   ${connectorMarkup}
   <form id="settings" method="post">
     <section id="execution">
@@ -168,7 +173,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </main>
 <script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},
   ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()},
-  ${isAgentDeliveries.toString()},${renderDeliveries.toString()},${mountConnectors.toString()},${isConnectorList.toString()})</script>
+  ${isAgentDeliveries.toString()},${renderDeliveries.toString()},${mountConnectors.toString()},${isConnectorList.toString()},${mountBudget.toString()},${isAgentBudget.toString()})</script>
 </body></html>`
 }
 
@@ -177,6 +182,7 @@ function mountAdmin(
   validCosts:typeof isAgentCosts,renderFees:typeof renderCosts,create:typeof dashboardElements,
   validDeliveries:typeof isAgentDeliveries,renderResults:typeof renderDeliveries,
   mount:typeof mountConnectors,validList:typeof isConnectorList,
+  budgetMount:typeof mountBudget,budgetCheck:typeof isAgentBudget,
 ) {
   function get<T extends HTMLElement>(id:string, type:new()=>T) {
     const el = document.getElementById(id)
@@ -369,6 +375,9 @@ function mountAdmin(
       }
     } finally {busy=false;update()}
   }
+  const budget=budgetMount(config.budget,request,budgetCheck,session.signal,()=>!busy && !edits(),async()=>{
+    if(!busy && !edits()) await change(false)
+  })
   const connectors=mount(config.connectors,request,validList,session.signal,()=>!busy && !edits(),async()=>{
     if(!busy && !edits()) await change(false)
   })
@@ -382,6 +391,7 @@ function mountAdmin(
       if (!csrf) {
         csrf=data.csrf
         connectors()
+        budget()
         await Promise.all([change(false),overview(),costs(),deliveries()])
       }
     } catch {

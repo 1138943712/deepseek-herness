@@ -15,7 +15,7 @@ import { localTasks } from './task-local-db.ts'
 import { teamTasks } from './team-task-db.ts'
 import { RecoveryStatus,RunStage } from '../../packages/contracts/agent-recovery.ts'
 
-assert.ok(process.argv.includes('--isolated') && process.argv.includes('--agent-team'))
+assert.ok(process.argv.includes('--isolated') && (process.argv.includes('--agent-team') || process.argv.includes('--agent-budget')))
 const stores=[createStore(10),createStore(20)]
 type Account={store:Store;binding:Binding}
 async function account(store:Store) {
@@ -1025,22 +1025,58 @@ async function measuredBranches(owner:Account,other:Account) {
 }
 
 
+async function budgetTests(a:Account,b:Account) {
+  const zero=process.argv.includes('--zero')
+  const stop='本次请求超出单任务或当日文字预算，已停止。未发出本批请求。'
+  const exercise=async(owner:Account)=>{
+    let calls=0,active=0,peak=0
+    const first=await setup(owner,'给松林书社制定读书会方案和风险应对')
+    const second=await setup(owner,'给半夏书社制定读书会方案和风险应对')
+    const request:typeof fetch=async()=>{
+      peak=Math.max(peak,++active)
+      calls++
+      await setImmediate()
+      active--
+      return reply(calls===1?'合成策划':'合成风险')
+    }
+    await Promise.all([first,second].map(async job=>{
+      assert.equal(await job.worker(request).run(job.turn),stop)
+      assert.equal((await job.read())?.reply,stop)
+      await job.worker(request).tick()
+      assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+    }))
+    assert.equal(calls,zero?0:2)
+    assert.equal(peak,zero?0:1)
+    const counts=(await Promise.all([first.usage(),second.usage()])).map(list=>list.length).sort()
+    assert.deepEqual(counts,[0,zero?0:2])
+    const ordinary=await setup(owner,'写两句关于星空的短句',false)
+    assert.equal(await ordinary.worker(request).run(ordinary.turn),stop)
+    assert.deepEqual(await ordinary.usage(),[])
+    assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,ordinary.marker,RunStage.Delivered)))
+  }
+  await Promise.all([exercise(a),exercise(b)])
+  console.log('PASS 两员工各两任务竞争、整批预占、并发一、无重发、普通聊天拒绝，单任务零额度',zero)
+}
+
 try {
   const [a,b]=await Promise.all(stores.map(account))
-  await measuredBranches(a,b)
-  await briefs(a,b)
-  await assignments(a,b)
-  await workflows(a,b)
-  await retryBranches(a,b)
-  await retryRoles(b)
-  await retryChain(a)
-  await autonomous(b,a)
-  await limitsAndIsolation(a,b)
-  await numericDelivery(a,b)
-  await calculatedBriefs(a,b)
-  await metered(a,b)
-  await teamTasks(a,b)
-  await localTasks(a,b)
+  if(process.argv.includes('--agent-budget')) await budgetTests(a,b)
+  else {
+    await measuredBranches(a,b)
+    await briefs(a,b)
+    await assignments(a,b)
+    await workflows(a,b)
+    await retryBranches(a,b)
+    await retryRoles(b)
+    await retryChain(a)
+    await autonomous(b,a)
+    await limitsAndIsolation(a,b)
+    await numericDelivery(a,b)
+    await calculatedBriefs(a,b)
+    await metered(a,b)
+    await teamTasks(a,b)
+    await localTasks(a,b)
+  }
   for(const {store,binding} of [a,b])
     await store.transaction(binding,async db=>{
       const {rows:[row]}=await db.query(`SELECT NOT EXISTS (SELECT 1 FROM app.image_task)

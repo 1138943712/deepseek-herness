@@ -245,14 +245,18 @@ export async function modelStep(key:string,messages:ModelMessage[],trace:ToolCon
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   deadline.throwIfAborted()
   const started=Date.now()
-  const response = await request(endpoint, {
-    method: 'POST', redirect: 'error', signal: deadline,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-    body: JSON.stringify({ model: chatModel, thinking: {type: 'disabled'},
+  const body=JSON.stringify({ model: chatModel, thinking: {type: 'disabled'},
       ...(tools.length ? { tools } : {}), tool_choice: toolChoice,
       ...(forceSingleTool || options?.temperature===0 ? {temperature:0} : {}),
       ...(json && !tools.length ? {response_format:{type:'json_object'}} : {}),
-      stream: false, max_tokens: maxTokens, messages: trace ? [...messages, ...trace] : messages }),
+      stream: false, max_tokens: maxTokens, messages: trace ? [...messages, ...trace] : messages })
+  // 与 v26 文字预占的输入和输出边界一致，识图和生图走独立适配器。
+  if(!Number.isSafeInteger(maxTokens) || maxTokens<1 || maxTokens>8192 || Buffer.byteLength(body)>131072)
+    return result
+  const response = await request(endpoint, {
+    method: 'POST', redirect: 'error', signal: deadline,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body,
   })
   if (response.status !== 200 || response.redirected) {
     await response.body?.cancel()

@@ -76,6 +76,10 @@ export function renderDashboard(
   function render(day:AgentDay) {
     output.replaceChildren()
     const totals=(kind:number)=>day.events.reduce((acc,e)=>acc+(e.kind===kind?e.count:0),0)
+    const blocked=totals(steps.budget)
+    const outages=totals(steps.unavailable)+totals(steps.timeout)
+    if(blocked || outages || day.unconfirmed)
+      element('strong',output,'需关注 · 预算耗尽 '+blocked+' 次 · 服务异常或超时 '+outages+' 次 · 待核实 '+day.unconfirmed+' 个任务')
     element('p',output,'纠错 '+totals(steps.correction)+' 次 · 重新规划 '+totals(steps.replan)+' 次 · 只读重试 '+
       totals(steps.retry)+' 次 · 待核实任务 '+day.unconfirmed+' 个 · 待核实模型请求 '+day.pendingSteps+' 次')
     const rows=(events:AgentDay['events'])=>events.map(event=>[
