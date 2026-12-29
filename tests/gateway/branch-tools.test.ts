@@ -200,3 +200,22 @@ test('复核乘法公式时保留乘号并识别等价写法',()=>{
   for(const bad of ['38*12+200=666','38 × 12 + 200 = 660','结果为665']) assert.ok(conflicts(result,bad),bad)
   assert.equal(conflicts(result,'38×12+200=656'),false)
 })
+
+test('核算段与合稿重复相同预算时允许交付，错误口径及额外收费仍须拒绝',()=>{
+  const {evidence}=receipt()
+  const check=(body:string)=>deliverChecked(question,briefConstraints(question),'青禾书社签到，雨天转室内。'+body,evidence)
+  for(const value of ['总预算为700元','在 700 元的预算内','总预算：700.00 元','总费用 656 元，结余 44 元',
+    '经费上限700元','按700元总预算执行','预算为 **700** 元。']) {
+    const out=check(value)
+    assert.equal(out.reason,undefined,value)
+    assert.ok(out.answer.includes('合计 656 元，预算 700 元，结余 44 元'))
+  }
+  for(const value of ['总预算为656元','合计700元','预算701元','预算700元，车费44元','结余656元',
+    '超支44元','人均预算700元','每人预算为700元','总预算700元/人','追加预算700元','给每人700元预算',
+    '支付700元','场地费700元','补贴44元','另收700元','在 1700 元预算内','预算700元，另收五元']) {
+    assert.equal(check(value).reason,'budget',value)
+  }
+  const over=receipt(source(question.replace('12人','18人'))).evidence
+  assert.equal(conflicts(over,'总预算700元，超支184元。',true),false)
+  assert.ok(conflicts(over,'总预算700元，结余184元。',true))
+})

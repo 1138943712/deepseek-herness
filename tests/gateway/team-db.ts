@@ -879,7 +879,7 @@ async function metered(a:Account,b:Account) {
 async function measuredBranches(owner:Account,other:Account) {
   const question='请自主规划青禾书社读书会方案，参与人数12人，每人餐费38元，场地费200元，总预算700元，先核算总费用和结余，再根据预算安排签到流程，最后列出雨天预案。'
   const {store,binding}=owner
-  for(const mode of ['low','normal','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge']) {
+  for(const mode of ['low','normal','repeatCap','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge']) {
     const job=await setup(owner,question,false,{sessionId:randomUUID(),eventId:randomUUID(),
       maxSteps:mode==='low'?4:['amend','merge'].includes(mode)?10:8})
     const calls:string[]=[]
@@ -942,6 +942,7 @@ async function measuredBranches(owner:Account,other:Account) {
       if(data.parts) {
         calls.push('edit')
         assert.deepEqual(data.parts,[part,'入口签到','雨天转室内'])
+        if(mode==='repeatCap') return reply(text+'总预算为700元，按计划签到。')
         if(mode==='merge' && calls.filter(c=>c==='edit').length===1) return reply(text+'合计 999 元')
         return reply(text)
       }
