@@ -27,7 +27,7 @@ async function account(store:Store) {
 }
 
 async function setup({store,binding}:Account,topic:string,explicit=true,
-  limits?:{sessionId:string;eventId:string;maxSteps:number}) {
+  limits?:{sessionId:string;eventId:string;maxSteps:number;disableOtherRetries?:boolean}) {
   const sessionId=limits?.sessionId??randomUUID(),eventId=limits?.eventId??randomUUID(),marker=randomUUID()
   const text=explicit?'多智能体协作：'+topic:topic
   const input={sessionId,eventId,text}
@@ -38,7 +38,8 @@ async function setup({store,binding}:Account,topic:string,explicit=true,
     const memory=memoryStore(db,binding.employeeId,randomUUID())
     await memory.lock()
     assert.ok(await memory.claim(turn))
-    if(limits) turn.policy={...await readAgentPolicy(db),maxSteps:limits.maxSteps}
+    if(limits) turn.policy={...await readAgentPolicy(db),maxSteps:limits.maxSteps,
+      ...limits.disableOtherRetries?{maxCorrections:0,readRetries:0}:{}}
     return createRun(db,turn,marker,input)
   })
   const read=()=>store.transaction(binding,db=>readReceipt(db,binding,marker))
@@ -406,6 +407,190 @@ async function workflows(a:Account,b:Account) {
   console.info('PASS 规划、依赖变更、局部重做、实时密文、改写停发、终审反馈、双进程断点和分支回执丢失')
 }
 
+const serviceFailure=()=>Response.json({error:{type:'internal_error',message:'temporary'}},{status:500})
+/** 规划、分支、合稿和终审各拒绝一次，在合稿补做前重启；旧回执与等待时间不能丢失。 */
+async function retryChain(owner:Account) {
+  const question='请自主拆解春游策划方案，先选场地，再据此拟定签到流程，复核应急安排。'
+  const job=await setup(owner,question,false,{sessionId:randomUUID(),eventId:randomUUID(),maxSteps:9})
+  const seen:string[]=[]
+  const answer='春游在室内签到，雨天不换场。'
+  const request:typeof fetch=async(_,init)=>{
+    const data=JSON.parse(JSON.parse(String(init?.body)).messages[1].content)
+    const name=data.limit?'plan':data.parts?'edit':data.draft?'review':String(data.id)
+    const reject=name!=='2' && !seen.includes(name)
+    seen.push(name)
+    if(reject) return serviceFailure()
+    if(name==='plan') return envelope({groups:[[1,2],[3,4]],after:[[],['T1']]})
+    if(name==='1') return reply('室内场地')
+    if(name==='2') {
+      assert.deepEqual(data.inputs,[{id:1,draft:'室内场地'}])
+      return reply('入口签到')
+    }
+    if(name==='edit') {
+      assert.deepEqual(data.parts,['室内场地','入口签到'])
+      return reply(answer)
+    }
+    assert.equal(data.draft,answer)
+    return checked('pass',4)
+  }
+  await assert.rejects(job.worker(request).run(job.turn,e=>{
+    if(e.kindCode===50 && e.operationCode===390 && seen.at(-1)==='edit') throw Error('合稿前重启')
+  }),/合稿前重启/u)
+  const {rows:[saved]}=await owner.store.transaction(owner.binding,db=>db.query(
+    'SELECT step_no,budget_ms FROM app.agent_run WHERE marker=$1',[job.marker]))
+  assert.equal(saved.step_no,7)
+  assert.ok(saved.budget_ms<=job.turn.policy!.budgetMs-3000)
+  await job.expire()
+  await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+  assert.deepEqual(seen,['plan','plan','1','1','2','edit','edit','review','review'])
+  assert.deepEqual(await job.usage(),[[34,30],[34,20],[26,30],[26,20],[26,20],[28,30],[28,20],[30,30],[30,20]])
+  assert.equal((await job.read())?.reply,answer)
+  assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+  console.info('PASS 四个不同环节分别失败，合稿前冷恢复，分支和等待预算按实际尝试保留')
+}
+
+
+const retryOperation:number=390
+
+// 失败和补做分别计量。拒绝回执没有返回用量，不得把缺失值写成零或挪用补做的用量。
+async function verifyAttempts({store,binding}:Account,eventKey:string,expected:number[][]) {
+  const {rows}=await store.transaction(binding,db=>db.query(
+    `SELECT step_no,template_version,status_code,input_tokens,output_tokens,cost FROM app.chat_usage
+      WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[binding.employeeId,eventKey]))
+  assert.deepEqual(rows.map(row=>[row.step_no,row.template_version,row.status_code,row.input_tokens,row.output_tokens,row.cost]),
+    expected.map(([template,status],i)=>[i+1,template,status,status===20?10:null,status===20?4:null,null]))
+}
+
+/** 动态任务中第 2、3 项依赖第 1 项。显式分工则允许三项并发。按材料识别重试对象，不能只比较总请求数。 */
+async function retryBranches(owner:Account,other:Account) {
+  const {store,binding}=owner
+  const topics=['确定场地','签到流程','雨天预案']
+  const parts=['场地甲','签到乙','预案丙']
+  const answer='松林书社在室内签到，雨天保持原场地。'
+  for(const mode of ['assigned','restart','twoFailed','changed','cancel','budget','twice','disconnect',
+    'timeout','unknown500','missingReply','mixed']) {
+    const explicit=mode==='assigned'
+    const question=explicit?['并行分工：松林书社',...topics.map((t,i)=>(i+1)+'. '+t)].join('\n'):
+      '请自主拆解春游策划方案，先选场地，再据此拟定签到流程，最后据此编写雨天预案。'
+    const job=await setup(owner,question,explicit,{sessionId:randomUUID(),eventId:randomUUID(),
+      maxSteps:mode==='budget'?6:8,disableOtherRetries:true})
+    const constraints=briefConstraints(question)
+    const calls:number[]=[]
+    const request:typeof fetch=async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      const data=JSON.parse(body.messages[1].content)
+      assert.equal(body.tools,undefined)
+      if(data.limit) {
+        calls.push(34)
+        return envelope({groups:[[1,2],[3],[4]],after:[[],['T1'],['T1']]})
+      }
+      if(data.parts) {
+        calls.push(28)
+        assert.deepEqual(data.parts,parts)
+        return reply(answer)
+      }
+      if(data.draft) {
+        calls.push(30)
+        assert.equal(data.draft,answer)
+        return checked('pass',constraints.clauses.length)
+      }
+      const id=explicit?topics.indexOf(data.question.split('\n')[1])+1:data.id
+      calls.push(id)
+      assert.ok([1,2,3].includes(id))
+      if(!explicit) assert.deepEqual(data.inputs,id===1?[]:[{id:1,draft:parts[0]}])
+      if(id===3 && mode==='mixed') throw Error('同批另一分支断线')
+      const first=calls.filter(n=>n===id).length===1
+      if(id===2 && (first || mode==='twice') || id===3 && first && mode==='twoFailed') {
+        if(mode==='disconnect') throw Error('提交后断线')
+        if(mode==='timeout') throw new DOMException('超时','TimeoutError')
+        if(mode==='unknown500') return new Response('服务器异常',{status:500})
+        if(mode==='missingReply') return Response.json({choices:[]})
+        return serviceFailure()
+      }
+      assert.doesNotMatch(body.messages[0].content,/上次返回格式/u)
+      return reply(parts[id-1])
+    }
+    const first=job.worker(request)
+    const original=explicit?[1,2,3]:[34,1,2,3]
+    const both=mode==='twoFailed'
+    const settled=[...explicit?[]:[[34,20]],[26,20],[26,30],[26,both?30:20]]
+    if(['restart','changed','cancel','twoFailed'].includes(mode)) {
+      await assert.rejects(first.run(job.turn,event=>{
+        if(event.kindCode===50 && event.operationCode===retryOperation && event.phaseCode===20)
+          throw Error('模拟分支重试前退出')
+      }),/分支重试前退出/u)
+      assert.deepEqual(calls,original)
+      assert.deepEqual(await job.usage(),settled)
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Working)
+      const saved=({store,binding}:Account)=>store.transaction(binding,async db=>
+        (await db.query(`SELECT step_no,position(convert_to('场地甲','UTF8') in ciphertext)=0 AS sealed
+          FROM app.agent_branch WHERE event_key=$1 ORDER BY step_no`,[job.eventKey])).rows.map(row=>[row.step_no,row.sealed]))
+      assert.deepEqual(await saved(owner),both?[[2,true]]:[[2,true],[4,true]])
+      assert.deepEqual(await saved(other),[])
+      if(mode==='changed') job.input.text='已修改的原始问题'
+      if(mode==='cancel') assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Cancelled)))
+      else await job.expire()
+      await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+      if(mode==='changed' || mode==='cancel') {
+        assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+        assert.deepEqual(calls,original)
+        assert.deepEqual(await job.usage(),settled)
+        assert.deepEqual(await saved(owner),[])
+        continue
+      }
+    } else if(explicit) assert.equal(await first.run(job.turn),answer)
+    else {
+      await assert.rejects(first.run(job.turn))
+      await job.worker(request).tick()
+      assert.deepEqual(calls,mode==='twice'?[...original,2]:original,mode)
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped,mode)
+      assert.deepEqual(await job.usage(),mode==='twice'?[...settled,[26,30]]:
+        mode==='mixed'?[[34,20],[26,20],[26,30],[26,30]]:settled,mode)
+      continue
+    }
+    const repeated=both?[2,3]:[2]
+    assert.deepEqual(calls,[...original,...repeated,28,30],mode)
+    await verifyAttempts(owner,job.eventKey,[...settled,...repeated.map(()=>[26,20]),[28,20],[30,20]])
+    const receipt=await job.read()
+    assert.equal(receipt?.reply,answer)
+    assert.deepEqual(receipt?.progress.flatMap(e=>e.kindCode===50 && e.phaseCode===30?[e.operationCode]:[]),
+      repeated.map(id=>300+id*10))
+    assert.ok(receipt?.progress.some(e=>e.kindCode===50 && e.operationCode===retryOperation && e.phaseCode===20))
+    assert.ok(!receipt?.progress.some(e=>e.kindCode===50 && [110,120].includes(e.operationCode)))
+    assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
+  }
+  console.info('PASS 动态和显式分工仅补做确认失败项，双路重启、原序合稿、取消、超限与未知结果均按原步骤核对')
+}
+
+/** 两路普通协作中逐个注入失败。合稿或终审失败后不得重新拟稿。 */
+async function retryRoles(owner:Account) {
+  const question='请为松林书社拟定活动方案和风险应对。'
+  const answer='松林书社在室内签到，雨天保持原场地。'
+  for(const failed of [26,27,28,30]) {
+    const job=await setup(owner,question,true,{sessionId:randomUUID(),eventId:randomUUID(),maxSteps:5})
+    const calls:number[]=[]
+    const request:typeof fetch=async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      const prompt=JSON.parse(body.messages[1].content)
+      const role=prompt.draft?30:prompt.plan?28:body.messages[0].content.includes('独立风险评估')?27:26
+      calls.push(role)
+      if(role===28) assert.deepEqual([prompt.plan,prompt.risks],['原方案','原风险'])
+      if(role===30) assert.equal(prompt.draft,answer)
+      if(role===failed && calls.indexOf(role)===calls.length-1) return serviceFailure()
+      return role===30?checked('pass',briefConstraints(question).clauses.length):
+        reply(role===26?'原方案':role===27?'原风险':answer)
+    }
+    assert.equal(await job.worker(request).run(job.turn),answer)
+    const expected=[26,27,28,30]
+    expected.splice(Math.max(2,expected.indexOf(failed)+1),0,failed)
+    assert.deepEqual(calls,expected)
+    await verifyAttempts(owner,job.eventKey,expected.map((role,i)=>[role,i===expected.indexOf(failed)?30:20]))
+    assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
+  }
+  console.info('PASS 普通协作分别只补做起草、风险、合稿或终审，原有成功回执与计量保留')
+}
+
 async function autonomous(owner:Account,other:Account) {
   for(const message of ['请帮我核对客户名单：合成甲、合成乙、合成甲，查重',
     '请帮我核对客户名单 合成甲、合成乙、合成甲，查重','员工甲12盒，员工乙7盒，查重','员工名单 合成甲 合成乙']) {
@@ -692,6 +877,9 @@ try {
   await briefs(a,b)
   await assignments(a,b)
   await workflows(a,b)
+  await retryBranches(a,b)
+  await retryRoles(b)
+  await retryChain(a)
   await autonomous(b,a)
   await limitsAndIsolation(a,b)
   await numericDelivery(a,b)

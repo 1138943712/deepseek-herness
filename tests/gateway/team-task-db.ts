@@ -208,6 +208,59 @@ async function resume(owner:Account) {
   }
 }
 
+/** 查重单独失败和查重、制表同时失败。两名专员补做时，第 7 步仍为专员，第 8 步才是复核。 */
+async function retrySpecialists(owner:Account,other:Account) {
+  const {store,binding}=owner
+  const retryOperation:number=390
+  for(const failed of [[3],[3,5]]) {
+    const job=await prepare(owner,{sessionId:randomUUID(),eventId:randomUUID(),text:examples[0].text})
+    const sent:Request[]=[]
+    const mock=model(job,500)
+    const request:typeof fetch=async(url,init)=>{
+      const step=sent.push(JSON.parse(String(init?.body)))
+      const response=await mock.request(url,init)
+      if(failed.includes(step))
+        return Response.json({error:{type:'internal_error',message:'temporary'}},{status:500})
+      return response
+    }
+    await assert.rejects(worker(job,request).run(job.turn,event=>{
+      if(event.kindCode===ChatStep.Task && event.operationCode===retryOperation && event.phaseCode===20)
+        throw Error('模拟专员补做前重启')
+    }),/专员补做前重启/u)
+    const ledger=[...templates.slice(0,5),...failed.map(n=>templates[n-1]),25].map((template_version,i)=>{
+      const step_no=i+1
+      const rejected=failed.includes(step_no)
+      return {step_no,template_version,status_code:rejected?ChatStatus.Unconfirmed:ChatStatus.Completed,
+        input_tokens:rejected?null:500+step_no,output_tokens:rejected?null:step_no}
+    })
+    assert.equal(sent.length,5)
+    assert.deepEqual((await usage(job)).rows,ledger.slice(0,5))
+    assert.equal((await receipt(job,job.marker))?.statusCode,RecoveryStatus.Working)
+    assert.equal(await receipt(other,job.marker),undefined)
+    await store.transaction(binding,async db=>assert.equal((await db.query(
+      "UPDATE app.agent_run SET lease_until=now()-interval '1 second' WHERE employee_id=$1 AND marker=$2 AND stage_code=10",
+      [binding.employeeId,job.marker])).rowCount,1))
+    await Promise.all([worker(job,request).tick(),worker(job,request).tick()])
+    assert.deepEqual((await usage(job)).rows,ledger)
+    assert.equal(sent.length,ledger.length)
+    assert.deepEqual(sent.slice(1,5).map(body=>body.tools?.[0].function.name),order)
+    assert.deepEqual(sent.slice(5,-1),failed.map(n=>sent[n-1]))
+    const input=job.turn.task?.input
+    assert.ok(input)
+    assert.deepEqual(JSON.parse(sent[sent.length-1].messages[1].content),{
+      draft:examples[0].answer,results:order.map(name=>({name,data:runTaskTool(name,input,job.input.text)})),
+    })
+    const own=await receipt(job,job.marker)
+    assert.equal(own?.statusCode,RecoveryStatus.Completed)
+    assert.equal(own?.reply,examples[0].answer)
+    const tools=own.progress.flatMap(e=>e.kindCode===ChatStep.Task && e.phaseCode===20 &&
+      [70,60,40,90].includes(e.operationCode)?[e.operationCode]:[])
+    assert.deepEqual(tools,[70,60,40,90])
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
+  }
+  console.info('PASS 清单四路分工只补做确认失败的专员，重启后原序核对工具，逐步计量到第 8 步')
+}
+
 async function twoFailures(a:Account,b:Account) {
   const job=await prepare(a,{sessionId:randomUUID(),eventId:randomUUID(),text:examples[1].text})
   let count=0
@@ -284,6 +337,7 @@ export async function teamTasks(a:Account,b:Account) {
   await twoFailures(a,b)
   await restricted(a)
   await resume(a)
+  await retrySpecialists(a,b)
   const lost=await prepare(a,{sessionId:randomUUID(),eventId:randomUUID(),text:examples[0].text})
   const mock=model(lost,300,true)
   const stream:ChatProgress[]=[]
@@ -294,7 +348,7 @@ export async function teamTasks(a:Account,b:Account) {
   assert.equal(stopped?.statusCode,RecoveryStatus.Stopped)
   assert.match(stopped?.reply??'',/待核实/u)
   assert.deepEqual(stopped?.progress,stream)
-  assert.deepEqual(stream.slice(-4),[150,160,150,170].map(operationCode=>({kindCode:ChatStep.Task,operationCode,phaseCode:30})))
+  assert.deepEqual(stream.slice(-4),[150,160,150,170].map(operationCode=>({kindCode:ChatStep.Task,operationCode,phaseCode:operationCode===160?30:20})))
   assert.equal(await receipt(b,lost.marker),undefined)
   console.info('PASS 同号双账号清单协作，四路并行、分工隔离、独立计量、错误终稿纠正，分支回执丢失不复核也不重发')
 }

@@ -1,3 +1,4 @@
+import { isAttempts,positions,type Attempt } from './team-attempts.ts'
 import { isWorkId } from '../../packages/contracts/work-records.ts'
 import { projectAnchor, prepareProject } from './project-session.ts'
 import { hasWork, lessonRevision, saveWork } from './work-records.ts'
@@ -32,6 +33,7 @@ export interface AgentLease {
   remaining:number
   progress:ChatProgress[]
   checkpoint?:unknown
+  attempts?:Attempt[]
   focusKey?:string
 }
 export class UnverifiedTask extends Error {}
@@ -52,6 +54,7 @@ export async function settleRunStop(db:PoolClient,turn:Turn,step:number,signal:A
     await recordAgentStep(db,turn.eventKey,step,cause)
 }
 interface Data {
+  attempts?:Attempt[]
   anchor?:string|null
   recoveryVersion?:2|3
   policy?:AgentPolicy
@@ -66,6 +69,7 @@ interface Data {
 function isData(raw:unknown): raw is Data {
   if(!record(raw) || raw.recoveryVersion!==undefined && raw.recoveryVersion!==2 && raw.recoveryVersion!==3 || !Array.isArray(raw.refs) || raw.refs.length>10 ||
     !raw.refs.every(item=>fields(item,['memoryId','versionNo']) && memoryId(item.memoryId) && positive(item.versionNo))) return false
+  if(raw.attempts!==undefined && (raw.recoveryVersion!==3 || !isAttempts(raw.attempts))) return false
   if(raw.anchor!=null && !isWorkId(raw.anchor)) return false
   if(raw.recoveryVersion===3 && (!isAgentPolicy(raw.policy)||!validSources(raw.sources))) return false
   if(raw.focusKey!==undefined && (typeof raw.focusKey!=='string'||!/^[a-f0-9]{64}$/.test(raw.focusKey))) return false
@@ -149,15 +153,16 @@ export async function createRun(db:PoolClient,turn:Turn,marker:string,input:Inpu
   if(phase3) turn.sources=turn.anchor===undefined && route==='task' ? await taskSources(db,turn,revision,input.sessionId) : []
   else if(!memoryDirectives(turn.text).discardHistory) prepare?.(turn,revision)
   const owner=randomUUID()
+  const attempts:Attempt[]|undefined=phase3?[]:undefined
   const inputHash=digest(input.sessionId,input.eventId,input.text)
   const result=await db.query(`INSERT INTO app.agent_run(employee_id,event_key,marker,auth_version,
       memory_revision,input_hash,stage_code,step_no,budget_ms,execution_id,lease_until,recover_until,config_version,checkpoint,parent_work_id)
     SELECT $1,$2,$3,$4,$5,$6,10,1,$9,$7,clock_timestamp()+interval '15 seconds',
       clock_timestamp()+recovery_hours*interval '1 hour',config_version,$8,$10 FROM app.agent_settings WHERE singleton=1`,
     [binding.employeeId,eventKey,marker,binding.version,revision,inputHash,
-     owner,context(binding,eventKey,revision,1).seal({anchor:turn.anchor,refs,scope,requiresPrior:turn.anchor===undefined && requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion,sources:turn.sources,policy:turn.policy}),remaining,turn.anchor??null])
+     owner,context(binding,eventKey,revision,1).seal({attempts,anchor:turn.anchor,refs,scope,requiresPrior:turn.anchor===undefined && requiresPrior,prior:turn.prior,recoveryVersion:turn.recoveryVersion,sources:turn.sources,policy:turn.policy}),remaining,turn.anchor??null])
   if(result.rowCount!==1) throw Error('未取得断点恢复配置')
-  return {marker,inputHash,owner,revision,step:1,remaining,progress:[]}
+  return {marker,inputHash,owner,revision,step:1,remaining,progress:[],attempts}
 }
 
 /** 只允许同一执行者领取未登记的下一步。必须与 chat_usage 的唯一登记在同一短事务中。 */
@@ -176,7 +181,7 @@ export async function dispatch(db:PoolClient,turn:Turn,step:number,started:ChatP
   if(result.rowCount!==1) throw Error('任务已停止或执行权已失效')
 }
 
-interface Outcome {batchSize?:number; answer?:string; used?:Reference[]; template?:number; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
+interface Outcome {attempts?:Attempt[]; waitMs?:number; batchSize?:number; answer?:string; used?:Reference[]; template?:number; checkpoint?:unknown; focusKey?:string; events?:ChatProgress[]}
 /** 计量、只读工具回执和下一步一起提交，绝不在模型调用期间持锁。 */
 export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:number,out:Outcome) {
   const lease=turn.lease
@@ -188,7 +193,7 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
     step+width>turn.policy.maxSteps)) throw new UnverifiedTask()
   const next=out.answer ? step : step+width
   const stage=out.answer ? Stage.WaitingDelivery : Stage.Ready
-  const data:Data={anchor:turn.anchor,sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
+  const data:Data={attempts:out.attempts??lease.attempts,anchor:turn.anchor,sources:turn.sources,policy:turn.policy,recoveryVersion:turn.recoveryVersion,prior:turn.prior,refs:turn.refs,scope:turn.scope,checkpoint:out.checkpoint,focusKey:out.focusKey}
   if(!out.answer && (out.checkpoint===undefined || remaining<=0)) throw Error('缺少可继续的工具记录或已超时')
   // 待交付期间只保留采用的版本引用。原始规则和模型响应不进入计数表。
   let payload:unknown=out.answer && out.used?.length ? {answer:out.answer,used:out.used,template:out.template} : out.answer
@@ -212,10 +217,10 @@ export async function persistStep(db:PoolClient,turn:Turn,step:number,remaining:
       recover_until=CASE WHEN resumed_at IS NULL THEN clock_timestamp()+s.recovery_hours*interval '1 hour' ELSE recover_until END,
       config_version=CASE WHEN resumed_at IS NULL THEN s.config_version ELSE r.config_version END,
       execution_id=CASE WHEN $5::smallint=30 THEN NULL ELSE execution_id END,
-      lease_until=CASE WHEN $5::smallint=30 THEN NULL ELSE clock_timestamp()+interval '10 seconds' END
+      lease_until=CASE WHEN $5::smallint=30 THEN NULL ELSE clock_timestamp()+interval '10 seconds'+$11*interval '1 millisecond' END
     FROM app.agent_settings s WHERE singleton=1 AND r.employee_id=$1 AND event_key=$2 AND execution_id=$3
       AND step_no=$4 AND stage_code IN (10,20) AND recover_until>clock_timestamp() AND lease_until>clock_timestamp()`,
-    [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[]),sources])
+    [binding.employeeId,eventKey,lease.owner,step,stage,next,remaining,saved,JSON.stringify(out.events??[]),sources,out.waitMs??0])
   if(result.rowCount!==1) throw Error('任务已撤销或过期')
   // 仅已通过终审的文字与逐字恢复的旧稿可以成为版本。未确认交付前由行策略隐藏。
   const checked=out.template===30 && out.events?.some(e=>e.kindCode===50 && e.phaseCode===20 &&
@@ -503,7 +508,14 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
       const data=context(binding,eventKey,revision,step).open(row.checkpoint)
       if(!isData(data) || data.requiresPrior && !data.prior || (step>1)!==(data.checkpoint!==undefined)) throw Error()
       const lease:AgentLease={marker,inputHash:row.input_hash,owner,revision,step,remaining:row.budget_ms,progress:row.progress,
-        checkpoint:data.checkpoint,focusKey:data.focusKey}
+        checkpoint:data.checkpoint,attempts:data.attempts,focusKey:data.focusKey}
+      const layout=positions(lease)
+      if(!layout || layout.pending && (layout.pending.until>Date.now()+30000 || !data.policy || step+layout.pending.failed.length-1>data.policy.maxSteps)) throw new UnverifiedTask()
+      if(layout.pending) {
+        // 等待时长已从持久预算预扣。若提前接管，给本次倒计时补回尚未等待的部分。
+        lease.remaining+=Math.max(0,layout.pending.until-Date.now())
+        if(layout.step===1 && data.checkpoint===null) lease.checkpoint=undefined
+      }
       const turn:Turn={binding,eventKey,sessionKey:digest('chat',input.sessionId),text:selection(input.text).instruction,
         refs:data.refs,scope:data.scope,omitHistory:true,lease,resumed:true,recoveryVersion:data.recoveryVersion,
         anchor:data.anchor,policy:data.policy,sources:data.sources,source:{sessionId:input.sessionId,sourceMessageId:input.eventId,outputIndex:1}}

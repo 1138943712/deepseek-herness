@@ -49,7 +49,7 @@ export async function runTeamTask(context:TeamContext,planner:Planner) {
   const required=planner.pending()
   if(!lease || !policy || !task || !approved(required)) throw new UnverifiedTask()
   const runtime=teamRuntime(context)
-  const {step:start,checkpoint:saved}=lease
+  const start=runtime.position().step,saved=lease.checkpoint
   const automatic=teamInstruction(turn.text)===undefined
   const legacy=start!==1 && saved!==null && typeof saved==='object' && 'team' in saved && saved.team===1
   const local:Job[]=automatic && !legacy?localWork(required):[]
@@ -74,21 +74,21 @@ export async function runTeamTask(context:TeamContext,planner:Planner) {
   if(start===1) {
     const assigned:Job[]=[]
     await runtime.batch<TaskToolName[]>([],[{template:coordinator,operation:140,
-      run:options=>assignTeam(options,remote)}],async ([names],db)=>{
+      run:options=>assignTeam(options,remote)}],async ([names],db,[step])=>{
         assigned.push(...verify(names))
         const events=[]
-        if(automatic) await recordAgentStep(db,eventKey,1,'auto_team')
+        if(automatic) await recordAgentStep(db,eventKey,step,'auto_team')
         if(local.length) events.push(taskEvent(240))
         for(const name of local) {
           signal.throwIfAborted()
           const begin=performance.now()
           results.push(collect(name))
-          await recordAgentStep(db,eventKey,1,'tool',performance.now()-begin,name)
+          await recordAgentStep(db,eventKey,step,'tool',performance.now()-begin,name)
           events.push(taskEvent(roles[name].tool))
         }
         const proof=local.length?{receipt:digest(JSON.stringify(results))}:{}
         return {checkpoint:{team:version,order:assigned,...proof},events}
-      })
+      },remote.length+1)
     order=assigned
   } else {
     if(start!==2 && start!==remote.length+2 ||
@@ -100,18 +100,18 @@ export async function runTeamTask(context:TeamContext,planner:Planner) {
   }
   if(start<=2) {
     await runtime.batch<TaskCall>([coordinator],order.map(name=>({...roles[name],
-      run:options=>runSpecialist(options,name)})),async(calls,db)=>{
+      run:options=>runSpecialist(options,name)})),async(calls,db,steps)=>{
       const events=[]
       for(const [index,name] of order.entries()) {
         signal.throwIfAborted()
         if(calls[index]?.name!==name || !policy.tools[name]) throw new UnverifiedTask()
         const begin=performance.now()
         results.push(collect(name))
-        await recordAgentStep(db,eventKey,2+index,'tool',performance.now()-begin,name)
+        await recordAgentStep(db,eventKey,steps[index],'tool',performance.now()-begin,name)
         events.push(taskEvent(roles[name].tool))
       }
       return {checkpoint:{team:version,order,receipt:digest(JSON.stringify(results))},events}
-    })
+    },1)
   } else {
     results.push(...order.map(collect))
     if(!fields(saved,['team','order','receipt']) || saved.receipt!==digest(JSON.stringify(results)))
@@ -127,16 +127,16 @@ export async function runTeamTask(context:TeamContext,planner:Planner) {
   if(reviewError(report,context.key))
     return runtime.decline('资料过长或包含不适合发送的内容，已停止协作复核。请精简清单后重试。','forbidden')
   const answer=await runtime.batch<string>(previous,[{template:reviewer,operation:180,
-    run:options=>reviewTeam(options,report)}],async ([candidate],db)=>{
+    run:options=>reviewTeam(options,report)}],async ([candidate],db,[step])=>{
     const final=planner.deliver(candidate)
     if(!final.verified) throw new UnverifiedTask()
     const events=[taskEvent(80)]
     if(final.corrected) {
-      await recordAgentStep(db,eventKey,previous.length+1,'correction')
+      await recordAgentStep(db,eventKey,step,'correction')
       events.push(taskEvent(110))
     }
     return {answer:final.answer,used:final.used,events:[...events,taskEvent(130)]}
-  })
+  },0)
   if(!answer) throw new UnverifiedTask()
   return answer
 }

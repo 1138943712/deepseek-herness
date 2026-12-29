@@ -79,13 +79,13 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   const {lease,policy,eventKey}=turn
   if(!lease || !policy || turn.sources?.length || turn.task || turn.refs.length || turn.prior ||
     turn.taskData || turn.additional?.length || turn.aspectRatio) throw new UnverifiedTask()
-  const decline=teamRuntime(context).decline
+  const {decline,position}=teamRuntime(context)
   if(!question) return decline('请在协作指令后说明要完成的任务。','missing_context')
   if(route==='manual' && declinesBriefTeam(question))
     return decline('协作指令与本轮调用限制冲突，请确认是否启用协作。本轮没有外发。','missing_context')
   if(!validBrief(question,key,4000) || turn.project?.draft!==undefined && !validBrief(turn.project.draft,key,12000)) return decline('请去掉图片链接、保留标记或敏感内容后再发起文字协作。','forbidden')
   // 旧版在途断点仍按原模板链执行，不能因升级后出现同名指令而追加模型调用。
-  const assignments=route==='manual' && (lease.step===1 || record(lease.checkpoint) && ('fanOut' in lease.checkpoint || 'flow' in lease.checkpoint))
+  const assignments=route==='manual' && (position().step===1 || record(lease.checkpoint) && ('fanOut' in lease.checkpoint || 'flow' in lease.checkpoint))
     ? parallelAssignments(question) : undefined
   if(assignments?.length===0)
     return decline('请在“并行分工”下一行起按 1.、2. 连续编号，每行一项，共 2 至 5 项不同任务。本轮没有外发。','missing_context')
@@ -95,7 +95,7 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   const constraints=briefConstraints(question)
   if(!constraints.clauses.length) return decline('请补充需要协作的任务要求。','missing_context')
   const index=constraintIndex(question,constraints)
-  if(lease.step===1 || record(lease.checkpoint) && 'flow' in lease.checkpoint) {
+  if(position().step===1 || record(lease.checkpoint) && 'flow' in lease.checkpoint) {
     const initial=startingPlan(question,index,assignments)
     if(initial && (route==='manual' || policy.maxSteps>=5 && !independentCalculation(question)))
       return writeWorkflow(context,question,constraints,index,initial,assignments)
@@ -103,10 +103,9 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   const {batch}=teamRuntime(context,index)
   const {previous,draft}=assignments ? await parallelDraft(context,question,index,assignments) :
     await standardDraft(context,question,index,route)
-  const step=lease.step
   const final=await batch<QualityDecision>(previous,[
     {template:quality,operation:260,run:o=>checkBrief(o,question,constraints,draft)},
-  ],async([result],db)=>{
+  ],async([result],db,[step])=>{
     // 模型的通过或修订不能覆盖确定性矛盾。挂起的问题只交付本地提示，不展示被拒绝的草稿。
     const {answer,reason}=result.action==='clarify'?{answer:result.answer,reason:'clarify' as const}:
       finalizeBrief(question,constraints,result.answer)
@@ -114,7 +113,7 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
     if(reason) await recordDeliveryIssue(db,eventKey,step,reason)
     else await recordAgentStep(db,eventKey,step,event)
     return {answer,events:[taskEvent(operation)]}
-  })
+  },0)
   if(!final) throw new UnverifiedTask()
   return final
 }
@@ -123,52 +122,53 @@ async function standardDraft(context:TeamContext,question:string,index:Constrain
   const {turn,key}=context
   const {lease,policy,eventKey}=turn
   if(!lease || !policy) throw new UnverifiedTask()
-  const {batch}=teamRuntime(context,index)
+  const {batch,position}=teamRuntime(context,index)
+  const capacity=()=>policy.maxSteps-position().extra
   // 旧并行任务可能已经提交了两份草稿。恢复第 3、4 步时仍按原入口和实际登记核对，不重走首稿。
   const direct=route!=='manual' && independentCalculation(question)
-  const first=route==='assess' || policy.maxSteps<4 || direct && lease.step<=2?assess:plan
+  const first=route==='assess' || policy.maxSteps<4 || direct && position().step<=2?assess:plan
   let saved=lease.checkpoint
-  if(lease.step>1 && (!record(saved) || saved.first!==first || !isDeepStrictEqual(saved.index,index)))
+  if(position().step>1 && (!record(saved) || saved.first!==first || !isDeepStrictEqual(saved.index,index)))
     throw new UnverifiedTask()
   function checkpoint(data:{plan:string;risks?:string}|{draft:string}) {
     saved={index,first,...data}
     return {checkpoint:saved}
   }
 
-  if(lease.step===1 && first===plan) {
+  if(position().step===1 && first===plan) {
     await batch<string>([],[
       {template:plan,operation:190,run:o=>writeBrief(o,plan,question)},
       {template:risk,operation:200,run:o=>writeBrief(o,risk,question)},
-    ],async([plan,risks],db)=>{
-      if(route==='parallel') await recordAgentStep(db,eventKey,1,'auto_team')
+    ],async([plan,risks],db,[step])=>{
+      if(route==='parallel') await recordAgentStep(db,eventKey,step,'auto_team')
       return checkpoint({plan,risks})
-    })
-  } else if(lease.step===1) {
+    },2)
+  } else if(position().step===1) {
     await batch<Decision>([],[{template:assess,operation:220,run:o=>assessBrief(o,question,direct)}],
-      async([decision],db)=>{
-        if(direct || !decision.review || policy.maxSteps<4) return checkpoint({draft:decision.draft})
-        await recordAgentStep(db,eventKey,1,'auto_team')
+      async([decision],db,[step])=>{
+        if(direct || !decision.review || capacity()<4) return checkpoint({draft:decision.draft})
+        await recordAgentStep(db,eventKey,step,'auto_team')
         return checkpoint({plan:decision.draft})
-      })
+      },1)
   }
 
-  if(lease.step===2 && first===assess && fields(saved,['index','first','plan'])) {
+  if(position().step===2 && first===assess && fields(saved,['index','first','plan'])) {
     const draft=saved.plan
     if(route!=='assess' || !validBrief(draft,key,1800) || policy.maxSteps<4) throw new UnverifiedTask()
     await batch<string>([assess],[{template:risk,operation:200,run:o=>writeBrief(o,risk,question)}],
-      async([risks])=>checkpoint({plan:draft,risks}))
+      async([risks])=>checkpoint({plan:draft,risks}),2)
   }
-  if(lease.step===3) {
+  if(position().step===3) {
     if(!fields(saved,['index','first','plan','risks']) ||
       !validBrief(saved.plan,key,1800) || !validBrief(saved.risks,key,1800) || policy.maxSteps<4)
       throw new UnverifiedTask()
     const drafts={plan:saved.plan,risks:saved.risks}
     await batch<string>([first,risk],[
       {template:editor,operation:210,run:o=>writeBrief(o,editor,question,drafts)},
-    ],async([draft])=>checkpoint({draft}))
+    ],async([draft])=>checkpoint({draft}),1)
   }
 
-  const step=lease.step
+  const step=position().step
   const short=step===2 && first===assess
   if((!short && step!==4) || !fields(saved,['index','first','draft']) ||
     !validBrief(saved.draft,key,short?1800:12000)) throw new UnverifiedTask()
