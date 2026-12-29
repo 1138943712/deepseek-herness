@@ -268,7 +268,7 @@ async function workflows(a:Account,b:Account) {
   })
   const plan={groups:[[1,2],[3,4]],after:[[],[]]}
   const answer='松风书社春游。选择临湖步道，签到后沿步道参观。'
-  for(const mode of ['dynamic','automatic','restart','dependent','repair','twice','changed','lost','defer',
+  for(const mode of ['dynamic','automatic','restart','dependent','namedDependency','repair','twice','changed','lost','defer',
     'cycle','redo','redoRestart','feedback','feedbackExhausted','partial','low','invalid']) {
     const job=await setup(a,question,mode!=='automatic',
       {...limits,eventId:randomUUID(),maxSteps:mode==='low'?4:8})
@@ -283,6 +283,7 @@ async function workflows(a:Account,b:Account) {
       if(requests.length===1) {
         assert.deepEqual(data,{numbered:constraints.clauses.map((clause,i)=>[i+1,clause]),limit:4})
         if(mode==='invalid') return envelope({...plan,after:[[2],[1]]})
+        if(mode==='namedDependency') return envelope({...plan,after:[[],['T1']]})
         return envelope(mode==='dependent'?{...plan,after:[[],[1]]}:plan)
       }
       if(data.id) {
@@ -308,7 +309,7 @@ async function workflows(a:Account,b:Account) {
         if(mode==='twice' || attempts[2]===1 && ['repair','changed'].includes(mode))
           return envelope({other:'格式错'})
         if((mode==='defer' || mode==='cycle') && attempts[2]===1) return envelope({needs:1})
-        if(mode==='dependent' || mode==='defer') assert.deepEqual(data.inputs,[{id:1,draft:'场地甲'}])
+        if(mode==='dependent' || mode==='namedDependency' || mode==='defer') assert.deepEqual(data.inputs,[{id:1,draft:'场地甲'}])
         else assert.deepEqual(data.inputs,[])
         return reply(attempts[2]===1?'草稿乙':'纠正稿乙')
       }
@@ -357,7 +358,7 @@ async function workflows(a:Account,b:Account) {
       } else await worker.run(job.turn)
       const receipt=await job.read()
       const shown=receipt?.progress.flatMap(e=>e.kindCode===50 && e.operationCode===370?[[e.groupNo,e.after]]:[])
-      assert.deepEqual(shown,mode==='defer'?[[1,[]],[2,[]],[2,[1]]]:[[1,[]],[2,mode==='dependent'?[1]:[]]])
+      assert.deepEqual(shown,mode==='defer'?[[1,[]],[2,[]],[2,[1]]]:[[1,[]],[2,mode==='dependent' || mode==='namedDependency'?[1]:[]]])
       if(mode==='feedbackExhausted') assert.match(receipt?.reply??'',/隐藏/u)
       else assert.equal(receipt?.reply,answer,mode)
       assert.equal(attempts[1],1)

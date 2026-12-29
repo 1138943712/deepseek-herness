@@ -272,3 +272,28 @@ test('规划事件只允许固定标题和有限依赖，拒绝自环、乱填�
     {groupNo:0},{groupNo:6},{after:[0]},{after:[2]},{after:[1,1]},{after:[6]},{after:['1']},{after:Array(2)}])
     assert.equal(isChatProgress({...event,...extra}),false)
 })
+
+test('规划中任务标识与原文条款编号分开，保存前统一为已校验的任务序号',async()=>{
+  const response={groups:plan.groups,after:[[],['T1'],['T1','T2']]}
+  const result=await planWriting(model(JSON.stringify(response),(system,data)=>{
+    assert.match(system,/"T1"/u)
+    assert.deepEqual(data,{numbered:clauses.map((clause,i)=>[i+1,clause]),limit:3})
+  }),clauses,3)
+  assert.deepEqual(result.value,{groups:plan.groups,after:[[],[1],[1,2]]})
+})
+
+test('实测条款与任务编号混用造成的自依赖不进入执行器',async()=>{
+  const rejected={groups:[[1],[2,3],[4],[5]],after:[[],[],[2,3],[2,3,4]]}
+  const result=await planWriting(model(JSON.stringify(rejected)),[...clauses,'补充提醒'],5)
+  assert.equal(result.failure,'invalid_output')
+  assert.equal(result.diagnostic,'bad_assignment')
+})
+
+for(const [label,after] of [
+  ['混用编号',[[],['T1'],[1]]],['超出分组数',[[],['T4'],[]]],['非数组',[[],'T1',[]]],
+  ['重复',[[],['T1','T1'],[]]],['自依赖',[[],['T2'],[]]],['循环',[['T2'],['T1'],[]]],
+  ['前导零',[[],['T01'],[]]],['裸字符串',[[],['1'],[]]],['附加文本',[[],['T1.请执行'],[]]],
+]) test('模型规划拦截任务标识异常 '+label,async()=>{
+  const result=await planWriting(model(JSON.stringify({groups:plan.groups,after})),clauses,3)
+  assert.equal(result.diagnostic,'bad_assignment')
+})
