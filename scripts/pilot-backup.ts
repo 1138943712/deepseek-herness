@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19,20,21,22].find(n=>
+  const version=[13,14,15,16,17,18,19,20,21,22,23].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -140,8 +140,10 @@ export function databaseVersion(prefix:string[]) {
            AND pg_get_expr(conbin,conrelid)='((auth_version > 0) AND (version_no > 0) AND ((output_no >= 1) AND (output_no <= 5)))')
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
       AND conname='ck_chat_usage_team_step' AND convalidated AND conenforced
+      AND (${version}<23 OR obj_description(oid,'pg_constraint')=
+        '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 12，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。')
       AND regexp_replace(pg_get_expr(conbin,conrelid),'[[:space:]]+',' ','g')=
-      '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= ${version>=22?12:5})) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')`)==='t','Send 分支序号约束不匹配')
+      '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= ${version>=23?11:6})) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= ${version>=22?12:5})) WHEN (template_version = 27) THEN ${version>=23?'((step_no >= 2) AND (step_no <= 4))':'(step_no = 2)'} ELSE true END)')`)==='t','Send 分支序号约束不匹配')
   if(version>=22)check(sql(prefix,`SELECT
     (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
       WHERE c.relnamespace='app'::regnamespace AND c.relname IN ('agent_branch','agent_work','agent_lesson')

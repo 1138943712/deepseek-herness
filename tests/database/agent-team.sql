@@ -16,13 +16,19 @@ DO $$ DECLARE v integer; s integer; BEGIN
     IF FOUND OR (SELECT count(*) FROM app.chat_usage WHERE status_code=10)<>7
     THEN RAISE EXCEPTION '同一模型步骤重复登记或批次未完整登记'; END IF;
 
-    FOR v,s IN VALUES (22,1),(23,7),(24,12),(26,13),(27,1) LOOP
+    FOR v,s IN VALUES (22,1),(23,1),(24,1),(22,12),(23,12),(24,12),(26,13),(27,1),(27,5) LOOP
         BEGIN
             INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
                 VALUES (101,repeat('c',64),'deepseek-flash',v,10,s);
             RAISE EXCEPTION '模板 % 接受非法步号 %',v,s;
         EXCEPTION WHEN check_violation THEN NULL; END;
     END LOOP;
+    -- 只有新登记可用放宽的步号。保留串行复核最后一步和原消息去重约束。
+    INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+        SELECT 101,repeat('a',64),'deepseek-flash',version,10,step
+        FROM (VALUES(22,7),(23,8),(24,9),(23,10),(22,11)) AS job(version,step);
+    INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
+        VALUES (101,repeat('b',64),'deepseek-flash',27,10,3),(101,repeat('b',64),'deepseek-flash',27,10,4);
     FOREACH v IN ARRAY ARRAY[1,21,25,28,26] LOOP
         BEGIN
             INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
@@ -44,7 +50,7 @@ DO $$ DECLARE v integer; s integer; BEGIN
     EXCEPTION WHEN check_violation THEN NULL; END;
     UPDATE app.chat_usage SET status_code=20,input_tokens=step_no,output_tokens=0 WHERE event_key=repeat('a',64);
     INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
-        VALUES (101,repeat('a',64),'deepseek-flash',25,10,7);
+        VALUES (101,repeat('a',64),'deepseek-flash',25,10,12);
 END $$;
 SET LOCAL app.employee_id='102';
 DO $$ BEGIN

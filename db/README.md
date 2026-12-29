@@ -248,3 +248,11 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 升级前关闭新写入，核对在途任务，备份并比对 v21 的 24 张表。运行 `docker compose run --rm --no-deps migrate`。锁等待上限 5 秒，语句上限 30 秒。核对旧表摘要时只排除第 22 条迁移记录和空来源列，新三表须为空。新版完整快照检查 27 张表。无在途任务、未写入新版步骤、三张新表均为空时可在停写和备份后运行[回退脚本](./rollback-work-records.sql)返回 v21。已写入新数据时保留 v22 和兼容读端，优先向前修复。
 
 在本机已有测试镜像的环境运行 `sh scripts/test-work-db.sh` 验证空库、升级中断、回退、快照、[双账号隔离和停权](../tests/database/work-records.sql)、[版本、分支和经验](../tests/database/work-db.ts)。运行 `sh scripts/test-image-db.sh` 验证完整迁移链和原有计量。两组测试均使用独立临时 PostgreSQL 18，禁止使用真实员工数据或调用模型。
+
+## v23 协作分支重试
+
+[v23](./migrations/023-team-retry.sql) 只调整 `app.chat_usage` 的 `ck_chat_usage_team_step` 约束和注释。待核实请求（`status_code=10`）中，清单专员模板 22、23、24 可登记第 2 至 11 步，为独立复核留出第 12 步。风险评估模板 27 可登记第 2 至 4 步。起草模板 26 仍可登记第 1 至 12 步。每次重试沿用原模板，占用新的步骤号。应用仅可重试已确认失败且符合重试条件的分支，已成功或回执不明的请求不得重发。员工隔离、原消息和步骤的唯一性、历史终态及计量口径均不变。
+
+升级和回退都要先停写、核对原单并备份。若仍有待核实请求或 `app.agent_run.stage_code` 为 10、20、30 的任务，脚本会拒绝执行。升级使用 `docker compose run --rm --no-deps migrate`，回退到 v22 使用[回退脚本](./rollback-team-retry.sql)。两者都锁定任务和对话用量表，锁等待上限 5 秒，语句上限 30 秒。升级后用 `fingerprint(prefix,22)` 对比升级前 27 张表的摘要，只排除版本 23 的迁移记录。回退后新步号的终态计量仍完整保留，读取历史进度时保留兼容读端。
+
+运行 `sh scripts/test-work-db.sh` 验证[带数据升降级、在途拦截和备份摘要](../tests/database/work-upgrade.ts)。运行 `sh scripts/test-image-db.sh` 验证[步骤边界、并发批次和双账号隔离](../tests/database/agent-team.sql)。

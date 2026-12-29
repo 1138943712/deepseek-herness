@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=23)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=22))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=22)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=21))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=21)
@@ -508,7 +510,9 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_team_step' AND convalidated AND obj_description(oid,'pg_constraint') IS NOT NULL
            AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
-             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=23)
+             THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)'
+             WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
              THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
              WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
              THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
@@ -668,13 +672,22 @@ SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=22) AS add_
     \ir migrations/022-work-records.sql
     RESET ROLE;
 \endif
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=23) AS add_team_retry \gset
+\if :add_team_retry
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/023-team-retry.sql
+    RESET ROLE;
+\endif
 DO $$ DECLARE
     objects oid[]:=ARRAY['app.agent_branch'::regclass,'app.agent_work'::regclass,'app.agent_lesson'::regclass];
 BEGIN
     IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+       OR NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=23)
        OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND convalidated AND conenforced AND obj_description(oid,'pg_constraint') IS NOT NULL AND (
-             (conname='ck_chat_usage_team_step' AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')='((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')
+             (conname='ck_chat_usage_team_step' AND obj_description(oid,'pg_constraint')=
+              '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 12，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。'
+              AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')='((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)')
              OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)='((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))')))<>2
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
                AND col_description(attrelid,attnum) LIKE '%，34=动态规划。')
