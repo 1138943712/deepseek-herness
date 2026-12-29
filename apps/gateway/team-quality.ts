@@ -1,3 +1,4 @@
+import { handoff,type Handoff } from './branch-delivery.ts'
 import { composition } from './team-composition.ts'
 import { usageOf } from './chat-meter.ts'
 import { blockedChat } from './deepseek-chat.ts'
@@ -118,9 +119,9 @@ function same(expected:readonly string[],actual:unknown) {
 export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
   draft:string):Promise<TeamResult<QualityDecision>>
 export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string,replan:boolean):Promise<TeamResult<QualityDecision|ReplanDecision>>
+  draft:string,replan:boolean,extra?:Handoff):Promise<TeamResult<QualityDecision|ReplanDecision>>
 export async function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string,replan=false):Promise<TeamResult<QualityDecision|ReplanDecision>> {
+  draft:string,replan=false,extra?:Handoff):Promise<TeamResult<QualityDecision|ReplanDecision>> {
   const denied={inputTokens:null,outputTokens:null,failure:'forbidden'} as const
   if(!validBrief(question,options.key,4000) || !validBrief(draft,options.key,12000)) return denied
   // 用原话重新核对完整性。只发送本地重建的字段，防止漏查和调用方对象夹带私有信息。
@@ -131,10 +132,11 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   const numbered=original.clauses.map((clause,i)=>[i+1,clause])
   // 编号中已含每条原文，无需再传未编号的副本。保留完整原话以核对断句与上下文。
   const {guidance,material}=composition(question,draft)
-  const content=JSON.stringify({question,names:original.names,numbered,draft,...material})
+  const transfer=handoff(extra)
+  const content=JSON.stringify({question,names:original.names,numbered,draft,...material,...transfer.data})
   const prompt='facts' in material?combinedInstructions:instructions
   const redirect=replan?'\n若某些条款需要原分工重新论证，不能直接修正，改为只返回 {"redo":[1]}。数组填需重做的原条款编号，不得重复。缺少用户信息仍须澄清。':''
-  const result=await teamStep(options,prompt(count,guidance)+redirect,content)
+  const result=await teamStep(options,prompt(count,extra?.evidence?transfer.guidance:guidance+transfer.guidance)+redirect,content)
   if(result.failure) return result
   const usage=usageOf(result)
   if(replan) {

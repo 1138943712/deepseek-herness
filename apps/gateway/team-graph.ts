@@ -14,6 +14,8 @@ export function needsPlanning(text:string,count:number) {
   // 普通复杂委托必须有多项独立交付。仅列出一串资源约束仍由原来的核算或研判处理。
   const outputs=[/方案|步骤|执行计划/u,/排期|排班|时间表|里程碑/u,/风险|应急|预案/u,
     /预算|费用清单/u,/文案|邀约|通知稿/u,/验收|复盘/u]
+  if(count>=4 && /策划|制定|安排/u.test(question) && /流程|签到/u.test(question) && /预案|应急/u.test(question) &&
+    /(?:计算|核算|测算).{0,6}(?:总费|支出|开支|费用|结余|成本|差额)/u.test(question)) return true
   if(count>=4 && /分别|分阶段|逐项|分头|分模块/u.test(question) &&
     /给出|制作|设计|拟定|制定|撰写|输出/u.test(question) && outputs.filter(rule=>rule.test(question)).length>=3) return true
   return /(?:动态|自主|自动)(?:规划|分工|编排|拆解|拆分)|(?:拆解|拆分|分解)(?:一下)?(?:本次|这个|这项|以下|下列|复杂)?任务|按依赖(?:关系)?(?:安排|执行|分工)|(?:梳理|识别)(?:任务)?依赖/u.test(question) ||

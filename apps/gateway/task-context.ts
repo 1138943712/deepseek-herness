@@ -1,3 +1,4 @@
+import { branchInput } from './branch-input.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import type { TaskInput, TaskRow } from '../../packages/contracts/task-tools.ts'
@@ -52,6 +53,7 @@ export function rosterInput(raw:string) {
 export function unparsedTeamList(question:string) {
   const normalized=question.normalize('NFKC')
   if(privateRoster(normalized.replace(/[\s\p{Cf}]/gu,''))) return true
+  if(!excluded.test(normalized) && branchInput(question)) return false
   const text=rowMaterial(normalized)
   if(!follow.test(text) && !compare.test(text) && !/统计|求和|核算|相加|清单|订单/u.test(text)) return false
   return /(?:\d|[零一二三四五六七八九十百千两])\s*(?:盒|件|元|箱|袋|斤|公斤|个|瓶|包|单|套|台|份)/u.test(text) ||
@@ -165,6 +167,7 @@ function evaluate(raw:string,index:number,prior?:State):State|undefined {
   const explicit=teamInstruction(raw)
   const text=(explicit??raw).normalize('NFKC').trim().replace(/[。!?]+$/u,'').trim()
   if(!text || excluded.test(text) || prose.test(text) || /^(?:记住|以后|今后|永久|默认|停用|忘掉|删除我的|查询我的|查看我的|我(?:平时|通常|喜欢|习惯)|请记住)/u.test(text)) return
+  if(branchInput(explicit??raw)) return
   const policy=memoryDirectives(raw)
   if(policy.inquiry || !policy.ignore && /^我的(?:习惯|偏好)/u.test(text)) return
   if(reset.test(text)) return notice(index,'clear','已停止沿用当前任务数据。')

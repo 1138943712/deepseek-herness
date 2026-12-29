@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
+import { readWork } from '../../apps/gateway/work-records.ts'
+import { controlRun,runCursorSql } from '../../apps/gateway/run-control.ts'
 import { closeRun,createRun,dispatch,readReceipt,recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
 import { chatService,registerUsage,type Turn } from '../../apps/gateway/chat-service.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
@@ -872,8 +874,160 @@ async function metered(a:Account,b:Account) {
   console.info('PASS 同消息双账号按步记录命中、未命中与估价，失败也保留计量，实付未知')
 }
 
+/** 所有回执来自隔离合成传输，只有工具选择这一跳能访问工具定义。
+ * 逐条核对派发材料、原生回执、重新启动后的持久化证据与最终交付。 */
+async function measuredBranches(owner:Account,other:Account) {
+  const question='请自主规划青禾书社读书会方案，参与人数12人，每人餐费38元，场地费200元，总预算700元，先核算总费用和结余，再根据预算安排签到流程，最后列出雨天预案。'
+  const {store,binding}=owner
+  for(const mode of ['low','normal','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge']) {
+    const job=await setup(owner,question,false,{sessionId:randomUUID(),eventId:randomUUID(),
+      maxSteps:mode==='low'?4:['amend','merge'].includes(mode)?10:8})
+    const calls:string[]=[]
+    let people=12
+    const request:typeof fetch=async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      const data=JSON.parse(body.messages[1].content)
+      if(!data.measure) assert.equal(body.tools,undefined)
+      if(data.limit) {
+        calls.push('plan')
+        assert.ok(data.limit>=3 && data.limit<=5)
+        return envelope({groups:[[1,2,3,4,5,6],[7],[8]],after:[[],['T1'],[]]})
+      }
+      const changed=people===18
+      const total=changed?'884':'656',balance=changed?'-184':'44'
+      const part=changed?'超支，需降低餐费':'费用符合预算'
+      const current=question.replace('12人',people+'人')
+      const text='青禾书社读书会，入口签到，雨天转室内。'+part+'。'
+      if(data.measure) {
+        calls.push('tool')
+        assert.equal(data.group,1)
+        assert.equal(data.measure.people,people)
+        assert.equal(body.tool_choice,'auto')
+        assert.deepEqual(body.tools.map((tool:{function:{name:string}})=>tool.function.name),['calculate','aggregate_data','compare_data'])
+        assert.doesNotMatch(body.messages[1].content,/青禾书社|雨天|签到/u)
+        if(mode==='decisionRetry' && calls.length===2) return serviceFailure()
+        const name=mode==='wrong'?'generate_image':'calculate'
+        return Response.json({choices:[{message:{role:'assistant',content:null,
+          tool_calls:[{id:'measure'+people,type:'function',function:{name,arguments:'{}'}}]},finish_reason:'tool_calls'}],
+          usage:{prompt_tokens:10,completion_tokens:4}})
+      }
+      if(data.id===3) {
+        calls.push('rain')
+        assert.equal(body.messages.length,2)
+        assert.equal(data.evidence,undefined)
+        assert.deepEqual(data.inputs,[])
+        assert.doesNotMatch(body.messages[1].content,/青禾书社|预算|签到|measure/u)
+        return reply('雨天转室内')
+      }
+      assert.equal(data.evidence.total,total)
+      assert.equal(data.evidence.balance,balance)
+      assert.equal(data.evidence.people,people)
+      if(data.id===1) {
+        calls.push('cost')
+        assert.deepEqual(body.messages.map((msg:{role:string})=>msg.role),['system','user','assistant','tool'])
+        assert.equal(body.messages[2].tool_calls[0].id,'measure'+people)
+        assert.equal(body.messages[3].tool_call_id,'measure'+people)
+        assert.deepEqual(JSON.parse(body.messages[3].content),{value:total,rounded:false})
+        if(mode==='correction' && calls.filter(c=>c==='cost').length===1) return reply('合计 655 元')
+        return reply(part)
+      }
+      assert.equal(body.messages.length,2)
+      if(data.id===2) {
+        calls.push('sign')
+        assert.deepEqual(data.inputs,[{id:1,draft:part}])
+        if(mode==='retry' && calls.filter(c=>c==='sign').length===1) return serviceFailure()
+        return reply('入口签到')
+      }
+      assert.equal(data.question,current)
+      if(data.parts) {
+        calls.push('edit')
+        assert.deepEqual(data.parts,[part,'入口签到','雨天转室内'])
+        if(mode==='merge' && calls.filter(c=>c==='edit').length===1) return reply(text+'合计 999 元')
+        return reply(text)
+      }
+      calls.push('review')
+      assert.ok(data.draft)
+      return checked('pass',8)
+    }
+    const first=job.worker(request)
+    if(mode==='wrong') {
+      await assert.rejects(first.run(job.turn))
+      await job.worker(request).tick()
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+      assert.deepEqual(calls,['plan','tool'])
+      assert.deepEqual(await job.usage(),[[34,20],[26,30]])
+      continue
+    }
+    const amend=mode==='amend' || mode==='exhausted'
+    if(amend || mode==='restart' || mode==='stale') {
+      await assert.rejects(first.run(job.turn,event=>{
+        if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===(amend?310:30)) throw Error('模拟核算完成后退出')
+      }),/模拟核算完成后退出/u)
+      const saved=({store,binding}:Account)=>store.transaction(binding,async db=>
+        (await db.query(`SELECT step_no,position(convert_to('measure12','UTF8') in ciphertext)=0 AS sealed
+          FROM app.agent_branch WHERE event_key=$1 ORDER BY step_no`,[job.eventKey])).rows.map(row=>[row.step_no,row.sealed]))
+      assert.deepEqual(await saved(other),[])
+      assert.deepEqual(await saved(owner),amend?[[2,true],[3,true],[4,true]]:[[2,true]])
+      if(amend) {
+        people=18
+        const id=await store.transaction(binding,async db=>(await db.query('SELECT '+runCursorSql+
+          ' AS id FROM app.agent_run r WHERE r.event_key=$1',[job.eventKey])).rows[0].id)
+        await store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:1,actionCode:10}))
+        await store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{
+          id,versionNo:2,actionCode:20,amendment:'人数改成18人，预算不变'}))
+      }
+      if(mode==='stale') job.input.text=question.replace('12人','18人')
+      await job.expire()
+      await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+      if(mode==='stale') {
+        assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+        assert.deepEqual(calls,['plan','tool'])
+        assert.deepEqual(await saved(owner),[])
+        continue
+      }
+    } else await first.run(job.turn)
+    const answer=(await job.read())?.reply
+    assert.ok(answer,mode)
+    if(mode==='low' || mode==='exhausted') {
+      assert.match(answer,/上限不足|剩余步骤不足/u)
+      assert.deepEqual(calls,amend?['plan','tool','cost','rain']:[])
+    } else {
+      assert.match(answer,amend?/合计 884 元，预算 700 元，超支 184 元/u:/合计 656 元，预算 700 元，结余 44 元/u)
+      assert.doesNotMatch(answer,/655 元|999 元/u)
+      if(amend) {
+        assert.doesNotMatch(answer,/656 元|12 人|44 元/u)
+        assert.deepEqual((await job.read())?.progress.flatMap(event=>
+          event.kindCode===50 && event.operationCode===370?[event.groupNo]:[]),[1,2,3,1,2])
+      }
+      assert.deepEqual(calls,['plan','tool',...mode==='decisionRetry'?['tool']:[],'cost','rain',
+        ...amend?['tool','cost']:mode==='correction'?['cost']:[],'sign',...mode==='retry'?['sign']:[],
+        'edit','review',...mode==='merge'?['edit','review']:[]],mode)
+      const expected=calls.map(name=>[name==='plan'?34:name==='edit'?28:name==='review'?30:26,20])
+      if(mode==='retry') expected[4][1]=30
+      if(mode==='decisionRetry') expected[1][1]=30
+      if(mode==='correction') expected[2][1]=30
+      assert.deepEqual(await job.usage(),expected,mode)
+      const used=await store.transaction(binding,db=>db.query(
+        'SELECT step_no,tool_code FROM app.work_steps($1) WHERE kind_code=10 ORDER BY step_no',[job.eventKey]))
+      assert.deepEqual(used.rows.map(row=>[row.step_no,row.tool_code]),amend?[[2,50],[5,50]]:[[mode==='decisionRetry'?3:2,50]])
+    }
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
+    if(mode==='amend') {
+      const work=await store.transaction(binding,async db=>{
+        const {rows:[row]}=await db.query('SELECT id FROM app.agent_work WHERE event_key=$1',[job.eventKey])
+        return readWork(db,binding,row.id)
+      })
+      assert.equal(work?.brief,question.replace('12人','18人'))
+      assert.equal(work?.question,question)
+    }
+  }
+  console.info('PASS 原生工具驱动三项分工，工具与分支失败补做、密文隔离、证据恢复、人数修订、超支和超限兜底')
+}
+
+
 try {
   const [a,b]=await Promise.all(stores.map(account))
+  await measuredBranches(a,b)
   await briefs(a,b)
   await assignments(a,b)
   await workflows(a,b)

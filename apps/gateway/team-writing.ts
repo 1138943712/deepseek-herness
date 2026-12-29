@@ -3,6 +3,7 @@ import { fields, record } from '../../packages/contracts/memory.ts'
 import { UnverifiedTask } from './agent-recovery.ts'
 import { recordAgentStep, recordDeliveryIssue } from './agent-settings-runtime.ts'
 import { taskEvent } from './task-planner.ts'
+import { branchInput } from './branch-input.ts'
 import { unparsedTeamList } from './task-context.ts'
 import { assessBrief, type Decision } from './team-auto.ts'
 import { validParts, writeBrief } from './team-brief.ts'
@@ -97,7 +98,8 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   const index=constraintIndex(question,constraints)
   if(position().step===1 || record(lease.checkpoint) && 'flow' in lease.checkpoint) {
     const initial=startingPlan(question,index,assignments)
-    if(initial && (route==='manual' || policy.maxSteps>=5 && !independentCalculation(question)))
+    if(initial && (route==='manual' || initial==='dynamic' && branchInput(question) && !structuredPlan(question) ||
+      policy.maxSteps>=5 && !independentCalculation(question)))
       return writeWorkflow(context,question,constraints,index,initial,assignments)
   }
   const {batch}=teamRuntime(context,index)

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { fields } from '../../packages/contracts/memory.ts'
+import { fields,positive } from '../../packages/contracts/memory.ts'
 import type { AgentPolicy } from '../../packages/contracts/agent-settings.ts'
 import { affected, connect, needsPlanning, ready, validGraph, type WorkGraph } from './team-graph.ts'
 import type { ConstraintIndex } from './team-constraints.ts'
@@ -8,7 +8,7 @@ import type { PriorStep } from './team-runtime.ts'
 export const planner=34,writer=26,editor=28,reviewer=30
 export const assignmentSteps=[310,320,330,340,350] as const
 export type Limits=Pick<AgentPolicy,'maxSteps'|'maxReplans'|'maxCorrections'>
-export type Entry={plan:WorkGraph}|{needs:number[];invalid:number}|{edited:true}|{redo:number[];issue:string}
+export type Entry={plan:WorkGraph;measure?:number;people?:true}|{queried:number}|{changed:number}|{needs:number[];invalid:number}|{edited:true}|{redo:number[];issue:string}
 export interface Flow {
   graph:WorkGraph
   receipts:number[]
@@ -19,6 +19,8 @@ export interface Flow {
   retry:number
   corrections:number
   replans:number
+  measure?:{clause:number;group:number;step:number}
+  changed?:number
 }
 export const feedback={
   name:'核实并逐字保留指定名称，避免扩写。',
@@ -37,14 +39,36 @@ export function startingPlan(question:string,index:ConstraintIndex,assigned?:str
 
 /** 外层断点只保留编号和受限原因码。逐波重建每份材料的步骤号及模板，不能从恢复点指定可用工作或消耗次数。 */
 export function replay(initial:WorkGraph|'dynamic',entries:readonly unknown[],count:number,limits:Limits):Flow|undefined {
-  if(!entries.length && initial==='dynamic' || entries.length>=limits.maxSteps) return
+  if(!entries.length && initial==='dynamic' || entries.length>limits.maxSteps) return
   const first=entries[0]
-  const graph=initial==='dynamic'?fields(first,['plan']) && validGraph(first.plan,count,limits.maxSteps-3)?first.plan:undefined:initial
+  const planning=fields(first,['plan']) || (fields(first,['plan','measure']) ||
+    fields(first,['plan','measure','people']) && first.people===true) && positive(first.measure)
+  const measure=initial==='dynamic' && planning && 'measure' in first && positive(first.measure)?first.measure:0
+  const graph=initial==='dynamic'?planning && validGraph(first.plan,count,limits.maxSteps-(measure?4:3))?first.plan:undefined:initial
   if(!graph) return
   const dynamic=initial==='dynamic'
   const flow:Flow={graph,receipts:graph.groups.map(()=>0),revised:[],draft:0,feedback:'',previous:dynamic?[planner]:[],
     retry:0,corrections:0,replans:0}
+  if(measure) {
+    const group=graph.groups.findIndex(ids=>ids.includes(measure))+1
+    if(!group) return
+    flow.measure={clause:measure,group,step:0}
+  }
   for(const entry of entries.slice(dynamic?1:0)) {
+    // 本人的一次人数修订只使相关分支及下游失效。旧请求和旧核算仍计入步数。
+    if(fields(entry,['changed'])) {
+      if(!dynamic || !flow.measure || flow.changed || flow.draft || flow.retry || !positive(entry.changed) || entry.changed>count) return
+      flow.changed=entry.changed
+      flow.measure.step=0
+      flow.revised=affected(flow.graph,[...new Set([entry.changed,flow.measure.clause])])
+      for(const id of flow.revised) flow.receipts[id-1]=0
+      continue
+    }
+    if(flow.measure && !flow.measure.step) {
+      if(!fields(entry,['queried']) || entry.queried!==flow.measure.group) return
+      flow.measure.step=flow.previous.push(writer)
+      continue
+    }
     const wave=nextWave(flow)
     if(wave.length) {
       if(!fields(entry,['needs','invalid']) || !Array.isArray(entry.needs) || entry.needs.length!==wave.length ||
@@ -90,7 +114,7 @@ export function nextWave(flow:Flow) {
   return flow.retry?[flow.retry]:ready(flow.graph,flow.receipts)
 }
 export function requiredSteps(flow:Flow) {
-  return flow.previous.length+flow.receipts.filter(step=>!step).length+(flow.draft?1:2)
+  return flow.previous.length+flow.receipts.filter(step=>!step).length+(flow.draft?1:2)+(flow.measure?.step===0?1:0)
 }
 
 export function restoreFlow(saved:unknown,index:ConstraintIndex,initial:WorkGraph|'dynamic',step:number,limits:Limits) {
