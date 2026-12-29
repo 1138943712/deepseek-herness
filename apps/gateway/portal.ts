@@ -338,10 +338,45 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     const registered = /^(?:(?:真实|模拟)(?:参考图生图|文生图)|本地换背景)任务已登记。$/u
     const legacyLabel = '查看进度和成品'
     const selector = [local, current, retired].map(prefix => 'a[href^="' + prefix + '"]').join(',')
-    const cards = new Map<HTMLAnchorElement, { id: string; marker: HTMLElement; card: HTMLElement; controller: AbortController }>()
+    const style = doc.createElement('style')
+    style.textContent = `
+      [data-image-batch]{display:grid;align-items:start;gap:16px;max-width:760px;margin:10px 0 14px;
+        grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+      [data-image-batch="2"],[data-image-batch="4"]{max-width:720px}
+      [data-image-batch]>:is(blockquote,button){grid-column:1/-1}
+      [data-image-batch]>[data-image-task]{margin:0!important}
+      [data-image-batch]>[hidden]{display:none!important}
+    `
+    doc.head.append(style)
+    type View = ReturnType<typeof images.showInline> & { id: string; marker: HTMLElement; controller: AbortController }
+    const cards = new Map<HTMLAnchorElement, View>()
+    const owners = new WeakMap<HTMLAnchorElement, { id: string; session: string }>()
+    const changed = new Set<Element>()
+    // 只有连续的独立回执段落才能合并排版。按原文顺序定位，保留 React 管理的节点和普通正文。
+    function arrange() {
+      for (const host of changed) {
+        if (!host.isConnected) continue
+        const views: View[] = []
+        for (const link of host.querySelectorAll<HTMLAnchorElement>(':scope > p > a')) {
+          const item = cards.get(link)
+          if (item?.marker === link.parentElement) views.push(item)
+        }
+        // 流式工具记录会在回执前插入引用段和折叠按钮，二者独占一行。
+        const children = Array.from(host.children)
+        const start = children.length - views.length * 2
+        const batch = views.length >= 2 && views.length <= 5 && start >= 0
+          && children.slice(0, start).every(child => child.matches('blockquote,button'))
+          && views.every((item, i) => children[start + i * 2] === item.card && children[start + i * 2 + 1] === item.marker)
+        if (batch) host.setAttribute('data-image-batch', String(views.length))
+        else host.removeAttribute('data-image-batch')
+        views.forEach((item, i) => item.position(batch ? i + 1 : 0))
+      }
+      changed.clear()
+    }
     function detach(link: HTMLAnchorElement) {
       const item = cards.get(link)
       if (!item) return
+      if (item.card.parentElement) changed.add(item.card.parentElement)
       item.controller.abort()
       item.marker.hidden = false
       cards.delete(link)
@@ -374,13 +409,29 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         const marker = paragraph && wholeReceipt && paragraph.children.length === 1 && paragraph.firstElementChild === anchor
           ? paragraph : anchor
         if (matchingNumber) number.setAttribute('hidden','')
+        // 切换时旧消息可能仍在 DOM 中。先停查并撤销私有 URL，只在原会话恢复同一回执。
+        const key = anchor.closest('[data-conversation-session]')?.getAttribute('data-conversation-session')
+        const owner = owners.get(anchor)
+        if ((owner?.id === id && owner.session !== key) || anchor.closest('[data-chat-flow-kind]')?.closest('[hidden]')) {
+          detach(anchor)
+          if (!marker.hidden) marker.hidden = true
+          continue
+        }
+        if (key && owner?.id !== id) owners.set(anchor, { id, session: key })
         const existing = cards.get(anchor)
-        if (existing?.id === id && existing.marker === marker && existing.card.isConnected) continue
+        if (existing?.id === id && existing.marker === marker && existing.card.isConnected) {
+          if (marker.previousElementSibling !== existing.card) {
+            marker.before(existing.card)
+            if (marker.parentElement) changed.add(marker.parentElement)
+          }
+          continue
+        }
         detach(anchor)
         const controller = new AbortController()
-        const card = images.showInline(marker, id, controller.signal)
+        const view = images.showInline(marker, id, controller.signal)
         marker.hidden = true
-        cards.set(anchor, { id, marker, card, controller })
+        cards.set(anchor, { id, marker, ...view, controller })
+        if (marker === paragraph && marker.parentElement) changed.add(marker.parentElement)
       }
     }
     function updateReceipt(element: Element) {
@@ -389,23 +440,33 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
         update(element.previousElementSibling)
     }
     update(doc.documentElement)
+    arrange()
     const observer = new MutationObserver(records => {
       for (const [link, item] of cards) {
         if (!link.isConnected || link.getAttribute('href') !== current + item.id) detach(link)
         else if (!item.card.isConnected) update(link)
       }
       for (const change of records) {
-        if (change.type === 'attributes') update(change.target as Element)
         const target = change.target.nodeType === 1 ? change.target as Element : change.target.parentElement
+        if (change.type === 'attributes') {
+          if (target && (change.attributeName !== 'hidden' || target.querySelector('[data-chat-flow-kind="assistant-step"]')
+            || target.matches('[data-chat-flow-kind="assistant-step"]'))) update(target)
+          continue
+        }
+        if (target?.hasAttribute('data-image-batch')) changed.add(target)
         const paragraph = target?.closest('p')
         if (paragraph && !target?.closest('[data-image-task]')) updateReceipt(paragraph)
         for (const item of change.addedNodes) if (item.nodeType === 1) updateReceipt(item as Element)
       }
+      arrange()
     })
-    observer.observe(doc, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['href'] })
+    observer.observe(doc, { childList: true, characterData: true, subtree: true, attributes: true,
+      attributeFilter: ['href', 'hidden', 'data-conversation-session'] })
     function dispose() {
       observer.disconnect()
       for (const link of cards.keys()) detach(link)
+      changed.clear()
+      style.remove()
     }
     session.signal.addEventListener('abort', dispose, {once:true})
     doc.defaultView?.addEventListener('pagehide', dispose, {once:true})

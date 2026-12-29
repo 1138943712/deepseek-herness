@@ -75,13 +75,15 @@ try {
   page.on('pageerror', error => unexpected.push(error.message))
   await page.route('**/*', async route => {
     const request = route.request()
-    const { origin, pathname } = new URL(request.url())
+    const { origin, pathname, searchParams } = new URL(request.url())
     const json = (data: unknown) => route.fulfill({ json: { code: 200, data, message: '成功' } })
     if (origin === 'http://workspace.test') {
       if (pathname === '/portal') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: portal() })
       if (pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: workspace })
       if (pathname === '/lexical.mjs' && lexical) return route.fulfill({ contentType: 'application/javascript', body: lexical })
       if (pathname === '/api/v1/session') return json({ username: loggedIn ? 'fixture-a' : null, csrf: 'test', liveChat: true })
+      if (pathname === '/api/v1/agent-receipts' && request.method() === 'GET'
+        && searchParams.size === 1 && ['one', 'two'].includes(searchParams.get('sessionId') ?? '')) return json([])
       const id = /^\/api\/v1\/assets\/([1-9]\d{11})$/u.exec(pathname)?.[1]
       if (id && request.method() === 'POST') {
         assert.equal(request.headers()['x-csrf-token'], 'test')
@@ -167,6 +169,15 @@ try {
   await submit.click()
   assert.equal(await sent.nth(2).getAttribute('data-raw'), '正常聊天')
 
+  // 无参考图时将整批原文一次交给工作区，前端不按换行自行拆发。
+  const batch = '批量生图：\n1. 夜空中的纸飞机\n2. 夕阳下的帆船'
+  await editor.focus()
+  await page.keyboard.insertText(batch)
+  await submit.click()
+  await sent.nth(3).waitFor()
+  assert.equal((await sent.nth(3).getAttribute('data-raw'))?.replace(/\n+/gu, '\n'), batch)
+  assert.equal(await sent.count(), 4)
+
   reject = false
   pending = true
   await ratio.selectOption('9:16')
@@ -176,7 +187,7 @@ try {
   await editor.focus()
   await page.keyboard.insertText('不要发送')
   await submit.click()
-  assert.equal(await sent.count(), 3)
+  assert.equal(await sent.count(), 4)
   await frame.locator('main').evaluate(el => el.setAttribute('data-conversation-session', 'two'))
   hold.resolve()
   await frame.locator('[data-image-composer] button:enabled').first().waitFor()

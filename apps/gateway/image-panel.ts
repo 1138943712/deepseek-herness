@@ -457,10 +457,15 @@ export function mountImagePanel({ get, request, message, record, copyText, check
     const doc = marker.ownerDocument
     const card = doc.createElement('span')
     card.dataset.imageTask = id
-    card.style.cssText = 'display:block;max-width:460px;margin:10px 0 14px;line-height:1.6'
+    card.style.cssText = 'display:block;min-width:0;max-width:460px;margin:10px 0 14px;line-height:1.6;overflow-wrap:anywhere'
+    const heading = doc.createElement('span')
+    heading.setAttribute('role', 'status')
+    heading.style.cssText = 'display:block;font-size:14px;font-variant-numeric:tabular-nums'
+    const ordinal = doc.createElement('span')
+    ordinal.style.cssText = 'font-weight:600'
     const status = doc.createElement('span')
-    status.setAttribute('role', 'status')
-    status.style.cssText = 'display:block;font-size:14px;opacity:.85;font-variant-numeric:tabular-nums'
+    status.style.opacity = '.85'
+    heading.append(ordinal, status)
     status.textContent = '正在查询生图进度…'
     // 等待和成品共用同一块画布。光影往返移动，阶段变化时不重启动画。
     const surface = doc.createElement('span')
@@ -482,7 +487,7 @@ export function mountImagePanel({ get, request, message, record, copyText, check
     bar.style.cssText = 'position:absolute;bottom:0;left:0;height:3px;background:rgba(65,105,177,.65);width:0%'
     if (!reduced) bar.style.transition = 'width .4s ease-out'
     surface.append(bar)
-    card.append(status, surface)
+    card.append(heading, surface)
     marker.before(card)
     let timer = 0
     let url = ''
@@ -555,7 +560,12 @@ export function mountImagePanel({ get, request, message, record, copyText, check
       }
     }
     void refresh()
-    return card
+    // 同一条回复可逐段出现，更新序号时保留已在进行的查单、预览和质检。
+    function position(index: number) {
+      const label = index ? '第 ' + index + ' 张 · ' : ''
+      if (ordinal.textContent !== label) ordinal.textContent = label
+    }
+    return { card, position }
   }
 
   async function download(path: string, expected: number) {
