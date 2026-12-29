@@ -111,6 +111,97 @@ async function exercise({store,binding}:Account,other:Account,text:string,
     assert.equal((await db.query('SELECT 1 FROM app.image_task')).rowCount,0)
   })
 }
+type PairMode='parallel'|'restart_first'|'restart_second'|'restart_compare'|'empty'|'unapproved'|'local'|'mismatch'|'no_compare'
+async function pairExercise({store,binding}:Account,other:Account,mode:PairMode) {
+  const sessionId=randomUUID(),eventId=randomUUID(),marker=randomUUID()
+  const eventKey=digest('chat',sessionId,eventId)
+  const local=mode==='local'||mode==='no_compare'
+  const text=local?'请比较这两份CSV的数据行数\n姓名,价格\n苹果,8\n梨,2\n---\n名称,数量\n青菜,'
+    :mode==='empty'?'先查外部指标销售汇总，有数据再查历史汇总并比较':'请对比销售汇总和历史汇总的外部指标'
+  const input={sessionId,eventId,text}
+  const turn:Turn={text,eventKey,sessionKey:digest('chat',sessionId),binding,refs:[],omitHistory:true,recoveryVersion:3,
+    source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
+  turn.lease=await store.transaction(binding,async db=>{
+    const memory=memoryStore(db,binding.employeeId,randomUUID())
+    await memory.lock()
+    assert.ok(await memory.claim(turn))
+    if(mode==='no_compare') {
+      const policy=await readAgentPolicy(db)
+      turn.policy={...policy,tools:{...policy.tools,compare_data:false}}
+    }
+    return createRun(db,turn,marker,input)
+  })
+  const order=mode==='unapproved'||mode==='no_compare'?[]:mode==='empty'?[['read_first']]:
+    mode==='mismatch'?[['read_second'],['read_first']]:
+    mode==='parallel'?[['read_second','read_first'],['compare_metrics'],[]]:
+    [['read_second'],['read_first'],['compare_metrics'],[]]
+  let calls=0
+  const reads:string[]=[]
+  const request:typeof fetch=async(_,init)=>{
+    const raw=String(init?.body)
+    assert.doesNotMatch(raw,/苹果|青菜|metrics\.example|synthetic-token|私有说明|姓名|价格/u)
+    const body=JSON.parse(raw)
+    const names=order[calls++]
+    assert.ok(names)
+    const replies=body.messages.filter((m:{role:string})=>m.role==='tool')
+    assert.equal(replies.length,order.slice(0,calls-1).flat().length)
+    if(!names.length) {
+      assert.equal(body.tools,undefined)
+      assert.deepEqual(JSON.parse(replies.at(-1).content),local?{数据行数:'1',列数:'0',空白格数:'-1'}:{笔数:'5',合计元:'0.1'})
+    }
+    for(const name of names) assert.ok(body.tools.some((t:{function:{name:string}})=>t.function.name===name))
+    const answer=names.length?{tool_calls:names.map(name=>({id:'tool_'+name,type:'function',function:{name,arguments:'{}'}}))}:
+      {content:'{"decision":"finish"}'}
+    return Response.json({choices:[{message:{role:'assistant',...answer},finish_reason:names.length?'tool_calls':'stop'}],
+      usage:{prompt_tokens:15,completion_tokens:3}})
+  }
+  const send:ConnectorSend=async data=>{
+    const history=data.url.endsWith('/history')
+    assert.equal(data.token,history?'synthetic-token-history':'synthetic-token-only')
+    reads.push(history?'history':'today')
+    const sales=mode==='empty'?0:history?3:8
+    const price=history?'20.20':mode==='mismatch'?true:'20.30'
+    return {status:200,media:'application/json',body:JSON.stringify({sales,price,姓名:'私有说明'})}
+  }
+  const images=imageApi(store,()=>assert.fail('只读工具不能生图'))
+  const service=chatService(store,key,images,request)
+  function worker() {
+    const item=recoveryWorker(store,local?service.respond:(turn,signal,progress)=>
+      runConnector({turn,store,key,request,signal,progress,remaining:()=>45000},send),
+      async(m,prior)=>m===marker && !prior ? input:null)
+    item.close()
+    return item
+  }
+  const interrupt=['','restart_first','restart_second','restart_compare'].indexOf(mode)
+  if(interrupt>0) {
+    await assert.rejects(worker().run(turn,event=>{
+      if(event.kindCode===50 && event.operationCode===450 && event.phaseCode===20 && calls===interrupt) throw Error('模拟中断')
+    }),/模拟中断/u)
+    assert.equal(calls,interrupt)
+    await store.transaction(binding,async db=>assert.equal((await db.query(`UPDATE app.agent_run
+      SET lease_until=clock_timestamp()-interval '2 seconds' WHERE employee_id=$1 AND marker=$2
+      AND stage_code IN (10,20)`,[binding.employeeId,marker])).rowCount,1))
+    await worker().tick()
+  } else await worker().run(turn)
+  const answer=(await store.transaction(binding,db=>readReceipt(db,binding,marker)))?.reply??''
+  assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,marker)),undefined)
+  assert.equal(calls,order.length,mode)
+  assert.deepEqual(reads,!order.length||local?[]:mode==='empty'?['today']:['history','today'])
+  if(!order.length) assert.match(answer,/未开放/u)
+  else if(mode==='empty') assert.match(answer,/空记录.*未查询/u)
+  else if(mode==='mismatch') assert.match(answer,/相同口径/u)
+  else assert.match(answer,local?/数据行数　2 \/ 1　差值 1/u:/合计元　20.30 \/ 20.20　差值 0.1/u)
+  await store.transaction(binding,async db=>{
+    const {rows}=await db.query(`SELECT template_version,status_code,input_tokens,output_tokens FROM app.chat_usage
+      WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[binding.employeeId,eventKey])
+    assert.deepEqual(rows.map(r=>[r.template_version,r.status_code,Number(r.input_tokens),Number(r.output_tokens)]),
+      order.map(names=>[names.length?35:36,20,15,3]))
+    assert.equal((await db.query('SELECT 1 FROM app.work_steps($1) WHERE kind_code=10',[eventKey])).rowCount,order.flat().length)
+    assert.ok(await closeRun(db,binding,marker,RunStage.Delivered))
+    assert.equal((await db.query('SELECT 1 FROM app.image_task')).rowCount,0)
+  })
+}
+
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await exercise(a,b,csv,'csv')
@@ -119,5 +210,8 @@ try {
   await exercise(a,b,'查询外部指标：未授权','denied')
   await exercise(a,b,remote,'remote')
   await exercise(a,b,remote,'restart')
-  console.log('只读工具隔离测试通过，6 个场景，模拟数据与传输，无外部调用。')
+  for(const mode of ['parallel','restart_first','restart_second','restart_compare','empty','mismatch','local','no_compare'] as const)
+    await pairExercise(a,b,mode)
+  await pairExercise(b,a,'unapproved')
+  console.log('只读工具隔离测试通过，15 个场景，模拟数据与传输，无外部调用。')
 } finally {await Promise.all(stores.map(store=>store.close()))}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 新建隔离集群和合成清单，两次模型请求和只读工具调用全部通过本地模拟回执完成。
+# 新建隔离集群和合成清单，模型请求和只读工具调用全部通过本地模拟回执完成。
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
@@ -22,10 +22,12 @@ for file in db_admin db_app db_worker db_agent_admin memory_token; do
 done
 cat > "$work/manifest" <<'JSON'
 [{"id":"sales","label":"销售汇总","typeCode":10,"url":"https://metrics.example.com/today","timeoutMs":5000,"remoteTool":null,
+"grants":[{"employeeId":"101","slotCode":10,"authVersion":1}],"columns":[{"field":"sales","label":"笔数"},{"field":"price","label":"合计元"}]},
+{"id":"history","label":"历史汇总","typeCode":10,"url":"https://metrics.example.com/history","timeoutMs":5000,"remoteTool":null,
 "grants":[{"employeeId":"101","slotCode":10,"authVersion":1}],"columns":[{"field":"sales","label":"笔数"},{"field":"price","label":"合计元"}]}]
 JSON
 hash=$(node -p "require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(process.argv[1])).digest('hex')" "$work/manifest")
-printf '{"manifestHash":"%s","tokens":{"sales":"synthetic-token-only"}}\n' "$hash" > "$work/tokens"
+printf '{"manifestHash":"%s","tokens":{"sales":"synthetic-token-only","history":"synthetic-token-history"}}\n' "$hash" > "$work/tokens"
 pg=$(docker compose config --images db)
 image=$(docker compose config --images entry-a | grep '^dsh-enterprise-pilot-entry:')
 network=$(docker network create --internal "pilot-$(basename "$work")")
@@ -38,7 +40,7 @@ for attempt in $(seq 1 30); do
 done
 docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot -f /opt/pilot/db/migrate.sql \
   -c "ALTER DATABASE pilot SET pilot.connector_test='new-cluster'" \
-  -c "SELECT app.agent_connector_save(gen_random_uuid(),1,'$hash',ARRAY['sales']) IS NOT NULL AS enabled"
+  -c "SELECT app.agent_connector_save(gen_random_uuid(),1,'$hash',ARRAY['sales','history']) IS NOT NULL AS enabled"
 docker run --rm --pull=never --read-only --cap-drop=ALL --network "$network" -e PILOT_SLOT=a \
   -v "$PWD/apps:/opt/pilot/apps:ro" -v "$PWD/packages/contracts:/opt/pilot/packages/contracts:ro" \
   -v "$PWD/plugins/harness:/opt/pilot/plugins/harness:ro" -v "$PWD/tests/gateway:/opt/pilot/tests/gateway:ro" \

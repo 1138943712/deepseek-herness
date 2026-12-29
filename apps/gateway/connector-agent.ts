@@ -9,16 +9,17 @@ import { proposedCalls, type ToolMessage } from './read-tools.ts'
 import { teamRuntime, type TeamContext } from './team-runtime.ts'
 import { teamStep, type TeamModelOptions, type TeamResult } from './team-model.ts'
 import type { ConnectorSend } from './connector-transport.ts'
-import { externalLabel } from './connector-intent.ts'
+import { chooseNext, flowCheckpoint, flowStatus, restoreFlow, type FlowDecision, type PairPlan } from './connector-flow.ts'
+import { connectorPair, connectorQuestions, externalLabel } from './connector-intent.ts'
 import { queryConnector, readMetrics, type Metrics } from './connector-client.ts'
 import { authorizedConnector, connectorJson, connectorSlot, deployedConnectors, readConnectorKey } from './connector-manifest.ts'
 export { connectorQuery } from './connector-intent.ts'
 
 const choose=35,verify=36
-const unavailable='此只读工具未开放或暂不可用。请核对指标名称和授权。'
+const unavailable=connectorQuestions.access
 const fileName='count_csv_rows'
 const remoteName='read_metrics'
-interface Source {
+export interface Source {
   name:typeof fileName|typeof remoteName
   title:string
   labels:string[]
@@ -38,10 +39,8 @@ export function csvMetrics(text:string) {
     return {数据行数:rows.length,列数:columns.length,空白格数:rows.flat().filter(s=>!s.trim()).length}
   } catch {return}
 }
-function resolve(context:TeamContext,send?:ConnectorSend):Source|undefined {
+function resolve(context:TeamContext,send?:ConnectorSend,text=context.turn.text,label=externalLabel(text)):Source|undefined {
   const {turn,signal}=context
-  const text=turn.text
-  const label=externalLabel(text)
   if(!label) {
     if(!turn.policy?.tools.aggregate_data) return
     const data=csvMetrics(text)
@@ -134,18 +133,40 @@ export async function runConnector(context:TeamContext,send?:ConnectorSend) {
   if(turn.project || turn.task || turn.anchor!==undefined || turn.prior || turn.taskData || !turn.omitHistory ||
      turn.additional?.length || turn.refs.length || turn.sources?.length || turn.aspectRatio)
     return runtime.decline(unavailable,'forbidden')
-  let source:Source|undefined
-  try {source=resolve(context,send)} catch {return runtime.decline(unavailable,'forbidden')}
-  if(!source || !await store.transaction(binding,source.permitted)) return runtime.decline(unavailable,'forbidden')
-  if(policy.maxSteps<2) return runtime.decline('本次查询需要两步，当前模型请求上限不足。')
+  const query=connectorPair(turn.text)
+  let source:Source|undefined,plan:PairPlan|undefined
+  try {
+    if(query) {
+      if(!policy.tools.compare_data) return runtime.decline(unavailable,'forbidden')
+      const [first,second]=query.sources.map((label,i)=>{
+        if(query.kind==='remote') return resolve(context,send,'',label)
+        const local=resolve(context,send,'核对CSV行数\n'+label)
+        return local && {...local,title:i?'第二份 CSV':'第一份 CSV'}
+      })
+      if(first && second) {
+        source=first
+        plan={sources:[first,second],conditional:query.conditional}
+      }
+    } else source=resolve(context,send)
+  } catch {return runtime.decline(unavailable,'forbidden')}
+  if(!source) {
+    if(!query && !externalLabel(turn.text) && !/^\s*(?:请)?核对CSV行数/iu.test(turn.text) || query?.kind==='csv' && policy.tools.aggregate_data)
+      return runtime.decline(connectorQuestions.source,'missing_context')
+    return runtime.decline(unavailable,'forbidden')
+  }
   const target=source
+  const permitted=async(db:PoolClient)=>await target.permitted(db) && (!plan || await plan.sources[1].permitted(db))
+  if(!await store.transaction(binding,permitted)) return runtime.decline(unavailable,'forbidden')
+  if(plan && (target.labels.length!==plan.sources[1].labels.length ||
+     plan.sources[1].labels.some(label=>!target.labels.includes(label))))
+    return runtime.decline(connectorQuestions.scope,'missing_context')
   const step=runtime.position().step
-  if(step!==1 && step!==2 || lease.step!==step || step===1 && lease.checkpoint!==undefined) throw new UnverifiedTask()
+  if(lease.step!==step || step===1 && lease.checkpoint!==undefined) throw new UnverifiedTask()
   async function authorize() {
     signal.throwIfAborted()
     await turn.verifySource?.()
     await store.transaction(binding,async db=>{
-      if(!await target.permitted(db) || !await policyCurrent(db,turn) ||
+      if(!await permitted(db) || !await policyCurrent(db,turn) ||
          lease?.revision!==await activeRevision(db,binding.employeeId)) throw new UnverifiedTask()
       const row=await db.query(`SELECT 1 FROM app.agent_run WHERE employee_id=$1 AND event_key=$2
         AND execution_id=$3 AND stage_code=20 AND step_no=$4 AND lease_until>clock_timestamp()
@@ -154,6 +175,31 @@ export async function runConnector(context:TeamContext,send?:ConnectorSend) {
     })
     signal.throwIfAborted()
   }
+  if(plan) {
+    const pair=plan
+    if(policy.maxSteps<4) return runtime.decline('两份来源逐步查询和核对需要预留四步，当前模型请求上限不足。')
+    while(lease.step<=4) {
+      const batches=restoreFlow(pair,lease.checkpoint,lease.step,key)
+      const {tools,answer}=flowStatus(pair,batches)
+      if(answer) throw new UnverifiedTask()
+      const result=await runtime.batch<FlowDecision>(batches.map(()=>choose),[{
+        template:tools.length?choose:verify,operation:tools.length?450:460,
+        run:o=>chooseNext(o,pair,batches,authorize),
+      }],async([decision],db,[number])=>{
+        if(!await permitted(db)) throw new UnverifiedTask()
+        if('answer' in decision) return decision
+        for(const {name} of decision.batch)
+          await recordAgentStep(db,eventKey,number,'tool',undefined,name==='compare_metrics'?'compare_data':target.name===fileName?'aggregate_data':undefined)
+        const next=[...batches,decision.batch]
+        const {answer}=flowStatus(pair,next)
+        return answer?{answer}:{checkpoint:flowCheckpoint(pair,next)}
+      })
+      if(result) return result
+    }
+    throw new UnverifiedTask()
+  }
+  if(policy.maxSteps<2) return runtime.decline('本次查询需要两步，当前模型请求上限不足。')
+  if(step!==1 && step!==2) throw new UnverifiedTask()
   if(step===1) {
     await runtime.batch<Receipt>([],[{template:choose,operation:450,run:o=>chooseConnector(o,target,authorize)}],
       async([receipt],db,[number])=>{
