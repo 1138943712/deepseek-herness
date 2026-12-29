@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=26)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=25))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=25)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=24))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=24)
@@ -426,7 +428,8 @@ DO $$ BEGIN
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
            AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>
-           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24) THEN 10
+           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=26) THEN 12
+                 WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24) THEN 10
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=20) THEN 8
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=19) THEN 7
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15) THEN 6 ELSE 3 END)
@@ -770,6 +773,14 @@ SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=25) AS add_
     RESET ROLE;
 \endif
 \ir migrations/025-project-check.sql
+
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=26) AS add_budget \gset
+\if :add_budget
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/026-budget.sql
+    RESET ROLE;
+\endif
+\ir migrations/026-budget-check.sql
 
 \set app_secret `cat /run/secrets/db_app`
 \set worker_secret `cat /run/secrets/db_worker`

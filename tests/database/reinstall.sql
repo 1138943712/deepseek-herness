@@ -25,6 +25,7 @@ DO $$ BEGIN
 END $$;
 SET pilot.connector_test='new-cluster';
 \ir connector-policy.sql
+\ir agent-budget.sql
 \ir send.sql
 \ir rls.sql
 \ir memory.sql
@@ -278,7 +279,7 @@ COMMIT;
 \ir ../../db/migrate.sql
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM app.memory_review WHERE employee_id=102 AND event_key=repeat('f',64))
-       OR (SELECT count(*) FROM app.schema_migration) <> 25
+       OR (SELECT count(*) FROM app.schema_migration) <> 26
     THEN RAISE EXCEPTION '升级丢失 v3 整理记录'; END IF;
 END $$;
-\echo 'PASS 安装、重入、v25 到 v1 独立回退、重装、带数据升级和隔离测试'
+\echo 'PASS 安装、重入、v26 到 v1 独立回退、重装、带数据升级和隔离测试'

@@ -18,7 +18,7 @@ const rollback=()=>{
 }
 assert.equal(query("SELECT to_regnamespace('app') IS NULL"),'t')
 migrate()
-assert.equal(databaseVersion(prefix),25)
+assert.equal(databaseVersion(prefix),26)
 undoSeven()
 assert.equal(databaseVersion(prefix),23)
 undoRetry()
@@ -48,11 +48,12 @@ const v21=fingerprint(prefix)
 migrate()
 migrate()
 assert.deepEqual(fingerprint(prefix,21),v21)
-assert.equal(Object.keys(fingerprint(prefix)).length,Object.keys(v21).length+4)
+assert.equal(Object.keys(fingerprint(prefix)).length,Object.keys(v21).length+5)
 rollback()
 assert.deepEqual(fingerprint(prefix),v21)
 migrate()
 for(const [before,after] of [
+  ['ALTER TABLE app.chat_usage DISABLE TRIGGER agent_budget_guard','ALTER TABLE app.chat_usage ENABLE TRIGGER agent_budget_guard'],
   ['GRANT SELECT ON app.agent_connector_policy TO pilot_app','REVOKE SELECT ON app.agent_connector_policy FROM pilot_app'],
   ['GRANT SELECT ON app.agent_work TO pilot_agent_admin','REVOKE SELECT ON app.agent_work FROM pilot_agent_admin'],
   ['ALTER TABLE app.agent_branch DISABLE ROW LEVEL SECURITY','ALTER TABLE app.agent_branch ENABLE ROW LEVEL SECURITY'],
@@ -90,7 +91,7 @@ query('UPDATE app.chat_usage SET status_code=30 WHERE status_code=10')
 const legacy=fingerprint(prefix)
 migrate()
 migrate()
-assert.equal(databaseVersion(prefix),25)
+assert.equal(databaseVersion(prefix),26)
 undoSeven()
 assert.equal(databaseVersion(prefix),23)
 assert.deepEqual(fingerprint(prefix,22),legacy)

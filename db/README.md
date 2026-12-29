@@ -268,3 +268,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [来源触发器](./migrations/025-project.sql)保留同会话最近 24 小时的默认约束。用户在「方案版本」中选择成稿，再主动发送 `续作项目 <版本 UUID>，人数改成18人，预算不变` 时，只有本次消息和选中的同员工已交付版本可跨会话或跨日续作。也可写 `项目决策：使用东侧会议室`、`项目约束：安排在工作日`、`项目待办：核实场地`，追加到加密项目简报。记忆停用、版本撤销、归属或记忆修订不匹配时不续作，项目删除沿用整条版本链清除。
 
 停写排空后备份，用 `db/migrate.sql` 升级。已有跨会话关联时[回退](./rollback-project.sql)拒绝降至 v24，保留数据前向修复。用 `sh scripts/test-image-runtime.sh --agent-six` 在隔离库验证。
+
+## v26 文字 Agent 金额与并发上限
+
+管理员可以按单任务、每位员工的上海自然日分别设人民币金额。默认均不限，零表示禁止新增文字请求。单批并发默认最多 5。按原事件在用量登记事务内预占每次 0.35 元。结算后优先用已知实付，其次对有定价的完整用量采用本地高峰价估算。缺账单且回执不明或失败的请求保留预占。限额用于服务内预算控制，不保证供应商最终账单。
+
+停写、排空、备份后执行 `docker compose run --rm --no-deps migrate`，核对[触发器和权限](./migrations/026-budget-check.sql)，使用 `sh scripts/test-image-db.sh` 和 `sh scripts/test-work-db.sh` 验证[预占与隔离](../tests/database/agent-budget.sql)及备份。无设置记录且无在途任务时用[回退脚本](./rollback-budget.sql)退至 v25，已有记录时保留审计，向前修复。

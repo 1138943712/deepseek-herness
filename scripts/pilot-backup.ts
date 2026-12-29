@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19,20,21,22,23,24,25].find(n=>
+  const version=[13,14,15,16,17,18,19,20,21,22,23,24,25,26].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -174,6 +174,15 @@ export function databaseVersion(prefix:string[]) {
       WHERE oid='app.guard_work_parent()'::regprocedure AND NOT prosecdef AND proowner='pilot_owner'::regrole
       AND prosrc LIKE '%current_setting(''app.selected_work'',true)=NEW.event_key||''/''||NEW.parent_id::text%')`)==='t',
     '未核实项目续作的消息与来源版本绑定')
+  if(version>=26)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_trigger
+      WHERE tgrelid='app.chat_usage'::regclass AND tgenabled='O' AND tgname='agent_budget_guard' AND tgtype=7
+      AND tgfoid='app.guard_agent_budget()'::regprocedure AND pg_get_triggerdef(oid) LIKE '%WHEN ((new.status_code = 10))%')
+    AND EXISTS(SELECT FROM pg_class WHERE oid='app.agent_budget'::regclass AND relrowsecurity AND relowner='pilot_owner'::regrole)
+    AND NOT EXISTS(SELECT FROM unnest(ARRAY['pilot_agent_admin','pilot_worker','pilot_app']) r
+      WHERE has_any_column_privilege(r,'app.agent_budget','SELECT,INSERT,UPDATE,REFERENCES')
+         OR has_table_privilege(r,'app.agent_budget','DELETE,TRUNCATE,TRIGGER'))
+    AND has_function_privilege('pilot_app','app.agent_parallel_limit()','EXECUTE')
+    AND has_function_privilege('pilot_agent_admin','app.agent_budget_save(uuid,integer,numeric,numeric,integer)','EXECUTE')`)==='t','金额预占或授权异常')
   return version
 }
 
@@ -208,6 +217,7 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   if(version>=11)tables.push('image_reference','image_quality')
   if(version>=14)tables.push('agent_run')
   if(version>=15)tables.push('agent_policy','agent_step_event')
+  if(version>=26)tables.push('agent_budget')
   if(version>=24)tables.push('agent_connector_policy')
   if(version>=22)tables.push('agent_branch','agent_work','agent_lesson')
   if(version>=13)tables.push('agent_settings','agent_admin_audit')
@@ -244,6 +254,10 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<26 && version>=26) {
+    check(!result.agent_budget.count,'已配置金额或并发上限，需 v26 或更新的恢复点')
+    delete result.agent_budget
+  }
   if(target<25 && version>=25)check(sql(prefix,`SELECT NOT EXISTS(
     SELECT FROM app.agent_work w JOIN app.agent_work p ON p.employee_id=w.employee_id AND p.id=w.parent_id
       JOIN app.memory_event e ON e.employee_id=p.employee_id AND e.event_key=p.event_key

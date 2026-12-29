@@ -183,13 +183,13 @@ second=$!
 wait "$first"
 wait "$second"
 if run_sql /opt/pilot/tests/database/rollback-seven.sql >/dev/null 2>&1; then
-  echo '待核实登记未阻止 v25 回退' >&2
+  echo '待核实登记未阻止 v26 回退' >&2
   exit 1
 fi
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
-       (SELECT count(*) FROM app.schema_migration)<>25 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
+       (SELECT count(*) FROM app.schema_migration)<>26 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
 END $$;
 UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
 SQL
@@ -310,7 +310,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>25 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>26 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
