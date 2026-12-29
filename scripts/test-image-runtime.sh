@@ -41,6 +41,7 @@ execute_tests() {
   if [ "${1:-}" = "--agent-team" ]; then suite=team-db.ts; fi
   if [ "${1:-}" = "--image-versions" ]; then suite=image-versions-db.ts; fi
   if [ "${1:-}" = "--image-agent" ]; then suite=image-agent-db.ts; fi
+  if [ "${1:-}" = "--image-send" ]; then suite=image-send-db.ts; fi
   if [ "${1:-}" = "--agent-recovery" ]; then suite=agent-recovery-db.ts; fi
   if [ "${1:-}" = "--agent-phase3" ]; then suite=agent-phase3-db.ts; fi
   if [ "${1:-}" = "--image-local" ]; then suite=image-local-db.ts; fi
@@ -134,7 +135,7 @@ SQL
   fi
   exit 0
 fi
-if [ "${1:-}" = "--image-versions" ] || [ "${1:-}" = "--image-agent" ]; then
+if [ "${1:-}" = "--image-versions" ] || [ "${1:-}" = "--image-agent" ] || [ "${1:-}" = "--image-send" ]; then
   execute_tests "$1"
   exit 0
 fi

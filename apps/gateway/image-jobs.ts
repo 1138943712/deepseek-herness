@@ -10,7 +10,7 @@ export interface Job {
   request_scope_code: number|null; aspect_ratio_code?:number; recovery?:boolean
   engine_code?:10|20; stage_code:10|20|30|40; execution_mode_code:10|20; input_type_code:10|20
   reference_asset_id:string|null; reference_sha256:string|null; request_text:string|null
-  event_key:string; session_key:string; fingerprint:string; poll_count:number; archive_count:number
+  event_key:string; session_key:string; output_no:number; fingerprint:string; poll_count:number; archive_count:number
   progress:number; created_at:Date
 }
 export interface Attempt {
@@ -19,12 +19,40 @@ export interface Attempt {
 export const identity=(job:Job)=>[job.employee_id,job.task_id,job.execution_id]
 const held='employee_id=$1 AND task_id=$2 AND execution_id=$3 AND lease_until>clock_timestamp()'
 
-/** 只有数据库时钟决定领取权。20 的过期执行只能核对，不能再次获得提交权。 */
-export function claim(store:Store,immediateMockRecovery=false) {
+export const imageConcurrency=3
+
+export async function claim(store:Store,immediateMockRecovery=false) {
+  return (await claimImages(store,1,immediateMockRecovery))[0]
+}
+
+/** 按员工在同一短事务内分配空位。提交后等原单时仍占生成位，暂停人工核对不阻塞新单。 */
+export function claimImages(store:Store,limit:number,immediateMockRecovery=false) {
+  if(!Number.isInteger(limit) || limit<1 || limit>imageConcurrency) throw new RangeError('生图并发数越界')
   return store.reconcile(async(db,who,active)=>{
-    const leased=await db.query<Job>(`WITH candidate AS (
+    await db.query('SELECT pg_advisory_xact_lock(746221,$1::int)',[who.employeeId])
+    const {rows:[slots]}=await db.query<{held:number;generating:number}>(`SELECT
+      count(*) FILTER (WHERE lease_until>statement_timestamp())::int AS held,
+      count(*) FILTER (WHERE (stage_code=10 AND lease_until>statement_timestamp())
+        OR stage_code=20 OR (stage_code=30 AND next_at IS NOT NULL))::int AS generating
+      FROM app.image_task WHERE employee_id=$1 AND stage_code<>50 AND frozen_at IS NULL`,[who.employeeId])
+    const jobs:Job[]=[]
+    const available=Math.min(limit,imageConcurrency-slots.held)
+    let generating=slots.generating
+    while(jobs.length<available) {
+      const job=await claimOne(db,who.employeeId,who.version,active,generating<imageConcurrency,immediateMockRecovery)
+      if(!job) break
+      jobs.push(job)
+      if(job.stage_code===10) generating++
+    }
+    return jobs
+  })
+}
+
+/** 只有数据库时钟决定领取权。20 的过期执行只能核对，不能再次获得提交权。 */
+async function claimOne(db:PoolClient,employee:string,version:number,active:boolean,allowSubmit:boolean,immediateMockRecovery:boolean) {
+  const leased=await db.query<Job>(`WITH candidate AS (
       SELECT task_id,version_no,(stage_code=40 AND next_at IS NULL) AS recovery FROM app.image_task t WHERE employee_id=$1 AND frozen_at IS NULL
-        AND ((stage_code=10 AND $2 AND auth_version=$3) OR stage_code IN(20,30,40))
+        AND ((stage_code=10 AND $2 AND $6 AND auth_version=$3) OR stage_code IN(20,30,40))
         AND (lease_until IS NULL OR lease_until<=clock_timestamp())
         AND (next_at<=clock_timestamp() OR
           (stage_code=40 AND next_at IS NULL AND $2 AND auth_version=$3 AND archive_count>=6
@@ -42,9 +70,8 @@ export function claim(store:Store,immediateMockRecovery=false) {
       UPDATE app.image_task t SET execution_id=$4,
         archive_recovery_count=t.archive_recovery_count+c.recovery::int,lease_until=clock_timestamp()+interval '90 seconds'
       FROM candidate c WHERE t.employee_id=$1 AND t.task_id=c.task_id AND t.version_no=c.version_no RETURNING t.*,c.recovery`,
-    [who.employeeId,active,who.version,randomUUID(),immediateMockRecovery])
-    return leased.rows[0]
-  })
+    [employee,active,version,randomUUID(),immediateMockRecovery,allowSubmit])
+  return leased.rows[0]
 }
 export async function owns(db:PoolClient,job:Job) {
   return (await db.query('SELECT 1 FROM app.image_task WHERE '+held+' FOR UPDATE',identity(job))).rowCount===1

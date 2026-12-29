@@ -20,9 +20,11 @@ import {imagePromptVersion,optimizePrompt,type Refinement} from './deepseek-imag
 import {analyzeImage,visionTemplateVersion,type Observation} from './deepseek-vision.ts'
 import {blockedChat,chatModel} from './deepseek-chat.ts'
 import {registerUsage,settleUsage} from './chat-service.ts'
-import {claim,complete,endFailure,evidence,identity,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
+import {claim,claimImages,complete,endFailure,evidence,identity,imageConcurrency,owns,resolveOrder,schedule,useCredits,type Job} from './image-jobs.ts'
+import {imageUsageKey,outputFingerprint} from './image-branch.ts'
+import {Send,fanOut} from './send.ts'
 import {find,image} from './assets.ts'
-import {digest,memoryStore} from './memory-store.ts'
+import {memoryStore} from './memory-store.ts'
 import {Rejected,type Store} from './store.ts'
 import { imageProvider, measureModel } from './monitor-model.ts'
 
@@ -74,8 +76,8 @@ function reconstruct(job:Job,extras:Extra[]) {
     if(!edit || edit.fingerprint!==job.fingerprint) throw new Rejected(Reason.Conflict)
     return {input,routed:true,rgb:edit.rgb}
   }
-  const routed=inputDigest(input,versions,true)===job.fingerprint
-  if(!routed && inputDigest(input,versions)!==job.fingerprint) throw new Rejected(Reason.Conflict)
+  const routed=outputFingerprint(inputDigest(input,versions,true),job.output_no)===job.fingerprint
+  if(!routed && (job.output_no!==1 || inputDigest(input,versions)!==job.fingerprint)) throw new Rejected(Reason.Conflict)
   return {input,routed}
 }
 
@@ -164,7 +166,7 @@ async function prepare(store:Store,job:Job,options:Options) {
       if(blockedChat(JSON.stringify(current.brief),key)) throw new Rejected(Reason.Unavailable)
       preview=current
       const vision=operation==='vision'
-      const eventKey=digest(vision?'image-vision':'image-prompt',job.event_key)
+      const eventKey=imageUsageKey(vision?'image-vision':'image-prompt',job.event_key,job.output_no)
       if(!vision && current.brief.preserve) return {current,eventKey}
       const version=vision?visionTemplateVersion:imagePromptVersion
       if(!await memoryStore(db,id,job.execution_id).claim({...event,eventKey}) || !await registerUsage(db,id,eventKey,version))
@@ -351,25 +353,35 @@ export async function resumeArchive(store:Store,taskId:string,options:Options=de
   await recover(store,job,options,true)
   return true
 }
-export async function runNext(store:Store,options:Options=defaults) {
-  const job=await claim(store,options.immediateMockRecovery)
-  if(!job) return false
+async function runClaimed(store:Store,job:Job,options:Options) {
   if(job.engine_code===ImageEngine.Local) await applyLocal(store,job,options)
   else if(job.stage_code===10) await submit(store,job,options)
   else await recover(store,job,options,job.recovery)
+}
+export async function runNext(store:Store,options:Options=defaults) {
+  const job=await claim(store,options.immediateMockRecovery)
+  if(!job) return false
+  await runClaimed(store,job,options)
   return true
 }
+function report(error:unknown) {
+  const code=typeof error==='object' && error && 'code' in error?String(error.code):''
+  console.error('生图作业需复核',/^[A-Z0-9]{5}$/.test(code)?code:'内部异常')
+}
+
+/** 领取后不持锁。分支独立提交或核对，未确认的请求只等原租约接管，绝不在扇出层重试。 */
+export async function runImageBatch(store:Store,options:Options=defaults) {
+  const jobs=await claimImages(store,imageConcurrency,options.immediateMockRecovery)
+  const results=await fanOut(jobs.map(job=>new Send(job.task_id,job)),{concurrency:imageConcurrency},
+    job=>runClaimed(store,job,options))
+  for(const result of results) if(result.status==='rejected') report(result.reason)
+  return jobs.length
+}
+
 export function startImages(store:Store) {
-  let busy=false
   async function tick() {
-    if(busy) return
-    busy=true
-    try {
-      for(let i=0;i<8 && await runNext(store);i++) { /* 每次只领取一道工序 */ }
-    } catch(e) {
-      const code=typeof e==='object' && e && 'code' in e?String(e.code):''
-      console.error('生图作业需复核',/^[A-Z0-9]{5}$/.test(code)?code:'内部异常')
-    } finally {busy=false}
+    // 数据库空位跨进程生效，不等同组最慢分支才释放其他已完成的名额。
+    try { await runImageBatch(store) } catch(error) { report(error) }
   }
   // 成品先交付。慢速质检独立领取，任何异常都不得改写生图状态或重新发单。
   let checking=false

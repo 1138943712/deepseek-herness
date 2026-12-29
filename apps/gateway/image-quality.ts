@@ -15,7 +15,8 @@ import { sha256 } from './image-builder.ts'
 import { posterCopy } from './image-copy.ts'
 import { solidBackgroundColor } from './image-edit.ts'
 import { checkFidelity, replaceSolidBackground } from './image-fidelity.ts'
-import { digest, memoryStore } from './memory-store.ts'
+import { memoryStore } from './memory-store.ts'
+import { imageUsageKey } from './image-branch.ts'
 import { measureModel } from './monitor-model.ts'
 import type { Binding, Store } from './store.ts'
 
@@ -84,7 +85,7 @@ export function qualityVerdict(content:string|undefined,ratio:AspectRatio,width:
 
 interface Candidate {
   engine_code:ImageEngineCode
-  task_id:string; event_key:string; session_key:string; status_code:number; criteria:string|null
+  task_id:string; event_key:string; output_no:number; session_key:string; status_code:number; criteria:string|null
   aspect_ratio_code:number; output_asset_id:string; reference_asset_id:string|null; reference_sha256:string|null
 }
 interface Extra {position_no:number;asset_id:string;sha256:string}
@@ -97,7 +98,7 @@ async function take(db:PoolClient,who:Binding) {
     WHERE employee_id=$1 AND template_version IN (102,$2) AND status_code=$4 AND created_at<clock_timestamp()-interval '90 seconds'`,
   [who.employeeId,qualityTemplateVersion,ChatStatus.Unconfirmed,ChatStatus.Registered])
   const {rows:[job]}=await db.query<Candidate>(`SELECT q.task_id,q.status_code,q.criteria,
-      t.engine_code,t.event_key,t.session_key,t.aspect_ratio_code,t.output_asset_id,t.reference_asset_id,t.reference_sha256
+      t.engine_code,t.event_key,t.output_no,t.session_key,t.aspect_ratio_code,t.output_asset_id,t.reference_asset_id,t.reference_sha256
     FROM app.image_quality q JOIN app.image_task t USING(employee_id,task_id)
     WHERE q.employee_id=$1 AND t.auth_version=$2 AND t.execution_mode_code=20 AND t.request_scope_code=20
       AND t.stage_code=50 AND t.result_code=10
@@ -182,7 +183,7 @@ export async function qualityNext(store:Store,key:string|undefined,root:string,r
     await store.transaction(who,db=>finish(db,employee,job.task_id,local,[]))
     return true
   }
-  const event=digest('image-quality',job.event_key)
+  const event=imageUsageKey('image-quality',job.event_key,job.output_no)
   let registered=false
   let result:Result=unavailable
   const warnings:string[]=[]

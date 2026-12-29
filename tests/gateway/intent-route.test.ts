@@ -95,7 +95,7 @@ test('原生图片工具不混入查单、追问或禁用的只读步骤',async(
 test('单轮图片工具不能重复执行或从恢复任务、缺失来源的消息发单',async()=>{
   let submitted=0
   const unexpected=():never=>assert.fail('不应执行其他动作')
-  const api={authorize:unexpected,handle:unexpected,candidates:unexpected,recentForChat:unexpected,statusForChat:unexpected,
+  const api={fromBatch:unexpected,authorize:unexpected,handle:unexpected,candidates:unexpected,recentForChat:unexpected,statusForChat:unexpected,
     async fromChat(){submitted++;return '已登记'}}
   const turn:Turn={binding:{employeeId:'101',version:1},sessionKey:'s',eventKey:'e',text:'画一只猫',refs:[],
     source:{sessionId:'s',sourceMessageId:'e',outputIndex:1},omitHistory:false}

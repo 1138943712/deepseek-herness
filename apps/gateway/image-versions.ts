@@ -48,11 +48,16 @@ export async function imageVersions(db: PoolClient, employee: string, taskId: st
 export async function ordinalCandidates(db: PoolClient, who: Binding, session: string, ordinal: ImageOrdinal) {
   const scope = [who.employeeId,who.version,session]
   if (ordinal.unit === '张') {
+    // 批量回执按原始顺序占位。某张尚未完成或失败时，不得把后续的成品前移成那张图。
     const result = await db.query<Candidate>(`
       SELECT t.output_asset_id::text AS "assetId",f.sha256,t.execution_mode_code AS mode
-      FROM app.image_task t JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)
-      WHERE t.employee_id=$1 AND t.auth_version=$2 AND t.session_key=$3 AND t.stage_code=50 AND t.result_code=10
-      ORDER BY t.created_at,t.task_id OFFSET $4 LIMIT 1`, [...scope,ordinal.index-1])
+      FROM app.image_task t LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)
+      WHERE t.employee_id=$1 AND t.auth_version=$2 AND t.session_key=$3 AND
+        ((t.stage_code=50 AND t.result_code=10) OR t.output_no>1 OR EXISTS (
+          SELECT 1 FROM app.image_task sibling WHERE sibling.employee_id=t.employee_id AND sibling.session_key=t.session_key
+            AND sibling.event_key=t.event_key AND sibling.output_no=2))
+      ORDER BY t.created_at,t.output_no,t.task_id OFFSET $4 LIMIT 1`, [...scope,ordinal.index-1])
+    if(!result.rows[0]?.assetId) return []
     return result.rows.map(row => ({...row,ordinal}))
   }
   const recent = await db.query<{task_id:string}>(`

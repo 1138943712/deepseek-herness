@@ -11,10 +11,11 @@ import {parseImageIntent} from '../../packages/contracts/image-intent.ts'
 import {readInput} from './memory-api.ts'
 import {digest} from './memory-store.ts'
 import {inputDigest} from './image-builder.ts'
+import {outputFingerprint} from './image-branch.ts'
 import {consumed,permitted,readPolicy,type ImagePolicy} from './image-policy.ts'
 import {Rejected,type Binding,type Store} from './store.ts'
 import { recordCode } from './monitor.ts'
-import { imageOrdinal, routedInput, selectImage, type Candidate, type ImageDecision } from './image-intent.ts'
+import { imageDecision, imageOrdinal, routedInput, selectImage, type Candidate, type ImageDecision } from './image-intent.ts'
 import { imageVersions, ordinalCandidates } from './image-versions.ts'
 
 import {aspectCodes,aspectOf} from '../../packages/contracts/image-options.ts'
@@ -130,6 +131,28 @@ async function statusForChat(db: PoolClient, who: Binding, sessionKey: string, t
 }
 
 export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,policy:ImagePolicy,verified:boolean,routed=false) {
+  const [entry]=await registerOutputs(db,who,[input],policy,verified,routed)
+  return entry
+}
+
+interface PreviousOutput { task_id:string; output_no:number; fingerprint:string }
+
+/** 同一原消息只能整体重放。先锁住本人登记，再查整组，禁止单图扩单、批量缩单或补齐残缺记录。 */
+async function registerOutputs(db:PoolClient,who:Binding,inputs:ImageInput[],policy:ImagePolicy,verified:boolean,routed:boolean) {
+  const [session,event]=keys(inputs[0])
+  await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[who.employeeId])
+  const {rows}=await db.query<PreviousOutput>(`SELECT task_id,output_no,fingerprint FROM app.image_task
+    WHERE employee_id=$1 AND session_key=$2 AND event_key=$3 ORDER BY output_no`,[who.employeeId,session,event])
+  if(rows.length && (rows.length!==inputs.length || rows.some((item,i)=>item.output_no!==i+1)))
+    throw new Rejected(Reason.Conflict)
+  const entries=[]
+  for(const [index,input] of inputs.entries())
+    entries.push(await registerOutput(db,who,input,policy,verified,routed,index+1,rows[index]))
+  return entries
+}
+
+async function registerOutput(db:PoolClient,who:Binding,input:ImageInput,policy:ImagePolicy,
+  verified:boolean,routed:boolean,outputNo:number,prior?:PreviousOutput) {
   const {employeeId:id}=who
   const [session,event]=keys(input)
   const ref=input.referenceAssetIds[0]??null
@@ -143,12 +166,10 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   }
   const version=versions[0]??null
   const edit=routed && policy.mode===ImageMode.Live && policy.selfService ? localEdit(input,versions) : undefined
-  const fingerprint=edit?.fingerprint??inputDigest(input,versions,routed)
-  await db.query('SELECT pg_advisory_xact_lock(746220,$1::int)',[id])
-  const prior=await db.query('SELECT t.fingerprint FROM app.image_task t WHERE t.employee_id=$1'+original,[id,session,event])
-  if(prior.rowCount) {
-    if(prior.rows[0].fingerprint!==fingerprint) throw new Rejected(Reason.Conflict)
-    return {task:await get(db,id,input),created:false}
+  const fingerprint=outputFingerprint(edit?.fingerprint??inputDigest(input,versions,routed),outputNo)
+  if(prior) {
+    if(prior.fingerprint!==fingerprint) throw new Rejected(Reason.Conflict)
+    return {task:await get(db,id,prior.task_id),created:false}
   }
   if(!verified || routed && !routedInput(input)) throw new Rejected(Reason.Forbidden)
   if(policy.mode===ImageMode.Live) {
@@ -161,10 +182,10 @@ export async function registerImage(db:PoolClient,who:Binding,input:ImageInput,p
   const task=randomUUID()
   const scope=policy.mode===ImageMode.Live && policy.selfService ? ImageScope.SelfService : null
   await db.query('INSERT INTO app.image_task(employee_id,task_id,auth_version,session_key,event_key,fingerprint,'+
-    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code,aspect_ratio_code,engine_code) '+
-    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13,$14,$15)',
+    'model_id,execution_mode_code,input_type_code,request_text,reference_asset_id,reference_sha256,stage_code,request_scope_code,aspect_ratio_code,engine_code,output_no) '+
+    'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13,$14,$15,$16)',
     [id,task,who.version,session,event,fingerprint,imageModel,policy.mode,input.inputTypeCode,input.instruction,ref,version,scope,
-      aspectCodes[input.aspectRatio??'1:1'],edit?ImageEngine.Local:ImageEngine.Provider])
+      aspectCodes[input.aspectRatio??'1:1'],edit?ImageEngine.Local:ImageEngine.Provider,outputNo])
   for(let n=1;n<versions.length;n++) await db.query(
     'INSERT INTO app.image_reference(employee_id,task_id,position_no,asset_id,sha256) VALUES($1,$2,$3,$4,$5)',
     [id,task,n+1,input.referenceAssetIds[n],versions[n]])
@@ -186,7 +207,10 @@ export function imageApi(store:Store,wake:()=>void) {
     const result=await db.query<Candidate>(`SELECT t.output_asset_id::text AS "assetId",f.sha256,t.execution_mode_code AS mode,t.event_key AS "eventKey"
       FROM app.image_task t LEFT JOIN app.asset f ON (t.employee_id,t.output_asset_id)=(f.employee_id,f.asset_id)
       WHERE t.employee_id=$1 AND t.auth_version=$2 AND t.session_key=$3
-      ORDER BY t.created_at DESC,t.task_id DESC LIMIT 2`,[who.employeeId,who.version,sessionKey])
+      ORDER BY t.created_at DESC,t.output_no DESC,t.task_id DESC LIMIT 2`,[who.employeeId,who.version,sessionKey])
+    // 一条消息有多张作品时，不把“再浅一点”等模糊续改默认绑定到其中一张。
+    if(result.rows[1] && result.rows[0].eventKey===result.rows[1].eventKey)
+      return result.rows.map(({eventKey,...candidate})=>candidate)
     return result.rows
   }
 
@@ -240,6 +264,37 @@ export function imageApi(store:Store,wake:()=>void) {
     } catch(e) {
       const code=e instanceof Rejected?e.code:Reason.Unavailable
       await store.audit(who,request,AuditAction.ImageSubmit,AuditOutcome.Denied,code).catch(()=>console.error('生图审计失败',request))
+      return hints[code]??'暂时无法核实，请查原单'
+    }
+  }
+  /** 只供已核实本人本轮原话的内部生图工具。整批与逐图审计一次提交，事务外才唤醒。 */
+  async function fromBatch(who:Binding,source:MessageKey,prompts:string[],signal:AbortSignal,options:Selection={}) {
+    const request=randomUUID()
+    try {
+      signal.throwIfAborted()
+      if(source.outputIndex!==1 || options.selected!==undefined || options.additional?.length ||
+        !Array.isArray(prompts) || prompts.length<2 || prompts.length>5) throw new Rejected(Reason.InvalidField)
+      const inputs:ImageInput[]=Array.from(prompts,instruction=>{
+        if(typeof instruction!=='string' || !imageDecision({action:'create',description:instruction},instruction))
+          throw new Rejected(Reason.InvalidField)
+        return {...source,instruction,inputTypeCode:10,referenceAssetIds:[],aspectRatio:options.aspectRatio}
+      })
+      const entries=await store.transaction(who,async db=>{
+        const policy=readPolicy()
+        if(policy.mode===ImageMode.Live && !policy.selfService) throw new Rejected(Reason.Forbidden)
+        signal.throwIfAborted()
+        const entries=await registerOutputs(db,who,inputs,policy,true,true)
+        for(const {task} of entries)
+          await db.query('SELECT app.audit($1,$2,10,$3,NULL)',[request,AuditAction.ImageSubmit,task.taskId])
+        signal.throwIfAborted()
+        return entries
+      })
+      if(entries[0].created) wake()
+      return entries.map(({task})=>taskReply(task)).join('\n\n')
+    } catch(e) {
+      const code=e instanceof Rejected?e.code:Reason.Unavailable
+      await store.audit(who,request,AuditAction.ImageSubmit,AuditOutcome.Denied,code).catch(()=>console.error('批量生图审计失败',request))
+      signal.throwIfAborted()
       return hints[code]??'暂时无法核实，请查原单'
     }
   }
@@ -323,6 +378,6 @@ export function imageApi(store:Store,wake:()=>void) {
       send(Math.floor(code/100),null,hints[code]??'暂时无法核实，请查原单',code)
     }
   }
-  return {authorize,handle,candidates,fromChat,recentForChat,statusForChat}
+  return {authorize,handle,candidates,fromChat,fromBatch,recentForChat,statusForChat}
 }
 export type ImageApi=ReturnType<typeof imageApi>
