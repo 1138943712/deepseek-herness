@@ -9,6 +9,7 @@ import { Reason } from '../../packages/contracts/enums.ts'
 import { Rejected } from './store.ts'
 import { posterCopy } from './image-copy.ts'
 import { routedInput } from './image-intent.ts'
+import { referencePrefix } from './reference-plan.ts'
 
 export const sha256=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
 export function inputDigest(input:ImageInput,version:string|string[]|null,routed=false) {
@@ -130,8 +131,13 @@ export function buildImage(input:ImageInput,rules:Preference[],files?:Buffer|Buf
   const brief={description,preferences:style,product,reference:!!reference,...refinementMode(description,analysis.preserve)}
   const aspectRatio=input.aspectRatio??'1:1'
   const format=aspectRatio==='1:1'?'方形':'宽高比为'+aspectRatio+'的'
-  const opening=additionalReferences.length
-    ? '按上传顺序依次对应图一、图二'+(references.length===3?'、图三':'')+'。按本次要求分别参考各图，保留未要求改变的主体和细节。只输出一张'+format+'图片。'
+  const order=additionalReferences.length?'按上传顺序依次对应图一、图二'+(references.length===3?'、图三':'')+'。':''
+  // 仅选择内容模板。原图权限、来源与张数已经在登记时核实，前缀不能授权任何动作。
+  const opening=reference && routed && description.startsWith(referencePrefix)
+    ? order+'按本次要求分别使用参考图。除明确要求改动的部分，保留主体外形、结构比例、颜色、Logo、图案和关键细节。'+
+      '不要擅自新增标识、文字、功能或配件。保留未要求改变的画风，按要求调整场景和构图。只输出一张'+format+'图片。'
+    : additionalReferences.length
+    ? order+'按本次要求分别参考各图，保留未要求改变的主体和细节。只输出一张'+format+'图片。'
     : reference && (analysis.localEdit || !product) ? '基于所附图片进行局部修改，保留未要求改变的主体、构图和细节。只输出一张'+format+'图片。'
     : product ? '一张'+format+'商品图。'+facts+'不加未指定的文字。无水印、无边框，不拼图。' : '一张'+format+'图片。'
   const copy=posterCopy(description).values

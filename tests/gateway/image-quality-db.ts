@@ -10,7 +10,7 @@ import { publish } from '../../apps/gateway/assets.ts'
 import { registerUsage } from '../../apps/gateway/chat-service.ts'
 import { endpoint } from '../../apps/gateway/deepseek.ts'
 import { sha256 } from '../../apps/gateway/image-builder.ts'
-import { qualityNext, qualityTemplateVersion } from '../../apps/gateway/image-quality.ts'
+import { qualityNext, qualityTemplateVersion, referenceQualityTemplateVersion } from '../../apps/gateway/image-quality.ts'
 import { digest, memoryStore } from '../../apps/gateway/memory-store.ts'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import type { Asset } from '../../packages/contracts/assets.ts'
@@ -18,7 +18,7 @@ import { BindingSlot } from '../../packages/contracts/enums.ts'
 import { ImageEngine } from '../../packages/contracts/image-engine.ts'
 
 const key='quality-fixture-no-service'
-const tasks=Array.from({length:13},()=>randomUUID())
+const tasks=Array.from({length:18},()=>randomUUID())
 const session=digest('session')
 const scores={subject:10,color:10,background:10,text:10,distortion:10}
 const usage={prompt_tokens:571,completion_tokens:36}
@@ -87,12 +87,16 @@ async function fixture(store:Store,blue:boolean) {
       return output
     })
   }
+  function version(n:number) {
+    if(n>=13) return referenceQualityTemplateVersion
+    return n===5 && !blue?102:qualityTemplateVersion
+  }
   async function inspect(n:number,status:number,billed:number|null,tokens:number|null,summary?:RegExp) {
     const data=await store.transaction(who,db=>db.query(`SELECT q.status_code,q.criteria,q.summary,t.result_code,
       u.status_code AS usage_status,u.input_tokens,u.output_tokens FROM app.image_quality q
       JOIN app.image_task t USING(employee_id,task_id)
       LEFT JOIN app.chat_usage u ON u.employee_id=q.employee_id AND u.event_key=$1 AND u.template_version=$2
-      WHERE q.task_id=$3`,[digest('image-quality',digest('quality',tasks[n])),n===5 && !blue?102:qualityTemplateVersion,tasks[n]]))
+      WHERE q.task_id=$3`,[digest('image-quality',digest('quality',tasks[n])),version(n),tasks[n]]))
     assert.equal(data.rowCount,1)
     const row=data.rows[0]
     assert.equal(row.result_code,10)
@@ -104,13 +108,13 @@ async function fixture(store:Store,blue:boolean) {
     if(status===50) assert.equal(row.summary,null)
     else assert.match(row.summary,summary??(blue?/未见明显问题/u:/颜色/u))
   }
-  async function interrupt() {
-    await ready(5,'合成中断')
-    const task=tasks[5],eventKey=digest('image-quality',digest('quality',task))
+  async function interrupt(n:5|17) {
+    await ready(n,n===17?'参考原图创作，合成中断':'合成中断')
+    const task=tasks[n],eventKey=digest('image-quality',digest('quality',task))
     await store.transaction(who,async db=>{
       await db.query('UPDATE app.image_quality SET status_code=20 WHERE employee_id=$1 AND task_id=$2',[id,task])
       assert.ok(await memoryStore(db,id,randomUUID()).claim({eventKey,sessionKey:session}))
-      assert.ok(await registerUsage(db,id,eventKey,blue?qualityTemplateVersion:102))
+      assert.ok(await registerUsage(db,id,eventKey,version(n)))
     })
   }
   return {store,blue,root,colors,ready,inspect,interrupt}
@@ -121,7 +125,7 @@ async function verify(f:Awaited<ReturnType<typeof fixture>>) {
   const {store,root,blue,colors}=f
   const criteria=blue?'保留蓝色':'保留红色'
   const invoke=(request:typeof fetch)=>qualityNext(store,key,root,request)
-  const request:typeof fetch=async(url,init)=>{
+  async function verifyMedia(url:Parameters<typeof fetch>[0],init:RequestInit|undefined,expected:string) {
     calls++
     assert.equal(url,endpoint)
     const body=JSON.parse(String(init?.body))
@@ -129,7 +133,7 @@ async function verify(f:Awaited<ReturnType<typeof fixture>>) {
     assert.equal(body.tool_choice,'none')
     assert.equal(body.messages.length,2)
     const [text,...media]=body.messages[1].content
-    assert.deepEqual(JSON.parse(text.text),{criteria,referenceCount:3})
+    assert.deepEqual(JSON.parse(text.text),{criteria:expected,referenceCount:3})
     assert.equal(media.length,4)
     for(const [n,part] of media.entries()) {
       const jpeg=Buffer.from(part.image_url.url.split(',')[1],'base64')
@@ -138,6 +142,10 @@ async function verify(f:Awaited<ReturnType<typeof fixture>>) {
       const color=Math.min(r,g,b)>220?'white':r>220?'red':b>220?'blue':g>110?'green':'unknown'
       assert.equal(color,colors[n])
     }
+    return body.messages[0].content
+  }
+  const request:typeof fetch=async(url,init)=>{
+    await verifyMedia(url,init,criteria)
     return Response.json({usage,choices:[{finish_reason:'stop',message:{role:'assistant',
       content:JSON.stringify({...scores,color:blue?10:20})}}]})
   }
@@ -198,6 +206,30 @@ async function verify(f:Awaited<ReturnType<typeof fixture>>) {
   assert.equal(await invoke(request),true)
   await f.inspect(12,50,null,null)
   assert.equal(calls,7)
+
+  const variation='参考原图创作，'+criteria
+  const ok=[10,10,10,10]
+  await f.ready(13,variation)
+  const references:typeof fetch=async(url,init)=>{
+    const instructions=await verifyMedia(url,init,variation)
+    assert.match(instructions,/comparison.*Logo/su)
+    assert.match(instructions,/图一.*图二.*图三/u)
+    return reply({...scores,comparison:[ok,ok,blue?ok:[10,10,20,30]]})
+  }
+  assert.deepEqual((await Promise.all([invoke(references),invoke(references)])).sort(),[false,true])
+  await f.inspect(13,blue?30:40,20,usage.prompt_tokens,blue?/外形、颜色、Logo 和关键细节/u:/参考图3.*Logo.*关键细节.*复核/u)
+  // 旧分数不能冒充已对比，保留已知用量和未确认状态。
+  await f.ready(14,variation)
+  await invoke(async()=>{calls++;return reply(scores)})
+  await f.inspect(14,40,30,usage.prompt_tokens,/对照原图复核.*质检未完成/u)
+  // 模型误报全通过时，单色主体差异仍然可见。明确改色后只按用户新要求检查。
+  await f.ready(15,'参考原图创作，主体放在新的场景',true)
+  await invoke(async()=>{calls++;return reply({...scores,comparison:[ok]})})
+  await f.inspect(15,40,20,usage.prompt_tokens,/主体颜色与原图有明显差异/u)
+  await f.ready(16,'参考原图创作，把主体改成'+(blue?'蓝色':'红色'),true)
+  await invoke(async()=>{calls++;return reply({...scores,comparison:[ok]})})
+  await f.inspect(16,30,20,usage.prompt_tokens,/关键细节未见明显偏差/u)
+  assert.equal(calls,11)
 }
 
 const timeout=process.argv[3]==='--image-quality-timeout'
@@ -206,16 +238,21 @@ const a=createStore(BindingSlot.A),b=createStore(BindingSlot.B)
 try {
   const fixtures=await Promise.all([fixture(a,true),fixture(b,false)])
   await Promise.all(fixtures.map(verify))
-  console.log('PASS 双账号质检并发领取、三图和成品隔离、标题盲读、主体和比例告警、用量结算、超时不重发、异常协议和文件保护，真实外发 0 次。')
+  console.log('PASS 双账号质检并发领取、三图和成品隔离、逐图一致性、标题盲读、主体和比例告警、用量结算、超时不重发、异常协议和文件保护，真实外发 0 次。')
   if(timeout) {
     let calls=0
-    for(const f of fixtures) await f.interrupt()
+    for(const f of fixtures) {
+      await f.interrupt(5)
+      await f.interrupt(17)
+    }
     const next=(f:typeof fixtures[number])=>qualityNext(f.store,key,f.root,async()=>{calls++; throw Error()})
     for(const f of fixtures) assert.equal(await next(f),false)
     await wait(91_000)
     for(const f of fixtures) {
       assert.equal(await next(f),true)
       await f.inspect(5,50,30,null)
+      assert.equal(await next(f),true)
+      await f.inspect(17,40,30,null,/质检未完成.*对照原图复核/u)
       assert.equal(await next(f),false)
     }
     assert.equal(calls,0)

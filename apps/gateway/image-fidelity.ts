@@ -200,13 +200,29 @@ function compare(original:Shape[],actual:Shape[]) {
   return issues.size ? ['主体'+[...issues].join('、')+'与原图有差异，请核对。'] : []
 }
 
+// 新场景允许主体缩放与移动。只在两图各自有一个清晰的纯色主体时提示显著差异。
+// 可能涉及主动改色、造型或角度变化的指令交给视觉模型结合要求判断。
+function compareVariation(text:string,original:Shape[],actual:Shape[]) {
+  if(original.length!==1 || actual.length!==1) return []
+  const [a]=original,[b]=actual
+  const issues:string[]=[]
+  const changed=text.replace(/(?:更换|换|改变|改)[^，。；,;]{0,8}?(?:场景|背景|环境)/gu,'')
+  const edit=/改|换|调成|变成|设为|变为|变色|上色|染|做成|变形|重塑|重绘|重新设计/u.test(changed)
+  if(!edit && !/色调|配色|滤镜|单色|黑白|光照|逆光/u.test(text) && spread(a.color,b.color)>55)
+    issues.push('颜色')
+  const proportions=a.width*b.height/(a.height*b.width)
+  if(!edit && !/视角|角度|侧面|斜侧|俯拍|仰拍|旋转|透视|裁切|特写/u.test(text) &&
+    (proportions>1.2 || proportions<1/1.2 || Math.abs(a.fill-b.fill)>.14)) issues.push('外形')
+  return issues.length ? ['主体'+issues.join('、')+'与原图有明显差异，请复核。'] : []
+}
+
 /** 仅输出固定提示或本机量测的尺寸。没有可靠证据时不下结论，交由视觉质检继续核对。 */
-export async function checkFidelity(instruction:string,output:Buffer,source?:Buffer):Promise<string[]> {
+export async function checkFidelity(instruction:string,output:Buffer,source?:Buffer,variation=false):Promise<string[]> {
   const text=instruction.replace(/“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’/gu,'')
   const square=/正方形(?!的?(?:海报|图像|画幅|画布|图片|构图|尺寸|比例))/u.test(text) &&
     !/(?:不要|不画|禁止|去掉|取消|不是|别).{0,8}正方形/u.test(text)
   const preserve=/(?:只|仅).{0,8}(?:背景|底色|底改|底换)|其他.{0,4}不变|(?:保持|保留|锁定)主体(?:不变|原样)/u.test(text)
-  if(!square && !(source && preserve)) return []
+  if(!square && !(source && (preserve || variation))) return []
   try {
     const current=await inspect(output)
     if(!current) return []
@@ -219,9 +235,9 @@ export async function checkFidelity(instruction:string,output:Buffer,source?:Buf
           issues.push('要求正方形，检测到矩形主体约 '+width+'×'+height+' 像素，请核对比例。')
       }
     }
-    if(source && preserve) {
+    if(source && (preserve || variation)) {
       const previous=await inspect(source)
-      if(previous) issues.push(...compare(previous,current))
+      if(previous) issues.push(...(variation?compareVariation(text,previous,current):compare(previous,current)))
     }
     return issues
   } catch {

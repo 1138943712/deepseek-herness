@@ -52,3 +52,28 @@ test('仅需核对指定文字时允许回读，拒绝缺键、重复键、扩�
     ...[null,'20:00',[0],[[]],[{}],['x'.repeat(4000)]].map(readback=>JSON.stringify({...good,readback}))])
     assert.equal(qualityVerdict(invalid,'1:1',64,64,copy),undefined)
 })
+
+test('以图生图逐参考图核对外形、颜色、Logo 和关键细节，疑点按原图顺序展示',()=>{
+  const matched=[10,10,10,10]
+  const verdict=(comparison:unknown)=>qualityVerdict(JSON.stringify({...good,comparison}),'1:1',64,64,[],2)
+  const result=verdict([matched,matched])
+  assert.equal(result?.status,Quality.Passed)
+  assert.match(result?.summary??'',/外形、颜色、Logo 和关键细节/u)
+  assert.deepEqual(verdict([[20,30,10,10],[10,10,20,30]]),
+    {status:Quality.Attention,summary:'对照参考图1，成品的外形与要求不符，颜色无法确认。对照参考图2，成品的Logo与要求不符，关键细节无法确认。请对照原图复核。'})
+  assert.equal(qualityVerdict(JSON.stringify({...good,comparison:[matched],readback:['春季上新']}),'1:1',128,64,['春季上新'],1)?.status,Quality.Attention)
+  assert.equal(qualityVerdict(JSON.stringify({...good,comparison:[matched],readback:['春季上新']}),'1:1',64,64,['夏日上新'],1)?.status,Quality.Attention)
+})
+
+test('以图生图拒绝模型自报通过、旧五项分数、漏图、漏项、错码及重复字段',()=>{
+  const matched=[10,10,10,10]
+  const base={...good,comparison:[matched]}
+  const content=JSON.stringify(base)
+  const verdict=(text:string)=>qualityVerdict(text,'1:1',64,64,[],1)
+  for(const invalid of [json,JSON.stringify({...base,passed:true}),content.replace('"comparison":','"comparison":[],"comparison":'),
+    ...[undefined,null,[],matched,[matched,matched],[[10,10,10]],[[10,10,10,'10']],[[10,10,10,40]],[[10,10,10,10,10]]]
+      .map(comparison=>JSON.stringify({...base,comparison}))]) assert.equal(verdict(invalid),undefined)
+  assert.equal(qualityVerdict(content,'1:1',64,64),undefined)
+  assert.equal(qualityVerdict(json,'1:1',64,64,[],-1),undefined)
+  assert.equal(qualityVerdict(json,'1:1',64,64,[],4),undefined)
+})

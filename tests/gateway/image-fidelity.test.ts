@@ -107,6 +107,17 @@ test('两图对比按要求提示色差、位置、尺寸和轮廓，明确允�
   assert.match((await checkFidelity(criteria,circle,source)).join(''),/轮廓/)
 })
 
+test('场景裂变在可分离的单主体上复核明显色差和轮廓，忽略缩放、移动和指定改动',async()=>{
+  const source=await box()
+  const changed=await box([231,27,44],48,120,pink)
+  const shifted=await png((x,y)=>x>=80 && x<120 && y>=60 && y<100 ? blue : pink)
+  const base='参考原图创作，换到新的自然场景'
+  assert.deepEqual(await checkFidelity(base,shifted,source,true),[])
+  assert.match((await checkFidelity(base,changed,source,true)).join(''),/颜色.*外形/u)
+  assert.deepEqual(await checkFidelity('参考原图创作，把主体改成红色长方形',changed,source,true),[])
+  assert.deepEqual(await checkFidelity(base,changed,undefined,true),[])
+})
+
 test('明确要求正方形时核对矩形主体，画布比例、否定要求和印刷文字不触发',async()=>{
   const text='上方绿色正方形，下方橙色圆形'
   const green=[2,158,84]

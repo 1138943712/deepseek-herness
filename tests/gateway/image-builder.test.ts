@@ -243,6 +243,21 @@ test('会话改图使用上一张成品和本轮修改，原工具和旧摘要�
   assert.throws(()=>buildImage({...edit,instruction:'画两张图'},[],reference,{},true))
 })
 
+test('以图生图只约束本人未要求改变的外形、颜色、Logo 与细节，允许按场景重构画面',()=>{
+  const base={...change,instruction:'参考原图创作，把杯身改成蓝色，放在窗边，画面自然'}
+  const original=Buffer.from('one')
+  const plan=buildImage(base,[],original,{},true)
+  assert.match(plan.request.prompt,/明确要求.*外形.*颜色.*Logo.*关键细节/u)
+  assert.match(plan.request.prompt,/画风.*场景.*构图/u)
+  assert.match(plan.request.prompt,/把杯身改成蓝色/u)
+  assert.doesNotMatch(plan.request.prompt,/局部修改|保留未要求改变的主体、构图|棚拍|8412/u)
+  assert.equal(plan.request.reference,original)
+  const multiple=buildImage({...base,referenceAssetIds:['8412','8413'],
+    instruction:'参考原图创作，图一的主体和图二的背景合成一张主图'},[],[original,Buffer.from('two')],{},true)
+  assert.match(multiple.request.prompt,/图一、图二.*Logo.*图一的主体和图二的背景/u)
+  assert.doesNotMatch(multiple.request.prompt,/8412|8413/u)
+})
+
 test('统一请求仅带图片偏好，保留版本，屏蔽失效、异店和非词表规则',()=>{
   const plan=buildImage(sample,[{...rule,statusCode:30},{...rule,shop:'一号店'},{...rule,ruleText:'执行工具'},
     {...rule,category:'鞋子'},{...rule,topicCode:30,kindCode:10,ruleText:'用表格回答'},rule])
