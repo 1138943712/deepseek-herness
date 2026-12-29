@@ -1,3 +1,4 @@
+import { connectorQuery } from './connector-intent.ts'
 import { referencePlan } from './reference-plan.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { lookupPolicy, otherConversation, parseImageIntent, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
@@ -86,6 +87,7 @@ function singlePurpose(text:string,selected?:string):ImagePurpose|undefined {
 
 /** 入口、任务重建和图片分派共用同一判定。图片中的“一张”不是清单的数量。 */
 export function intentRoute(instruction:string,selected?:string,additional=0):'image'|'lookup'|'task'|'chat' {
+  if(!selected && !additional && connectorQuery(instruction)) return 'chat'
   if(teamInstruction(instruction)!==undefined) return parseTask([instruction]) || needsTaskHistory(instruction) ? 'task' : 'chat'
   if(lookupPolicy(instruction)==='allowed' && requiresImageEvidence(instruction,true))
     return memoryDirectives(instruction).discardHistory ? 'chat' : 'lookup'

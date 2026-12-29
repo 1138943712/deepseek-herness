@@ -1,3 +1,5 @@
+import { connectorsPath, isConnectorChange, isConnectorList, type ConnectorChange } from '../../packages/contracts/connectors.ts'
+import { connectorView, deployedConnectors } from './connector-manifest.ts'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -44,6 +46,17 @@ export function adminStore() {
       // 旧版本返回空集，拒绝记录已在数据库事务内提交。
       return result.rowCount ? parse(result.rows[0]) : undefined
     },
+    async connectors(id:string,change?:ConnectorChange) {
+      const manifest=deployedConnectors()
+      if(change && manifest.hash!==change.manifestHash) throw new Rejected(Reason.StaleVersion)
+      if(change?.enabled.some(tool=>!manifest.items.some(source=>source.id===tool))) throw new Rejected(Reason.InvalidField)
+      const result=await (change
+        ? pool.query<{policy:unknown}>('SELECT app.agent_connector_save($1,$2,$3,$4) AS policy',
+            [id,change.configVersion,manifest.hash,change.enabled])
+        : pool.query<{policy:unknown}>('SELECT app.agent_connector_snapshot() AS policy'))
+      const value=result.rows[0]?.policy
+      return value===null?undefined:connectorView(manifest,value)
+    },
     async policy() {
       const result=await pool.query<{policy:unknown}>('SELECT app.agent_policy_snapshot() AS policy')
       return parseAgentPolicy(result.rows[0]?.policy)
@@ -75,7 +88,8 @@ export function adminStore() {
     close: () => pool.end(),
   }
 }
-export type AdminStore = NonNullable<ReturnType<typeof adminStore>>
+type FullAdmin = NonNullable<ReturnType<typeof adminStore>>
+export type AdminStore = Omit<FullAdmin,'connectors'> & Partial<Pick<FullAdmin,'connectors'>>
 interface AdminSession { id:string; csrf:string; expires:number; lastUsed:number }
 const idle = 30 * 60_000
 const token = () => randomBytes(32).toString('base64url')
@@ -127,6 +141,21 @@ export function adminSessions(store:AdminStore) {
     }
     const closing = url.pathname===authPaths.logout && req.method==='POST'
     try {
+      if(url.pathname===connectorsPath) {
+        if(!store.connectors || req.headers['x-csrf-token']!==session.csrf) throw new Rejected(Reason.Forbidden)
+        if(url.search || req.method!=='GET' && req.method!=='PATCH' ||
+          req.method==='GET' && (req.headers['transfer-encoding'] || Number(req.headers['content-length']??0)))
+          throw new Rejected(Reason.InvalidField)
+        const body=req.method==='PATCH'?await readInput(req):undefined
+        if(req.method==='PATCH' && !isConnectorChange(body)) throw new Rejected(Reason.InvalidField)
+        if(!valid(session)) throw new Rejected()
+        session.lastUsed=Date.now()
+        const result=await store.connectors(id,isConnectorChange(body)?body:undefined)
+        if(!valid(session)) throw new Rejected()
+        if(!result) return reply(res,null,'配置已更新，请重新发现工具',Reason.StaleVersion)
+        if(!isConnectorList(result)) throw Error('工具清单格式异常')
+        return reply(res,result,body?'工具授权已保存':'已检查已部署的工具')
+      }
       const policy=url.pathname===agentPolicyPath
       const costs=url.pathname===agentCostsPath
       const deliveries=url.pathname===agentDeliveriesPath

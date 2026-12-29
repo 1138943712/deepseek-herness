@@ -1,0 +1,16 @@
+# 仅在审核过外部服务和各工作区凭据后，与 compose.yaml 一起显式启用。
+services:
+  portal:
+    secrets: [agent_connectors]
+  entry-a:
+    secrets: [agent_connectors, {source: connector_tokens_a, target: connector_tokens}]
+  entry-b:
+    secrets: [agent_connectors, {source: connector_tokens_b, target: connector_tokens}]
+
+secrets:
+  agent_connectors:
+    file: ./.local/enterprise/agent-connectors.json
+  connector_tokens_a:
+    file: ./.local/enterprise/connector-tokens-a.json
+  connector_tokens_b:
+    file: ./.local/enterprise/connector-tokens-b.json

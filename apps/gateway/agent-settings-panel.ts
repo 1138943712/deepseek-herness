@@ -1,3 +1,5 @@
+import { connectorMarkup, mountConnectors } from './connector-panel.ts'
+import { connectorsPath, isConnectorList } from '../../packages/contracts/connectors.ts'
 import { toolCatalog } from './tool-center.ts'
 import {
   agentCostsPath, agentPriceLabels, agentRoleLabels, agentOverviewPath, agentPolicyPath, agentStepCodes, agentStepLabels, agentToolCodes, agentToolLabels,
@@ -9,7 +11,7 @@ import { dashboardElements, renderDashboard, renderCosts, renderDeliveries } fro
 
 type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
 const params={
-  costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
+  connectors:connectorsPath,costs:agentCostsPath,roles:agentRoleLabels,prices:agentPriceLabels,
   deliveries:agentDeliveriesPath,outcomes:deliveryOutcomeCodes,outcomeLabels:deliveryOutcomeLabels,reasons:deliveryReasonLabels,
   path:agentPolicyPath,overview:agentOverviewPath,stale:Reason.StaleVersion,
   steps:agentStepCodes,labels:agentStepLabels,codes:agentToolCodes,tools:agentToolLabels,
@@ -102,7 +104,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </header>
 <main>
   <div class="row"><h1>Agent 管理</h1>
-    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#recovery">断点恢复</a></nav>
+    <nav aria-label="管理栏目"><a href="#overview">运行概览</a><a href="#deliveries">交付分析</a><a href="#costs">调用费用</a><a href="#execution">执行策略</a><a href="#tools">工具与记忆</a><a href="#connectors">外接工具</a><a href="#recovery">断点恢复</a></nav>
   </div>
   <article id="overview">
     <div class="row"><div><h2>运行概览</h2><p>最近七天 · 上海时间 · 全部工作区汇总</p></div>
@@ -122,6 +124,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
     <p id="cost-loading" role="status">正在加载费用…</p>
     <div id="cost-dashboard"></div>
   </article>
+  ${connectorMarkup}
   <form id="settings" method="post">
     <section id="execution">
       <div class="row"><h2>执行策略</h2><span id="version"></span></div>
@@ -165,7 +168,7 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
 </main>
 <script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},
   ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()},
-  ${isAgentDeliveries.toString()},${renderDeliveries.toString()})</script>
+  ${isAgentDeliveries.toString()},${renderDeliveries.toString()},${mountConnectors.toString()},${isConnectorList.toString()})</script>
 </body></html>`
 }
 
@@ -173,6 +176,7 @@ function mountAdmin(
   config:typeof params,valid:typeof isAgentPolicy,validOverview:typeof isAgentOverview,render:typeof renderDashboard,
   validCosts:typeof isAgentCosts,renderFees:typeof renderCosts,create:typeof dashboardElements,
   validDeliveries:typeof isAgentDeliveries,renderResults:typeof renderDeliveries,
+  mount:typeof mountConnectors,validList:typeof isConnectorList,
 ) {
   function get<T extends HTMLElement>(id:string, type:new()=>T) {
     const el = document.getElementById(id)
@@ -255,7 +259,7 @@ function mountAdmin(
     clear()
     location.replace('/portal')
   }
-  async function request(url:string,change?:AgentPolicy,closing=false) {
+  async function request(url:string,change?:object,closing=false) {
     const headers=new Headers()
     if (csrf) headers.set('X-CSRF-Token',csrf)
     if (change) headers.set('Content-Type','application/json')
@@ -365,6 +369,9 @@ function mountAdmin(
       }
     } finally {busy=false;update()}
   }
+  const connectors=mount(config.connectors,request,validList,session.signal,()=>!busy && !edits(),async()=>{
+    if(!busy && !edits()) await change(false)
+  })
   async function sync() {
     if (checking || session.signal.aborted) return
     checking=true
@@ -374,6 +381,7 @@ function mountAdmin(
           typeof data.csrf!=='string' || !data.csrf || csrf && csrf!==data.csrf) return leave()
       if (!csrf) {
         csrf=data.csrf
+        connectors()
         await Promise.all([change(false),overview(),costs(),deliveries()])
       }
     } catch {

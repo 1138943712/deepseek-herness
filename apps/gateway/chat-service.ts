@@ -1,3 +1,4 @@
+import { connectorQuery, runConnector } from './connector-agent.ts'
 import { localOnly } from './project-edit.ts'
 import { plannedReference, referenceHelp, referenceTemplateVersion } from './reference-agent.ts'
 import { teamRuntime } from './team-runtime.ts'
@@ -162,6 +163,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if(notice===rosterNotice && turn.recoveryVersion===3 && turn.lease && !turn.selected)
       return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(notice,'forbidden')
     if (notice) return notice
+    if(connectorQuery(text)) return runConnector({store,turn,key,request,signal,remaining,progress})
     if(turn.project) {
       if(!turn.lease || !turn.verifySource || !turn.policy || turn.recoveryVersion!==3) throw new UnverifiedTask()
       const context={store,turn,key,request,signal,remaining,progress}
