@@ -22,9 +22,9 @@ for file in db_admin db_app db_worker db_agent_admin memory_token; do
 done
 cat > "$work/manifest" <<'JSON'
 [{"id":"sales","label":"销售汇总","typeCode":10,"url":"https://metrics.example.com/today","timeoutMs":5000,"remoteTool":null,
-"grants":[{"employeeId":"101","slotCode":10,"authVersion":1}],"columns":[{"field":"sales","label":"笔数"},{"field":"price","label":"合计元"}]},
+"grants":[{"employeeId":"101","slotCode":10,"authVersion":1}],"columns":[{"field":"sales","label":"笔数"},{"field":"price","label":"合计元"},{"field":"present","label":"有数据"}]},
 {"id":"history","label":"历史汇总","typeCode":10,"url":"https://metrics.example.com/history","timeoutMs":5000,"remoteTool":null,
-"grants":[{"employeeId":"101","slotCode":10,"authVersion":1}],"columns":[{"field":"sales","label":"笔数"},{"field":"price","label":"合计元"}]}]
+"grants":[{"employeeId":"101","slotCode":10,"authVersion":1}],"columns":[{"field":"sales","label":"笔数"},{"field":"price","label":"合计元"},{"field":"present","label":"有数据"}]}]
 JSON
 hash=$(node -p "require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(process.argv[1])).digest('hex')" "$work/manifest")
 printf '{"manifestHash":"%s","tokens":{"sales":"synthetic-token-only","history":"synthetic-token-history"}}\n' "$hash" > "$work/tokens"

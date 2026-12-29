@@ -19,10 +19,26 @@ type RecordOfCall={id:string;name:Operation;data:Metrics}
 type Receipt=RecordOfCall[]
 export type FlowDecision={answer:string}|{batch:Receipt}
 const values=(batches:Receipt[],name:Operation)=>batches.flat().find(c=>c.name===name)?.data
-const empty=(data:Metrics)=>data.有数据===false ||
-  ['数据行数','记录数','笔数'].some(k=>/^-?0(?:\.0+)?$/u.test(String(data[k])))
 const valueText=(value:Metrics[string])=>typeof value==='boolean'?(value?'是':'否'):String(value)
 const sourceIndex=(name:Operation)=>name==='read_first'?0:1
+
+/** 只核对是否存在记录，各类计数的值可以不同。金额为零不表示无记录。 */
+function recordPresence(data:Metrics) {
+  let present:boolean|undefined
+  if(Object.hasOwn(data,'有数据')) {
+    if(typeof data.有数据!=='boolean') return 'invalid'
+    present=data.有数据
+  }
+  for(const label of ['数据行数','记录数','笔数']) {
+    if(!Object.hasOwn(data,label)) continue
+    const count=String(data[label])
+    if(!/^(?:-?0|[1-9]\d*)(?:\.0+)?$/u.test(count)) return 'invalid'
+    const positive=Number(count)>0
+    if(present!==undefined && present!==positive) return 'invalid'
+    present=positive
+  }
+  return present===false?'empty':'continue'
+}
 
 /** 固定按原提问顺序相减，实际读取顺序由模型选择。布尔值只报告是否相同。 */
 export function differences(first:Metrics,second:Metrics) {
@@ -40,8 +56,13 @@ export function differences(first:Metrics,second:Metrics) {
 
 export function flowStatus(plan:PairPlan,batches:Receipt[]):{tools:Operation[];answer?:string} {
   const left=values(batches,'read_first'),right=values(batches,'read_second')
-  if(plan.conditional && left && empty(left)) return {tools:[],
-    answer:plan.sources[0].title+' 返回空记录，按条件停止，未查询第二个来源。'}
+  if(plan.conditional && left) {
+    const presence=recordPresence(left)
+    if(presence==='invalid') return {tools:[],
+      answer:plan.sources[0].title+' 的记录数或有数据标记异常，无法确认是否有记录，未查询第二个来源。'}
+    if(presence==='empty') return {tools:[],
+      answer:plan.sources[0].title+' 返回空记录，按条件停止，未查询第二个来源。'}
+  }
   if(!left || !right) return {tools:readers.filter((name,i)=>!values(batches,name) && (!plan.conditional || !i || left))}
   if(!differences(left,right)) return {tools:[],answer:connectorQuestions.scope}
   return {tools:values(batches,'compare_metrics')?[]:['compare_metrics']}

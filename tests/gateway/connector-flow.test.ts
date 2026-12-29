@@ -66,16 +66,33 @@ const opts=(msg:object,finish='tool_calls')=>({key,maxTokens:600,requestTimeoutM
     usage:{prompt_tokens:25,completion_tokens:3}})})
 const allow=async()=>{}
 
-for(const data of [{笔数:0},{记录数:'0.00'},{有数据:false},{数据行数:'0'}] as Metrics[])
+for(const data of [{笔数:0},{记录数:'0.00'},{有数据:false},{数据行数:'0'},{有数据:false,笔数:'-0.000000',记录数:0}] as Metrics[])
   test('条件查询首份为空则不调用第二份 '+JSON.stringify(data),()=>{
     const state=flowStatus(setup(true).plan,[[{...first,data}]])
     assert.deepEqual(state.tools,[])
     assert.match(state.answer??'',/未查询第二/u)
   })
-for(const data of [{金额:0},{有数据:true},{销售额:'-0.00'},{笔数:1}] as Metrics[])
+for(const data of [{金额:0},{有数据:true},{销售额:'-0.00'},{笔数:1},{有数据:true,笔数:'1.00',记录数:2}] as Metrics[])
   test('零销售额和非空回执仍可读第二份 '+JSON.stringify(data),()=>{
     assert.deepEqual(flowStatus(setup(true).plan,[[{...first,data}]]),{tools:['read_second']})
   })
+for(const data of [{笔数:-1},{记录数:'0.000001'},{数据行数:true},{有数据:0},{有数据:'1'},
+  {有数据:true,笔数:0},{有数据:false,记录数:2},{数据行数:0,笔数:'1.0'}] as Metrics[])
+  test('条件证据矛盾或无效时不误报空记录，也不开第二份 '+JSON.stringify(data),()=>{
+    const state=flowStatus(setup(true).plan,[[{...first,data}]])
+    assert.deepEqual(state.tools,[])
+    assert.match(state.answer??'',/无法确认.*未查询第二/u)
+  })
+test('恢复时按同一条件复核首份，异常计数不能携带后续读取或发起模型请求',async()=>{
+  const {plan,reads}=setup(true)
+  const bad={...first,data:{...left,笔数:'-2'}}
+  const restored=restoreFlow(plan,flowCheckpoint(plan,[[bad]]),2,key)
+  assert.throws(()=>restoreFlow(plan,flowCheckpoint(plan,[[bad],[second]]),3,key))
+  let calls=0
+  await assert.rejects(chooseNext({...opts({}),request:async()=>{calls++;throw Error()}},plan,restored,allow))
+  assert.equal(calls,0)
+  assert.deepEqual(reads,[])
+})
 test('无条件双源不因第一份笔数为零而跳过',()=>{
   assert.deepEqual(flowStatus(setup().plan,[[{...first,data:{笔数:0}}]]),{tools:['read_second']})
 })
