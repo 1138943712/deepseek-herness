@@ -5,6 +5,7 @@ import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enum
 import { fields, positive } from '../../packages/contracts/memory.ts'
 import { isLesson, isWork, isWorkId, LessonStatus, lessonStyleRegistry, type Lesson, type LessonAction,
   type Work, type WorkPage, type WorkSummary } from '../../packages/contracts/work-records.ts'
+import { projectSelection } from './project-edit.ts'
 import type { Turn } from './chat-service.ts'
 import { digest, memoryStore } from './memory-store.ts'
 import { Rejected, type Binding } from './store.ts'
@@ -71,7 +72,7 @@ const workColumns='w.id,w.root_id,w.parent_id,w.version_no,w.created_at,w.event_
 function decodeWork(binding:Binding,row:WorkRow):Work {
   const saved=cryptoFor('work',binding,row.event_key,row.id,row.root_id,row.parent_id,row.version_no).open(row.ciphertext)
   if(!fields(saved,['question','brief','answer']) || typeof saved.question!=='string') throw new Rejected(Reason.Unavailable)
-  const title=Array.from(saved.question.trim().replace(/\s+/gu,' ')).slice(0,80).join('')
+  const title=Array.from((projectSelection(saved.question)?String(saved.brief):saved.question).trim().replace(/\s+/gu,' ')).slice(0,80).join('')
   const work={id:row.id,rootId:row.root_id,parentId:row.parent_id,versionNo:row.version_no,
     createdAt:row.created_at.toISOString(),title,...saved}
   if(!isWork(work)) throw new Rejected(Reason.Unavailable)
@@ -88,14 +89,17 @@ export async function saveWork(db:PoolClient,turn:Turn,answer:string,parentId?:s
   let rootId:string=id
   let versionNo=1
   if(parentId) {
+    const selected=turn.anchor===parentId && projectSelection(turn.text)?.id===parentId
     const {rows:[parent]}=await db.query<{root_id:string;next:number}>(`SELECT p.root_id,
       (SELECT max(version_no)+1 FROM app.agent_work w WHERE w.employee_id=p.employee_id AND w.root_id=p.root_id) AS next
       FROM app.agent_work p JOIN app.memory_event e USING(employee_id,event_key)
       JOIN app.agent_run r USING(employee_id,event_key,auth_version)
-      WHERE p.employee_id=$1 AND p.auth_version=$2 AND p.id=$3 AND e.session_key=$4
-        AND r.memory_revision=$5 AND r.changed_at>clock_timestamp()-interval '24 hours'`,
-      [binding.employeeId,binding.version,parentId,sessionKey,lease.revision])
+      WHERE p.employee_id=$1 AND p.auth_version=$2 AND p.id=$3 AND (e.session_key=$4 OR $6)
+        AND r.memory_revision=$5 AND ($6 OR r.changed_at>clock_timestamp()-interval '24 hours')`,
+      [binding.employeeId,binding.version,parentId,sessionKey,lease.revision,selected])
     if(!parent) throw new Rejected(Reason.StaleVersion)
+    // 数据库只为本次员工、消息与版本的明确指名放宽同会话和时效限制，连接归还后不保留。
+    if(selected) await db.query("SELECT set_config('app.selected_work',$1,true)",[eventKey+'/'+parentId])
     rootId=parent.root_id
     versionNo=parent.next
   }
@@ -113,12 +117,12 @@ export async function saveWork(db:PoolClient,turn:Turn,answer:string,parentId?:s
 }
 
 /** RLS 已限定本人已交付版本。明细和续作选择分别保留历史访问与近期同一记忆版本约束。 */
-export async function hasWork(db:PoolClient,binding:Binding,id:string,revision?:string):Promise<boolean> {
+export async function hasWork(db:PoolClient,binding:Binding,id:string,revision?:string,instruction?:string):Promise<boolean> {
   if(!isWorkId(id)) return false
   const result=await db.query(`SELECT 1 FROM app.agent_work w JOIN app.agent_run r USING(employee_id,event_key,auth_version)
     WHERE w.employee_id=$1 AND w.auth_version=$2 AND w.id=$3 AND ($4::text IS NULL OR
-      (r.memory_revision=$4 AND r.changed_at>clock_timestamp()-interval '24 hours'))`,
-    [binding.employeeId,binding.version,id,revision??null])
+      (r.memory_revision=$4 AND ($5 OR r.changed_at>clock_timestamp()-interval '24 hours')))`,
+    [binding.employeeId,binding.version,id,revision??null,!!instruction && projectSelection(instruction)?.id===id])
   return result.rowCount===1
 }
 export async function readWork(db:PoolClient,binding:Binding,id:string):Promise<Work|undefined> {
@@ -141,6 +145,7 @@ export async function latestWork(db:PoolClient,binding:Binding,sessionKey:string
     SELECT `+workColumns+` FROM latest l JOIN app.agent_work recent ON recent.employee_id=$1 AND recent.event_key=l.event_key
       JOIN app.agent_run last_run ON last_run.employee_id=$1 AND last_run.event_key=l.event_key
       JOIN app.agent_work w ON w.employee_id=$1 AND w.root_id=recent.root_id
+      JOIN app.memory_event e ON e.employee_id=$1 AND e.event_key=w.event_key AND e.session_key=$3
       JOIN app.agent_run r ON r.employee_id=$1 AND r.event_key=w.event_key CROSS JOIN current_revision c
     WHERE w.auth_version=$2 AND recent.auth_version=$2 AND ($5::integer IS NULL OR w.version_no=$5)
       AND r.memory_revision=c.revision AND last_run.memory_revision=c.revision

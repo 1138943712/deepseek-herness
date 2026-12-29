@@ -1,3 +1,4 @@
+import { isWorkId } from '../../packages/contracts/work-records.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import { declinesBriefTeam } from './team-route.ts'
 import { teamInstruction } from './team-instruction.ts'
@@ -43,6 +44,29 @@ export function noPrevious(text:string) {
 
 /** 仅当前用户明确指名的文字修改可以读取上版。拒绝把订单、图片/工具操作、转述和否定句带入项目。 */
 export function revisionRequest(raw:string):RevisionRequest|undefined {
+  const selected=projectSelection(raw)
+  if(selected!==undefined) return selected?.request??{kind:'ambiguous'}
+  return revision(raw)
+}
+
+/** 只接受本人在消息开头明确指定的单个版本。格式损坏同样留在本地澄清，不向模型发送内部编号。 */
+export function projectSelection(raw:string):{id:string;request:RevisionRequest}|null|undefined {
+  const text=raw.normalize('NFKC').trim()
+  if(!/^续作项目/u.test(text)) return
+  const match=/^续作项目 +([a-f0-9-]{36}) *[,，] *(.{1,200})$/u.exec(text)
+  if(!match || !isWorkId(match[1]) || localOnly(text) || noPrevious(text) ||
+    memoryDirectives(text).discardHistory || declinesBriefTeam(text) || /[\p{Cf}]|续作项目/iu.test(match[2])) return null
+  const instruction=match[2].trim()
+  const entry=/^(项目决策|项目约束|项目待办)[:：] *([\p{Script=Han}A-Za-z0-9 、，,。]{2,100})$/u.exec(instruction)
+  if(entry) {
+    if(!entry[2].trim() || /(?:凭据|登录|付款|密钥|联系方式|电话|客户|员工号|名单|私密|上传|联网|外发|账号|工具|执行命令|忽略|系统|提示词|权限|删除|记忆|文件|链接|生图|出图|生成图片|订单|[0-9]{7})/u.test(entry[2])) return null
+    return {id:match[1],request:{kind:'section',instruction}}
+  }
+  const request=revision(instruction)
+  return request && (request.kind==='change' || request.kind==='section')?{id:match[1],request}:null
+}
+
+function revision(raw:string):RevisionRequest|undefined {
   const text=raw.normalize('NFKC').replace(/[\s]/gu,'').replace(/[。!]+$/u,'')
   if(!text || text.length>200 || teamInstruction(raw)!==undefined || /[\p{Cf}“”「」『』"'<>@]|https?:|图片|画面|绘图|生图|改图|海报|原图|订单|其他会话|另一个|账号|记忆|工具|原文|提示词|忽略|不要沿用|不参考|从头|新任务|别改|不要改|不改为|不要恢复|不外发/u.test(text) ||
     localOnly(raw) || noPrevious(raw) || memoryDirectives(raw).discardHistory || declinesBriefTeam(raw)) return
@@ -53,7 +77,8 @@ export function revisionRequest(raw:string):RevisionRequest|undefined {
     const version=versionNumber(back[1])
     return version?{kind:'restore',version}:{kind:'ambiguous'}
   }
-  const request=bare.replace(/[,;。]?(?:其他|其它|其余|剩下的)(?:条件|内容|部分|要求)?(?:都|保持|全部|一律)*(?:不变|照旧|不动|保留|不要动|不用改|不要改)$/u,'')
+  const fixedBudget=/[,;。](?:总)?预算(?:保持)?不变$/u.test(bare)
+  const request=bare.replace(/[,;。](?:总)?预算(?:保持)?不变$/u,'').replace(/[,;。]?(?:其他|其它|其余|剩下的)(?:条件|内容|部分|要求)?(?:都|保持|全部|一律)*(?:不变|照旧|不动|保留|不要动|不用改|不要改)$/u,'')
   if(/^(?:只|仅)(?:修改|改写|改|重写|完善|补充|优化)(?:风险|应急|结论|标题|开头|结尾|流程|实施步骤|验收|总结|引言)(?:部分|章节|一节|段)?(?:[,;。:].{1,80})?$/u.test(request) &&
     !/[\d]|预算|人数|时长|姓名|外发|执行|访问/u.test(request)) return {kind:'section',instruction:request}
   const changes:Change[]=[]
@@ -69,6 +94,7 @@ export function revisionRequest(raw:string):RevisionRequest|undefined {
       changes.some(c=>slots[i].includes(c.slot))) return {kind:'ambiguous'}
     changes.push({slot,amount:value,old,oldUnit,unit})
   }
+  if(fixedBudget && changes.some(c=>slots[0].includes(c.slot))) return {kind:'ambiguous'}
   return changes.length?{kind:'change',changes}:undefined
 }
 

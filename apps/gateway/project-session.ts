@@ -3,12 +3,18 @@ import type { Turn } from './chat-service.ts'
 import { hasWork, latestWork, listLessons, readWork } from './work-records.ts'
 import { LessonStatus, lessonOptions } from '../../packages/contracts/work-records.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
-import { noPrevious, reviseBrief, revisionRequest } from './project-edit.ts'
+import { noPrevious, projectSelection, reviseBrief, revisionRequest } from './project-edit.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { autoBriefRoute } from './team-route.ts'
 
 /** 只在新消息登记时按会话查找。断点始终绑定原版本，重启或另一标签页提交后不可漂移到新稿。 */
 export async function projectAnchor(db:PoolClient,turn:Turn,revision:string) {
+  const selected=projectSelection(turn.text)
+  if(selected!==undefined) {
+    if(!selected || !turn.policy?.memoryEnabled || turn.selected || turn.additional?.length ||
+       turn.refs.length || turn.prior || turn.taskData || turn.aspectRatio) return null
+    return await hasWork(db,turn.binding,selected.id,revision,turn.text)?selected.id:null
+  }
   const request=revisionRequest(turn.text)
   if(!request || turn.selected || turn.additional?.length || turn.taskData || turn.prior) return
   const {binding,sessionKey,eventKey}=turn
@@ -32,7 +38,9 @@ export async function prepareProject(db:PoolClient,turn:Turn) {
       turn.project={brief:'',blocked:true}
       return true
     }
-    if(!await hasWork(db,turn.binding,anchor,turn.lease!.revision)) return false
+    const selected=projectSelection(turn.text)
+    if(selected!==undefined && (!turn.policy?.memoryEnabled || selected?.id!==anchor)) return false
+    if(!await hasWork(db,turn.binding,anchor,turn.lease!.revision,turn.text)) return false
     const work=await readWork(db,turn.binding,anchor)
     if(!work) return false
     const brief=reviseBrief(work.brief,request)

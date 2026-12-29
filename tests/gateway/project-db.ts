@@ -41,6 +41,7 @@ async function ask(owner:{store:Store;binding:Binding},text:string,options:{rest
   const sent:Record<string,unknown>[]=[]
   const service=chatService(store,'synthetic-key',imageApi(store,()=>assert.fail('禁止触发生图')),async(_,init)=>{
     const body=JSON.parse(String(init?.body))
+    assert.doesNotMatch(String(init?.body),/续作项目|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/u)
     assert.equal(body.tools,undefined)
     const data=JSON.parse(body.messages[1].content)
     sent.push(data)
@@ -117,6 +118,29 @@ try {
   assert.match(await ask(two,'恢复到第1版'),/没有找到/u)
   assert.match(await ask(one,'人数改成42人',{session:randomUUID()}),/没有找到/u)
   assert.equal(calls,42)
+  const cross=randomUUID(),cmd='续作项目 '+id+'，'
+  for(const user of [one,two]) {
+    const target=user===one?randomUUID():id
+    assert.match(await ask(user,'续作项目 '+target+'，人数改成18人',{session:cross}),/没有找到/u)
+  }
+  assert.equal(calls,42)
+  const amended=await ask(one,cmd+'人数改成18人，预算不变',{session:cross,restart:true,last:original})
+  assert.match(amended,/18人/u)
+  const editions=await one.center({kind:'versions',page:1})
+  assert.ok(isWorkPage(editions))
+  const saved=editions.list[0]
+  assert.equal(saved.rootId,rootId)
+  assert.equal(saved.parentId,id)
+  assert.equal(saved.versionNo,24)
+  assert.ok(!saved.title.includes(id))
+  const note=await ask(one,'续作项目 '+saved.id+'，项目待办：核实会场开放日期',{session:cross,last:amended})
+  assert.match(note,/核实会场开放日期/u)
+  assert.match(await ask(one,'人数改成15人',{session:cross,last:note}),/核实会场开放日期/u)
+  // 另一会话的项目更新不能改变原会话隐式引用的来源。
+  const here=await ask(one,'人数改成25人',{last:original})
+  assert.match(here,/25人/u)
+  assert.doesNotMatch(here,/核实会场开放日期/u)
+  console.log('PASS 明确指定跨会话版本、冷启动、增量约束、待办继承、版本隔离和编号不出站')
   await ask(one,question)
   await one.center(update)
   await assert.rejects(one.center(update))
@@ -132,5 +156,8 @@ try {
   await ask(one,question)
   await one.center({kind:'remove',id:rootId})
   await assert.rejects(one.center({kind:'work',id}))
+  const count=calls
+  assert.match(await ask(one,cmd+'人数改为17人',{session:randomUUID()}),/没有找到/u)
+  assert.equal(calls,count)
   console.log('PASS 跨账号及跨会话拦截，反馈确认、编辑再确认、停用、删除与冲突，项目级删除保留计量')
 } finally {await Promise.all([a.close(),b.close()])}

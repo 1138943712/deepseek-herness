@@ -166,7 +166,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if(!turn.lease || !turn.verifySource || !turn.policy || turn.recoveryVersion!==3) throw new UnverifiedTask()
       const context={store,turn,key,request,signal,remaining,progress}
       if(turn.project.blocked) return teamRuntime(context).decline(
-        '没有找到可唯一修改的同会话版本或条件。请提供完整的文字方案与本次要求。','missing_context')
+        '没有找到可修改的本人版本或条件。请从任务中心复制续作指令，核对项目和修改要求，或直接提供完整方案。','missing_context')
       const {restore,brief}=turn.project
       if(!restore) return runWriting(context,brief,'assess')
       const restored:ChatProgress={kindCode:50,operationCode:380,phaseCode:20}

@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19,20,21,22,23,24].find(n=>
+  const version=[13,14,15,16,17,18,19,20,21,22,23,24,25].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -170,6 +170,10 @@ export function databaseVersion(prefix:string[]) {
     AND has_function_privilege('pilot_app','app.agent_connector_permitted(integer,text,text,integer,integer)','EXECUTE')
     AND NOT has_function_privilege('pilot_app','app.agent_connector_save(uuid,integer,text,text[])','EXECUTE')`)==='t',
     '外接工具权限不匹配')
+  if(version>=25)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_proc
+      WHERE oid='app.guard_work_parent()'::regprocedure AND NOT prosecdef AND proowner='pilot_owner'::regrole
+      AND prosrc LIKE '%current_setting(''app.selected_work'',true)=NEW.event_key||''/''||NEW.parent_id::text%')`)==='t',
+    '未核实项目续作的消息与来源版本绑定')
   return version
 }
 
@@ -240,6 +244,11 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<25 && version>=25)check(sql(prefix,`SELECT NOT EXISTS(
+    SELECT FROM app.agent_work w JOIN app.agent_work p ON p.employee_id=w.employee_id AND p.id=w.parent_id
+      JOIN app.memory_event e ON e.employee_id=p.employee_id AND e.event_key=p.event_key
+      JOIN app.memory_event n ON n.employee_id=w.employee_id AND n.event_key=w.event_key
+      WHERE e.session_key<>n.session_key)`)==='t','已有跨会话版本，需 v25 或更新的恢复点')
   if(target<24 && version>=24) {
     check(!result.agent_connector_policy.count && sql(prefix,
       'SELECT NOT EXISTS(SELECT FROM app.chat_usage WHERE template_version IN (35,36))')==='t',

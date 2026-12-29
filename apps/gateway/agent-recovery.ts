@@ -135,7 +135,7 @@ async function taskSources(db:PoolClient,turn:Turn,revision:string,sessionId:str
 
 export async function policyCurrent(db:PoolClient,turn:Turn) {
   return (!turn.policy || (await readAgentPolicy(db)).configVersion===turn.policy.configVersion) &&
-    (!turn.anchor || await hasWork(db,turn.binding,turn.anchor,turn.lease?.revision))
+    (!turn.anchor || await hasWork(db,turn.binding,turn.anchor,turn.lease?.revision,turn.text))
 }
 
 /** 与原消息去重记录一起提交。请求未登记前即使实例退出也可核对原事件。 */

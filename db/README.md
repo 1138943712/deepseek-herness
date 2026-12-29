@@ -262,3 +262,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 [迁移](./migrations/024-connectors.sql)默认无授权，仅保存服务端清单摘要和启用的工具名。模板 35 选择工具，36 核对字段。管理员保存操作复用全局策略版本和审计，应用只能按当前员工检查，不能读取整张表。
 
 先停写、排空、备份，运行 `docker compose run --rm --no-deps migrate`。升级后核对旧表摘要和[重入检查](./migrations/024-connectors-check.sql)。没有工具授权记录、相关用量或在途请求时才可用[回退脚本](./rollback-connectors.sql)退至 v23，否则保留历史并向前修复。隔离测试用 `sh scripts/test-image-db.sh` 和 `sh scripts/test-work-db.sh`。
+
+## v25 本人明确选择的项目版本
+
+[来源触发器](./migrations/025-project.sql)保留同会话最近 24 小时的默认约束。用户在「方案版本」中选择成稿，再主动发送 `续作项目 <版本 UUID>，人数改成18人，预算不变` 时，只有本次消息和选中的同员工已交付版本可跨会话或跨日续作。也可写 `项目决策：使用东侧会议室`、`项目约束：安排在工作日`、`项目待办：核实场地`，追加到加密项目简报。记忆停用、版本撤销、归属或记忆修订不匹配时不续作，项目删除沿用整条版本链清除。
+
+停写排空后备份，用 `db/migrate.sql` 升级。已有跨会话关联时[回退](./rollback-project.sql)拒绝降至 v24，保留数据前向修复。用 `sh scripts/test-image-runtime.sh --agent-six` 在隔离库验证。

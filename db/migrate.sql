@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=25)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=24))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=24)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=23))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=23)
@@ -760,6 +762,14 @@ SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=24) AS add_
     RESET ROLE;
 \endif
 \ir migrations/024-connectors-check.sql
+
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=25) AS add_project \gset
+\if :add_project
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/025-project.sql
+    RESET ROLE;
+\endif
+\ir migrations/025-project-check.sql
 
 \set app_secret `cat /run/secrets/db_app`
 \set worker_secret `cat /run/secrets/db_worker`
