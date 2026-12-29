@@ -6,7 +6,7 @@ import { duplicates, selectRows, taskOptions } from './task-data-rows.ts'
 import { inheritControls, type Controls } from './task-input-controls.ts'
 import { maxTaskRows, parseScalar, readRows, rowMaterial, validLabel } from './task-input-rows.ts'
 
-export const maxTaskMessages=16
+export const maxTaskMessages=24
 
 export interface TaskContext {
   input:TaskInput

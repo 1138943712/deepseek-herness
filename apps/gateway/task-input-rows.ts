@@ -155,6 +155,12 @@ function table(text:string):TaskRow[]|'invalid'|undefined {
 
 export function readRows(text:string):TaskRow[]|'invalid' {
   if(text.includes('\n')) {
+    // 只剥离独占首行、无数量和指令的分类标题。后续分组和每一条数量仍须完整解析。
+    const title=/^([\p{Script=Han}a-zA-Z]{1,20})清单\s*[:：][ \t]*\n/u.exec(text)
+    if(title && !intro.test(title[0])) {
+      if(!validLabel(title[1])) return 'invalid'
+      text=text.slice(title[0].length)
+    }
     const parsed=table(text)
     if(parsed) return parsed
   }
