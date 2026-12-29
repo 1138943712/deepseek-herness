@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=22)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=21))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=21)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20)
@@ -506,7 +508,9 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_team_step' AND convalidated AND obj_description(oid,'pg_constraint') IS NOT NULL
            AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
-             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
+             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+             THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
+             WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
              THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
              ELSE '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN (step_no = 1) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)' END)
        OR NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='app.chat_usage'::regclass
@@ -536,7 +540,9 @@ DO $$ BEGIN
     IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=18)
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_quality_step' AND contype='c' AND convalidated
-           AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
+           AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+             THEN '((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))'
+             WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
              THEN '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4, 5, 6, 7])))'
              ELSE '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))' END)
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.agent_step_event'::regclass
@@ -548,7 +554,9 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass
            AND attname='step_no' AND col_description(attrelid,attnum)='任务步骤序号。外发时对应本轮模型请求序号，纯本地任务从 1 开始。范围 1 至 12，无默认值，不能为空。')
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
-           AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策，30=最终答案校验。')
+           AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策，30=最终答案校验'||
+             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+               THEN '，31=批量生图意图，32=批量生图决策，33=以图生图决策，34=动态规划。' ELSE '。' END)
     THEN RAISE EXCEPTION 'v18 答案校验步骤约束、事件字典或模板注释不匹配'; END IF;
 END $$;
 
@@ -644,13 +652,87 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.image_task'::regclass
            AND conname='uq_image_task_key' AND convalidated AND conenforced
            AND pg_get_constraintdef(oid)='UNIQUE (employee_id, session_key, event_key, output_no)')
-       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+       OR (NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=22) AND
+           (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND convalidated AND conenforced AND obj_description(oid,'pg_constraint') IS NOT NULL AND (
              (conname='ck_chat_usage_team_step' AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
               '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')
              OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)=
-              '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4, 5, 6, 7])))')))<>2
+              '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4, 5, 6, 7])))')))<>2)
     THEN RAISE EXCEPTION 'Send 分支序号、消息去重或协作步骤约束不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=22) AS add_work \gset
+\if :add_work
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/022-work-records.sql
+    RESET ROLE;
+\endif
+DO $$ DECLARE
+    objects oid[]:=ARRAY['app.agent_branch'::regclass,'app.agent_work'::regclass,'app.agent_lesson'::regclass];
+BEGIN
+    IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND convalidated AND conenforced AND obj_description(oid,'pg_constraint') IS NOT NULL AND (
+             (conname='ck_chat_usage_team_step' AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')='((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')
+             OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)='((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))')))<>2
+       OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
+               AND col_description(attrelid,attnum) LIKE '%，34=动态规划。')
+       OR (SELECT regexp_count(prosrc,'template_version=34') FROM pg_proc
+               WHERE oid='app.agent_delivery_summary()'::regprocedure)<>2
+    THEN RAISE EXCEPTION '动态规划与终审步骤约束、模板或交付统计不匹配'; END IF;
+    IF (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
+          WHERE c.oid=ANY(objects) AND c.relowner='pilot_owner'::regrole AND c.relrowsecurity
+            AND obj_description(c.oid,'pg_class') IS NOT NULL AND p.polname IN ('branch_owner','work_owner','lesson_owner')
+            AND p.polroles=ARRAY['pilot_app'::regrole::oid] AND p.polcmd='*' AND p.polpermissive
+            AND pg_get_expr(p.polqual,c.oid) LIKE '%employee_id = app.employee_id()%app.binding_active(auth_version)%'
+            AND pg_get_expr(p.polwithcheck,c.oid) LIKE '%employee_id = app.employee_id()%app.binding_active(auth_version)%')<>3
+       OR (SELECT count(*) FROM pg_policy WHERE polrelid=ANY(objects))<>4
+       OR NOT EXISTS(SELECT FROM pg_policy WHERE polrelid='app.agent_work'::regclass AND polcmd='d'
+           AND NOT polpermissive AND polname='work_delete_root' AND pg_get_expr(polqual,polrelid)='(id = root_id)')
+       OR (SELECT count(*) FROM pg_attribute WHERE attrelid=ANY(objects) AND attnum>0 AND NOT attisdropped
+           AND nullif(btrim(col_description(attrelid,attnum)),'') IS NOT NULL)<>24
+       OR EXISTS(SELECT FROM unnest(objects) t WHERE has_any_column_privilege('pilot_agent_admin',t,'SELECT,INSERT,UPDATE')
+           OR has_any_column_privilege('pilot_worker',t,'SELECT,INSERT,UPDATE')
+           OR NOT has_table_privilege('pilot_app',t,'SELECT')
+           OR has_table_privilege('pilot_app',t,'TRUNCATE,TRIGGER')
+           OR has_table_privilege('pilot_worker',t,'DELETE,TRUNCATE,TRIGGER')
+           OR has_table_privilege('pilot_agent_admin',t,'DELETE,TRUNCATE,TRIGGER'))
+       OR has_any_column_privilege('pilot_app','app.agent_work','UPDATE')
+       OR has_any_column_privilege('pilot_app','app.agent_branch','UPDATE')
+       OR has_table_privilege('pilot_app','app.agent_branch','DELETE')
+       OR EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_lesson'::regclass AND attnum>0 AND NOT attisdropped
+           AND (has_column_privilege('pilot_app',attrelid,attnum,'INSERT')<>(attname IN ('employee_id','id','work_id','auth_version','style_code'))
+             OR has_column_privilege('pilot_app',attrelid,attnum,'UPDATE')<>(attname IN ('status_code','style_code','version_no'))))
+    THEN RAISE EXCEPTION '分支、方案或经验的策略、授权或注释不匹配'; END IF;
+    IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.agent_run'::regclass AND convalidated AND conenforced
+           AND conname='fk_agent_run_parent_work' AND confrelid='app.agent_work'::regclass
+           AND pg_get_constraintdef(oid)='FOREIGN KEY (employee_id, parent_work_id) REFERENCES app.agent_work(employee_id, id) ON DELETE SET NULL (parent_work_id)')
+       OR NOT has_column_privilege('pilot_app','app.agent_run','parent_work_id','INSERT')
+       OR has_column_privilege('pilot_app','app.agent_run','parent_work_id','UPDATE')
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid=ANY(objects) AND contype='f' AND convalidated AND conenforced
+          AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (employee_id, %REFERENCES app.%employee_id,%')<>6
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.agent_lesson'::regclass AND convalidated AND conenforced
+          AND ((conname='ck_agent_lesson_status' AND pg_get_expr(conbin,conrelid)='(status_code = ANY (ARRAY[10, 20, 30]))')
+            OR (conname='ck_agent_lesson_style' AND pg_get_expr(conbin,conrelid)='(style_code = ANY (ARRAY[10, 20, 30, 40, 50, 60]))')))<>2
+       OR (SELECT count(*) FROM pg_attribute WHERE attrelid='app.agent_lesson'::regclass
+          AND atttypid='smallint'::regtype AND attnotnull AND (
+            (attname='status_code' AND atthasdef AND col_description(attrelid,attnum)='任务经验状态。10=待确认，20=生效，30=停用。默认 10，不能为空。')
+            OR (attname='style_code' AND NOT atthasdef AND col_description(attrelid,attnum)='本人选择的写作建议。10=先给结论，再说明理由，20=使用短句，减少重复，30=分段并添加小标题，40=按步骤列出清单，50=单列风险和应对建议，60=用简短示例说明要点。无默认值，不能为空。')))<>2
+       OR NOT EXISTS(SELECT FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+          WHERE a.attrelid='app.agent_lesson'::regclass AND a.attname='status_code' AND pg_get_expr(d.adbin,d.adrelid)='10')
+       OR (SELECT count(*) FROM pg_trigger WHERE tgenabled='O' AND (tgrelid,tgname,tgfoid) IN (
+          ('app.agent_work'::regclass,'work_parent_guard','app.guard_work_parent()'::regprocedure),
+          ('app.agent_run'::regclass,'work_removed','app.clear_work_references()'::regprocedure),
+          ('app.agent_run'::regclass,'run_data_clear','app.clear_run_data()'::regprocedure),
+          ('app.agent_lesson'::regclass,'lesson_edit_guard','app.guard_lesson_edit()'::regprocedure),
+          ('app.agent_lesson'::regclass,'lesson_removed','app.expire_lesson_runs()'::regprocedure),
+          ('app.agent_lesson'::regclass,'lesson_changed','app.expire_lesson_runs()'::regprocedure)))<>6
+       OR NOT EXISTS(SELECT FROM pg_proc WHERE oid='app.work_steps(text)'::regprocedure AND prosecdef
+          AND proowner='pilot_owner'::regrole AND proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND has_function_privilege('pilot_app',oid,'EXECUTE') AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE')
+          AND NOT has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))
+    THEN RAISE EXCEPTION '方案关联、经验字典、清理触发器或任务步骤权限不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`

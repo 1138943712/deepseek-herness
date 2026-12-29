@@ -16,7 +16,7 @@ DO $$ DECLARE v integer; s integer; BEGIN
     IF FOUND OR (SELECT count(*) FROM app.chat_usage WHERE status_code=10)<>7
     THEN RAISE EXCEPTION '同一模型步骤重复登记或批次未完整登记'; END IF;
 
-    FOR v,s IN VALUES (22,1),(23,7),(24,12),(26,6),(27,1) LOOP
+    FOR v,s IN VALUES (22,1),(23,7),(24,12),(26,13),(27,1) LOOP
         BEGIN
             INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
                 VALUES (101,repeat('c',64),'deepseek-flash',v,10,s);

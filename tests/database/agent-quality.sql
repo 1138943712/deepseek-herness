@@ -20,8 +20,7 @@ DO $$ DECLARE uid bigint; other_uid bigint; bad_step integer; BEGIN
                 VALUES (other_uid,repeat('a',64),'deepseek-flash',30,10,2);
             RAISE EXCEPTION '允许代另一员工登记校验请求';
         EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-        FOR bad_step IN 1..12 LOOP
-            CONTINUE WHEN bad_step IN (2,4,5,6,7);
+        FOREACH bad_step IN ARRAY ARRAY[0,13] LOOP
             BEGIN
                 INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
                     VALUES (uid,repeat('a',64),'deepseek-flash',30,10,bad_step);

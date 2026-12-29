@@ -45,6 +45,7 @@ query_db() {
   docker exec -i "$cluster" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d pilot
 }
 rollback_scope() {
+  run_sql /opt/pilot/db/rollback-work-records.sql
   run_sql /opt/pilot/db/rollback-send.sql
   run_sql /opt/pilot/db/rollback-agent-delivery.sql
   run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -179,14 +180,14 @@ register_chat &
 second=$!
 wait "$first"
 wait "$second"
-if run_sql /opt/pilot/db/rollback-send.sql >/dev/null 2>&1; then
-  echo '待核实登记未阻止 v21 回退' >&2
+if run_sql /opt/pilot/db/rollback-work-records.sql >/dev/null 2>&1; then
+  echo '待核实登记未阻止 v22 回退' >&2
   exit 1
 fi
 query_db <<'SQL'
 DO $$ BEGIN
     IF (SELECT count(*) FROM app.chat_usage WHERE employee_id=101 AND status_code=10)<>1 OR
-       (SELECT count(*) FROM app.schema_migration)<>21 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
+       (SELECT count(*) FROM app.schema_migration)<>22 THEN RAISE EXCEPTION '在途回退改写了请求或版本'; END IF;
 END $$;
 UPDATE app.chat_usage SET status_code=20,input_tokens=55,output_tokens=3 WHERE status_code=10;
 SQL
@@ -224,6 +225,7 @@ END $$;
 DROP FUNCTION app.check_self_image_quota();
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -281,6 +283,7 @@ compete 4 102 2 &
 second=$!
 wait "$first"
 wait "$second"
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -301,7 +304,7 @@ fi
 run_sql /opt/pilot/db/migrate.sql
 query_db <<'SQL'
 DO $$ BEGIN
-    IF (SELECT count(*) FROM app.schema_migration)<>21 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
+    IF (SELECT count(*) FROM app.schema_migration)<>22 OR (SELECT count(*) FROM app.chat_usage)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=101 AND quota_version=1 AND template_version=1)<>1 OR
        (SELECT count(*) FROM app.image_attempt WHERE employee_id=102 AND quota_version=2 AND template_version=2)<>1 OR
        (SELECT count(*) FROM app.image_task WHERE employee_id=102 AND failure_code=42940)<>1
@@ -311,6 +314,7 @@ SELECT 'PASS v7、v8 中断回滚、双进程自助额度复核、模板版本�
 SQL
 
 # v9 的旧入口省略步骤，升级只增加默认值，保留旧恢复点中的每个业务字段。
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -357,6 +361,7 @@ UPDATE app.chat_usage SET status_code=20,input_tokens=60,output_tokens=2
     WHERE employee_id=101 AND event_key=repeat('e',64) AND step_no=2 AND status_code=10;
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -390,6 +395,7 @@ echo 'PASS v9 用量升级、中断回滚、重入、多步用量降级保护及
 query_db <<'SQL'
 COMMENT ON COLUMN app.chat_usage.step_no IS '同一原消息内的模型请求序号，从 1 到 12。默认 1，不能为空。历史记录及单次优化使用第 1 步。';
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -452,6 +458,7 @@ SELECT employee_id,md5('new')::uuid,auth_version,repeat('b',64),repeat('c',64),r
 INSERT INTO app.image_quality(employee_id,task_id) VALUES (101,md5('new')::uuid);
 COMMIT;
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -484,6 +491,7 @@ echo 'PASS v10 订单升级、v11 中断回滚、重入、历史任务和降级�
 query_db <<'SQL'
 ALTER TABLE app.image_reference ENABLE ROW LEVEL SECURITY;
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -531,6 +539,7 @@ SELECT employee_id,md5('v12')::uuid,auth_version,repeat('f',64),repeat('c',64),r
     'gpt-image-2.6',20,20,20,'合成本地任务',10,96541,repeat(md5('96541'),2),20
 FROM app.employee_binding WHERE employee_id=101;
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -596,6 +605,7 @@ query_db <<'SQL'
 ALTER TABLE app.image_attempt ENABLE TRIGGER image_attempt_engine_guard;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -674,6 +684,7 @@ INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,statu
 UPDATE app.chat_usage SET status_code=20,input_tokens=step_no,output_tokens=0
     WHERE employee_id=101 AND event_key IN (repeat('8',64),repeat('9',64)) AND status_code=10;
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -692,6 +703,7 @@ DO $$ BEGIN
 END $$;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -733,6 +745,7 @@ CREATE TABLE public.events_before AS SELECT * FROM app.agent_step_event;
 CREATE TABLE public.usage_before AS SELECT * FROM app.chat_usage;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -753,6 +766,7 @@ DO $$ BEGIN
 END $$;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -773,6 +787,7 @@ END $$;
 INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code) VALUES(101,repeat('7',64),2,250);
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -849,6 +864,7 @@ ALTER TABLE app.chat_usage DROP CONSTRAINT ck_chat_usage_quality_step;
 SQL
 run_sql /opt/pilot/db/migrate.sql
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -869,6 +885,7 @@ DO $$ BEGIN
 END $$;
 SQL
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -902,6 +919,7 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION '拒绝回退后校验记录不符'; END IF;
 END $$;
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -946,6 +964,7 @@ DROP TABLE app.idx_chat_usage_created;
 SQL
 run_sql /opt/pilot/db/migrate.sql
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-cost.sql
@@ -987,6 +1006,7 @@ echo "$bill" | query_db &
 second_bill=$!
 wait "$first_bill"
 wait "$second_bill"
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 if run_sql /opt/pilot/db/rollback-agent-cost.sql >/dev/null 2>&1; then
@@ -1048,6 +1068,7 @@ DROP TABLE app.idx_agent_step_turn;
 SQL
 run_sql /opt/pilot/db/migrate.sql
 run_sql /opt/pilot/db/migrate.sql
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
 run_sql /opt/pilot/db/rollback-agent-delivery.sql
@@ -1067,6 +1088,7 @@ query_db <<'SQL'
 INSERT INTO app.agent_step_event(employee_id,event_key,step_no,kind_code,delivery_reason_code)
     VALUES(101,repeat('7',64),4,290,30);
 SQL
+run_sql /opt/pilot/db/rollback-work-records.sql
 run_sql /opt/pilot/db/rollback-send.sql
 if run_sql /opt/pilot/db/rollback-agent-delivery.sql >/dev/null 2>&1; then
   echo '写入未交付原因后仍允许退回 v19' >&2
@@ -1103,6 +1125,7 @@ SQL
 run_sql /opt/pilot/db/migrate.sql
 echo 'PASS v20 在途与断点拦截、中断恢复、带旧事件与实付升降级、写入保护、授权及枚举注释与约束偏差识别'
 
+run_sql /opt/pilot/db/rollback-work-records.sql
 # 有多图数据后不得收紧到单图，降级失败须保留原消息、出图序号和版本。
 query_db <<'SQL'
 SET app.employee_id='101';
