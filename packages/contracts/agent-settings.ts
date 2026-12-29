@@ -151,7 +151,7 @@ export function isAgentOverview(data:unknown):data is AgentDay[] {
 export const agentCostsPath=agentSettingsPath+'/costs'
 export const agentRoleLabels:Record<number,string>={
   8:'生图提示优化',19:'普通对话',20:'任务规划',21:'任务调度',22:'数据分析',23:'清单核查',24:'报表整理',
-  25:'独立复核',26:'方案起草',27:'风险评估',28:'综合答复',29:'任务研判',30:'答案校验',31:'批量生图意图',101:'视觉理解',103:'图片质检',
+  25:'独立复核',26:'方案起草',27:'风险评估',28:'综合答复',29:'任务研判',30:'答案校验',31:'批量生图意图',32:'批量生图决策',101:'视觉理解',103:'图片质检',
 }
 export const agentPriceLabels:Record<number,string>={10:'空闲',20:'高峰'}
 

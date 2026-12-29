@@ -31,12 +31,15 @@ test('批量图片只允许完整的本人新图清单，禁止含糊、改图�
     assert.deepEqual(allowedImages(invalid,2),[],invalid)
 })
 
-test('批量工具只处理一个空参数调用，顺序、比例及身份都由网关确定',async()=>{
+test('批量工具只处理一个确定的生成决定，顺序、比例及身份都由网关确定',async()=>{
   const policy=structuredClone(defaultAgentPolicy)
   async function reply(name:string,args:string,count:number,content:string|null=null) {
     const fake:typeof fetch=async(_,init)=>{
       const body=JSON.parse(String(init?.body))
       assert.deepEqual(body.tools.map((v:{function:{name:string}})=>v.function.name),names)
+      assert.deepEqual(body.tool_choice,{type:'function',function:{name:names[0]}})
+      assert.deepEqual(body.tools[0].function.parameters.required,['decision'])
+      assert.deepEqual(body.tools[0].function.parameters.properties.decision.enum,['generate','clarify'])
       const tool_calls=Array.from({length:count},(_,n)=>({id:'call_'+n,type:'function',function:{name,arguments:args}}))
       return Response.json({choices:[{message:{role:'assistant',content,tool_calls},finish_reason:'tool_calls'}]})
     }
@@ -44,10 +47,16 @@ test('批量工具只处理一个空参数调用，顺序、比例及身份都�
       {policy,messages:[],access:'list',imageTools:allowedImages(text,0)})
   }
   assert.equal((await reply(names[0],'{"count":4}',1)).image,undefined)
-  assert.equal((await reply(names[0],'{}',2)).image,undefined)
+  const yes='{"decision":"generate"}'
+  const denied=await reply(names[0],'{"decision":"clarify"}',1)
+  assert.match(denied.answer??'',/没有提交/u)
+  assert.equal(denied.image,undefined)
+  for(const bad of ['{}','{"decision":true}','{"decision":"generate","count":2}','{"decision":"clarify","decision":"generate"}'])
+    assert.equal((await reply(names[0],bad,1)).image,undefined)
+  assert.equal((await reply(names[0],yes,2)).image,undefined)
   assert.equal((await reply('generate_image','{}',1)).image,undefined)
-  assert.equal((await reply(names[0],'{}',1,'{"action":"clarify"}')).image,undefined)
-  const {image}=await reply(names[0],'{}',1)
+  assert.equal((await reply(names[0],yes,1,'{"action":"clarify"}')).image,undefined)
+  const {image}=await reply(names[0],yes,1)
   assert.ok(image)
   const unexpected=():never=>assert.fail('不允许其他调用')
   const turn:Turn={binding:{employeeId:'101',version:1},sessionKey:'s',eventKey:'e',text,refs:[],

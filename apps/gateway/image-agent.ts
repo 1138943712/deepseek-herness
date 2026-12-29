@@ -9,7 +9,7 @@ import type { Turn } from './chat-service.ts'
 import type { PoolClient } from 'pg'
 
 const tools = {
-  generate_image_batch:'仅在本轮明确要求批量生图且提供编号清单时，按每项一张生成新图。仅调用一次，参数为空对象。',
+  generate_image_batch:'仅判断本轮是否要按编号清单立即生成新图。明确生成时选择 generate，否则选择 clarify，不输出清单或其他参数。',
   generate_image:'按本轮要求实际生成一张全新图片，包含插画、海报、头像、商品图等。不可用于改图。',
   edit_image:'基于用户选定或本会话的原图实际生成一个新版本，包括局部修改、换背景、调整风格、再出一版。',
   analyze_image:'只看原图，回答主体、颜色、构图等可见内容问题。不会出图，不查询进度。',
@@ -31,13 +31,22 @@ export const imageInstructions = [
 
 export function imageDefinitions(names:readonly ImageTool[]) {
   return names.map(name=>({type:'function',function:{name,description:tools[name],
-    parameters:{type:'object',properties:{},additionalProperties:false}}}))
+    parameters:name==='generate_image_batch'
+      ? {type:'object',properties:{decision:{type:'string',enum:['generate','clarify']}},
+          required:['decision'],additionalProperties:false}
+      : {type:'object',properties:{},additionalProperties:false}}}))
 }
 
-export function imageCall(calls:{id:string;name:unknown;args:unknown}[],allowed:readonly ImageTool[]):ImageCall|undefined {
-  if(calls.length!==1 || !fields(calls[0].args,[])) return
+export function imageCall(calls:{id:string;name:unknown;args:unknown}[],allowed:readonly ImageTool[]):ImageCall|'clarify'|undefined {
+  if(calls.length!==1) return
+  const {id,args}=calls[0]
   const name=allowed.find(item=>item===calls[0].name)
-  if(name) return {id:calls[0].id,name}
+  if(name==='generate_image_batch') {
+    if(allowed.length!==1 || !fields(args,['decision'])) return
+    if(args.decision==='clarify') return 'clarify'
+    return args.decision==='generate'?{id,name}:undefined
+  }
+  if(name && fields(args,[])) return {id,name}
 }
 
 /** 每轮单独构造。模型仅能选择操作，不能编写实际提示、引用、身份或执行地址。 */

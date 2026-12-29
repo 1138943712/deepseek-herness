@@ -8,7 +8,7 @@ import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
 export const chatTemplateVersion = 19
-export const batchTemplateVersion = 31
+export const batchTemplateVersion = 32
 export interface Pair { question: string; answer: string }
 export type { Usage } from './chat-meter.ts'
 type Context = ToolContext & { policy?:import('../../packages/contracts/agent-settings.ts').AgentPolicy; taskData?:string; order?:'summary'|'details'; imageTools?:readonly ImageTool[]; references?:number }
@@ -85,7 +85,7 @@ export async function completeChat(key: string, question: string, rules: string[
   } else if (context && !context.access.length) {
     messages[0].content += '\n本轮只提供文字说明，不读取或推测任何图片记录。只输出 {"action":"chat","answer":"文字回答"}。'
   } else if (context?.imageTools?.includes('generate_image_batch') && imageTurn(context)) {
-    messages[0].content='仅根据本轮消息确认用户是否明确要求实际批量生图。对明确的独立新图清单仅调用一次 generate_image_batch，参数为 {}。禁止改写清单、分多次调用或输出回执。若含否定、示例、提问、引用、未来安排或混合指令，仅返回 {"action":"clarify"}。'
+    messages[0].content='你负责判断本条消息是否要求实际创建多张新图片。只调用一次 generate_image_batch，唯一参数 decision。明确的独立新图清单选 generate。否定出图、示例、提问、引用、未来安排、混合或歧义指令选 clarify。禁止输出任何正文或改写清单。'
   } else if (imageCount !== undefined) {
     if (trace && !imageTurn(context)) messages[0].content += '\n' + lookup
     messages[0].content += '\n' + imageInstructions + '\n本轮可参考的图片任务数（最多显示两张） ' + imageCount
@@ -100,9 +100,9 @@ export async function completeChat(key: string, question: string, rules: string[
     messages.push({role:'user',content:previous}, {role:'assistant',content:answer})
   }
   messages.push({role:'user',content:question})
-  const {content,...step} = await requestCompletion(key,messages,signal,request,imageCount !== undefined,context?.policy?.maxTokens??4096,context)
+  const {content,clarifyBatch,...step} = await requestCompletion(key,messages,signal,request,imageCount !== undefined,context?.policy?.maxTokens??4096,context)
   Object.assign(result,step)
-  if(context?.imageTools?.includes('generate_image_batch') && !step.image && content) {
+  if(clarifyBatch || context?.imageTools?.includes('generate_image_batch') && !step.image && content) {
     result.answer='未确认批量生图意图，本次没有提交。请逐行说明每张新图的画面。'
     return result
   }
@@ -187,23 +187,26 @@ function imageTurn(context?:Context) {
 
 async function requestCompletion(key: string, messages: ModelMessage[], signal: AbortSignal,
   request: typeof fetch, json: boolean, maxTokens: number, context?: Context
-): Promise<Usage & {content?:string; tools?:ToolRequest; image?:ImageCall}> {
+): Promise<Usage & {content?:string; tools?:ToolRequest; image?:ImageCall; clarifyBatch?:boolean}> {
   const trace = context?.messages
   // 图片由当前本人消息单独授权，只读策略的工具表并不包含图片动作。两种工具绝不混用。
   const hasNextStep=context && context.messages.filter(message=>message.role==='assistant').length < (context.policy?.maxSteps??maxChatSteps)-1
   const allowed = hasNextStep && imageTurn(context) ? context.imageTools ?? [] : []
   const tools = allowed.length ? imageDefinitions(allowed) : hasNextStep ?
     chatTools(context.access,context.memory).filter(tool=>!context.policy || context.policy.tools[tool.function.name]) : []
-  const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs)
+  // 强制返回唯一的意图工具，模型仍须作出生成或澄清的选择。错误回执一律不提交。
+  const batch=allowed.length===1 && allowed[0]==='generate_image_batch'
+  const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs,batch)
   const {msg,reason}=response
   const result=usageOf(response)
   if(!msg) return result
   if (reason === 'tool_calls' && context && tools.length) {
     if (allowed.length) {
-      if(allowed.includes('generate_image_batch') && msg.content!=null &&
+      if(batch && msg.content!=null &&
         (typeof msg.content!=='string' || msg.content.trim())) return result
       const calls = proposedCalls(msg,key)
       const image = calls && imageCall(calls,allowed)
+      if(image==='clarify') return {...result,clarifyBatch:true}
       return image ? {...result,image} : result
     }
     const checked = toolRequest(msg,key,context)
