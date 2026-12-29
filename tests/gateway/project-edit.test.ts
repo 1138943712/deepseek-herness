@@ -81,3 +81,15 @@ for(const text of ['只改标题：不要发给DeepSeek','只改标题：仅限�
   })
 }
 test('拒绝引用旧稿即使只改标题也不能载入',()=>assert.equal(revisionRequest('只改标题：别参考上面的内容'),undefined))
+
+for(const text of ['只改标题：禁止联网','只改标题：不要联网','只改标题：不要上传','只改标题：不许将旧稿上传',
+  '只改标题：请勿连 网','只改标题：请勿上\u200B传','只改标题：不要访问互联网','只改标题：别连外网',
+  '只改标题：禁止数据上云','只改标题：离线完成','请帮我整理清单，不要连接网络','只改标题：不准把资料传到网上','只改标题：别让这次任务联网']) {
+  test('禁止网络传输的指令在读取来源版本前本地终止 '+text,()=>{
+    assert.equal(revisionRequest(text),undefined)
+    assert.match(localNotice(text,true,'synthetic')??'',/已停止模型请求/u)
+  })
+}
+for(const text of ['只改标题：介绍上传流程','只改标题：不变更联网步骤','解释一下为什么上传不成功','如何解决不能正常登录的问题']) {
+  test('普通的使用说明仍能处理 '+text,()=>assert.equal(localNotice(text,true,'synthetic'),undefined))
+}
