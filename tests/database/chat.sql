@@ -70,7 +70,7 @@ BEGIN
             WHERE employee_id=101 AND event_key=repeat('a',64) AND step_no=step AND status_code=10;
         IF NOT FOUND THEN RAISE EXCEPTION '没有结算第 % 步',step; END IF;
     END LOOP;
-    FOREACH invalid_step IN ARRAY ARRAY[0,13] LOOP
+    FOREACH invalid_step IN ARRAY ARRAY[0,33] LOOP
         BEGIN
             INSERT INTO app.chat_usage(employee_id,event_key,model_id,template_version,status_code,step_no)
                 VALUES (101,repeat('a',64),'deepseek-flash',1,10,invalid_step);

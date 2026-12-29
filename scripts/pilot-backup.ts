@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19,20,21,22,23,24,25,26].find(n=>
+  const version=[13,14,15,16,17,18,19,20,21,22,23,24,25,26,27].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -97,7 +97,7 @@ export function databaseVersion(prefix:string[]) {
   if(version>=18)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_constraint
       WHERE conrelid='app.chat_usage'::regclass AND conname='ck_chat_usage_quality_step' AND convalidated
       AND pg_get_expr(conbin,conrelid)='${version>=22
-        ?'((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))'
+        ?'((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= '+(version>=27?32:12)+')))'
         :'((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4'+(version>=21?', 5, 6, 7':'')+'])))'}')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attname='kind_code'
       AND col_description(attrelid,attnum) LIKE '%260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
@@ -141,9 +141,9 @@ export function databaseVersion(prefix:string[]) {
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
       AND conname='ck_chat_usage_team_step' AND convalidated AND conenforced
       AND (${version}<23 OR obj_description(oid,'pg_constraint')=
-        '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 12，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。')
+        '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 ${version>=27?32:12}，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。')
       AND regexp_replace(pg_get_expr(conbin,conrelid),'[[:space:]]+',' ','g')=
-      '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= ${version>=23?11:6})) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= ${version>=22?12:5})) WHEN (template_version = 27) THEN ${version>=23?'((step_no >= 2) AND (step_no <= 4))':'(step_no = 2)'} ELSE true END)')`)==='t','Send 分支序号约束不匹配')
+      '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= ${version>=23?11:6})) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= ${version>=27?32:version>=22?12:5})) WHEN (template_version = 27) THEN ${version>=23?'((step_no >= 2) AND (step_no <= 4))':'(step_no = 2)'} ELSE true END)')`)==='t','Send 分支序号约束不匹配')
   if(version>=22)check(sql(prefix,`SELECT
     (SELECT count(*) FROM pg_class c JOIN pg_policy p ON p.polrelid=c.oid
       WHERE c.relnamespace='app'::regnamespace AND c.relname IN ('agent_branch','agent_work','agent_lesson')
@@ -183,6 +183,17 @@ export function databaseVersion(prefix:string[]) {
          OR has_table_privilege(r,'app.agent_budget','DELETE,TRUNCATE,TRIGGER'))
     AND has_function_privilege('pilot_app','app.agent_parallel_limit()','EXECUTE')
     AND has_function_privilege('pilot_agent_admin','app.agent_budget_save(uuid,integer,numeric,numeric,integer)','EXECUTE')`)==='t','金额预占或授权异常')
+  if(version>=27)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_class WHERE oid='app.agent_limits'::regclass
+    AND relowner='pilot_owner'::regrole AND relrowsecurity)
+    AND NOT EXISTS(SELECT FROM unnest(ARRAY['pilot_agent_admin','pilot_app','pilot_worker']) r
+      WHERE has_any_column_privilege(r,'app.agent_limits','SELECT,INSERT,UPDATE,REFERENCES')
+        OR has_table_privilege(r,'app.agent_limits','DELETE,TRUNCATE,TRIGGER'))
+    AND has_function_privilege('pilot_agent_admin','app.agent_limits_snapshot()','EXECUTE')
+    AND has_function_privilege('pilot_app','app.agent_run_limits()','EXECUTE')
+    AND (SELECT count(*) FROM pg_constraint WHERE conrelid IN ('app.agent_run'::regclass,'app.agent_step_event'::regclass,
+        'app.agent_policy'::regclass,'app.chat_usage'::regclass) AND convalidated AND conenforced
+      AND pg_get_expr(conbin,conrelid) IN ('((step_no >= 1) AND (step_no <= 32))','((max_steps >= 1) AND (max_steps <= 32))'))=4`)==='t',
+    '分级步数、角色权限或计量约束不符')
   return version
 }
 
@@ -217,6 +228,7 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   if(version>=11)tables.push('image_reference','image_quality')
   if(version>=14)tables.push('agent_run')
   if(version>=15)tables.push('agent_policy','agent_step_event')
+  if(version>=27)tables.push('agent_limits')
   if(version>=26)tables.push('agent_budget')
   if(version>=24)tables.push('agent_connector_policy')
   if(version>=22)tables.push('agent_branch','agent_work','agent_lesson')
@@ -254,6 +266,12 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<27 && version>=27) {
+    check(!result.agent_limits.count && sql(prefix,`SELECT NOT EXISTS(SELECT FROM app.agent_policy WHERE max_steps>12)
+      AND NOT EXISTS(SELECT FROM app.chat_usage WHERE step_no>12) AND NOT EXISTS(SELECT FROM app.agent_run WHERE step_no>12)
+      AND NOT EXISTS(SELECT FROM app.agent_step_event WHERE step_no>12)`)==='t','存在长任务或分级配置，需 v27 或更新的恢复点')
+    delete result.agent_limits
+  }
   if(target<26 && version>=26) {
     check(!result.agent_budget.count,'已配置金额或并发上限，需 v26 或更新的恢复点')
     delete result.agent_budget

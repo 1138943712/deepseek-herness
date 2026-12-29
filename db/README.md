@@ -274,3 +274,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 管理员可以按单任务、每位员工的上海自然日分别设人民币金额。默认均不限，零表示禁止新增文字请求。单批并发默认最多 5。按原事件在用量登记事务内预占每次 0.35 元。结算后优先用已知实付，其次对有定价的完整用量采用本地高峰价估算。缺账单且回执不明或失败的请求保留预占。限额用于服务内预算控制，不保证供应商最终账单。
 
 停写、排空、备份后执行 `docker compose run --rm --no-deps migrate`，核对[触发器和权限](./migrations/026-budget-check.sql)，使用 `sh scripts/test-image-db.sh` 和 `sh scripts/test-work-db.sh` 验证[预占与隔离](../tests/database/agent-budget.sql)及备份。无设置记录且无在途任务时用[回退脚本](./rollback-budget.sql)退至 v25，已有记录时保留审计，向前修复。
+
+## v27 按任务类型限制文字请求
+
+在 v26 停写并确认在途和待交付任务排空后备份。运行 `docker compose run --rm --no-deps migrate`，核对[权限与约束](./migrations/027-limits-check.sql)。原全局上限保持不变，管理员可配置 1 至 32 步。普通问答、查询、分析、协作、项目续作默认分别为 3、6、12、20、32，执行时取分级和全局两者中较小值。金额预占和时限仍独立生效。
+
+用 `sh scripts/test-image-db.sh` 和 `sh scripts/test-work-db.sh` 验证全链和[边界用例](../tests/database/agent-limits.sql)。无在途、无分级配置且无超过旧上限的历史设置或任务时，可以用[回退脚本](./rollback-limits.sql)退回 v26。否则向前修复，不截断历史。

@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=27)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=26))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=26)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=25))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=25)
@@ -315,7 +317,7 @@ DO $$ BEGIN
        OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_step_no' AND convalidated
            AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15)
-             THEN '((step_no >= 1) AND (step_no <= 12))' ELSE '((step_no >= 1) AND (step_no <= 5))' END)
+             THEN CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((step_no >= 1) AND (step_no <= 32))' ELSE '((step_no >= 1) AND (step_no <= 12))' END ELSE '((step_no >= 1) AND (step_no <= 5))' END)
        OR NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='app.ux_chat_usage_pending'::regclass
            AND indrelid='app.chat_usage'::regclass AND indisunique AND indisvalid AND indnkeyatts=2
            AND pg_get_indexdef(indexrelid,1,false)='employee_id'
@@ -428,7 +430,8 @@ DO $$ BEGIN
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
            AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>
-           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=26) THEN 12
+           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN 14
+                 WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=26) THEN 12
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24) THEN 10
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=20) THEN 8
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=19) THEN 7
@@ -477,7 +480,7 @@ DO $$ BEGIN
           AND attnum>0 AND NOT attisdropped AND NULLIF(btrim(col_description(attrelid,attnum)), '') IS NULL)
        OR (SELECT count(*) FROM pg_constraint WHERE conrelid IN ('app.chat_usage'::regclass,'app.agent_run'::regclass)
            AND conname IN ('ck_agent_run_step','ck_chat_usage_step_no') AND convalidated
-           AND pg_get_expr(conbin,conrelid)='((step_no >= 1) AND (step_no <= 12))')<>2
+           AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((step_no >= 1) AND (step_no <= 32))' ELSE '((step_no >= 1) AND (step_no <= 12))' END)<>2
        OR NOT has_column_privilege('pilot_app','app.agent_run','task_sources','UPDATE')
        OR has_any_column_privilege('pilot_app','app.agent_policy','SELECT,INSERT,UPDATE')
        OR has_any_column_privilege('pilot_app','app.agent_step_event','SELECT,UPDATE')
@@ -519,9 +522,9 @@ DO $$ BEGIN
            AND conname='ck_chat_usage_team_step' AND convalidated AND obj_description(oid,'pg_constraint') IS NOT NULL
            AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
              CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=23)
-             THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)'
+             THEN CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 32)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)' ELSE '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)' END
              WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
-             THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
+             THEN CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 32)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)' ELSE '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)' END
              WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
              THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
              ELSE '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN (step_no = 1) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)' END)
@@ -553,7 +556,7 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_quality_step' AND contype='c' AND convalidated
            AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
-             THEN '((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))'
+             THEN CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 32)))' ELSE '((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))' END
              WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
              THEN '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4, 5, 6, 7])))'
              ELSE '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))' END)
@@ -564,7 +567,7 @@ DO $$ BEGIN
            AND attname='kind_code' AND attnotnull AND NOT atthasdef AND atttypid='smallint'::regtype
            AND col_description(attrelid,attnum)='事件类型。10=工具完成，20=纠错，30=重新规划，40=只读重试，50=参数异常，60=权限拒绝，70=超时，80=待核实，90=服务不可用，100=输出异常，110=重复调用，120=预算耗尽，130=缺少上下文，140=已取消，150=版本失效，160=模型完成，170=工具回执结构异常，180=非空参数，190=重复调用，200=多项调用，210=工具不匹配，220=分派不完整，230=结构化答复异常，240=自主协作，250=本地完成，260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass
-           AND attname='step_no' AND col_description(attrelid,attnum)='任务步骤序号。外发时对应本轮模型请求序号，纯本地任务从 1 开始。范围 1 至 12，无默认值，不能为空。')
+           AND attname='step_no' AND col_description(attrelid,attnum)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '任务步骤序号。外发时对应本轮模型请求序号，纯本地任务从 1 开始。范围 1 至 32，无默认值，不能为空。' ELSE '任务步骤序号。外发时对应本轮模型请求序号，纯本地任务从 1 开始。范围 1 至 12，无默认值，不能为空。' END)
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
            AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策，30=最终答案校验'||
              CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24)
@@ -696,9 +699,9 @@ BEGIN
        OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND convalidated AND conenforced AND obj_description(oid,'pg_constraint') IS NOT NULL AND (
              (conname='ck_chat_usage_team_step' AND obj_description(oid,'pg_constraint')=
-              '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 12，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。'
-              AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')='((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)')
-             OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)='((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))')))<>2
+              CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 32，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。' ELSE '仅限制待核实请求。22/23/24 清单处理可用步骤 2 至 11，26 起草可用步骤 1 至 12，27 风险评估可用步骤 2 至 4。每次重试独立登记，保留历史终态。' END
+              AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 32)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)' ELSE '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)' END)
+             OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=27) THEN '((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 32)))' ELSE '((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))' END)))<>2
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
                AND col_description(attrelid,attnum) LIKE CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24) THEN '%，34=动态规划，35=只读工具选择，36=工具结果核对。' ELSE '%，34=动态规划。' END)
        OR (SELECT regexp_count(prosrc,'template_version=34') FROM pg_proc
@@ -781,6 +784,14 @@ SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=26) AS add_
     RESET ROLE;
 \endif
 \ir migrations/026-budget-check.sql
+
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=27) AS add_limits \gset
+\if :add_limits
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/027-limits.sql
+    RESET ROLE;
+\endif
+\ir migrations/027-limits-check.sql
 
 \set app_secret `cat /run/secrets/db_app`
 \set worker_secret `cat /run/secrets/db_worker`
