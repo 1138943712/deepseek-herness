@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { briefConstraints } from '../../apps/gateway/team-constraints.ts'
-import { teamInstruction } from '../../apps/gateway/team-instruction.ts'
+import { parallelAssignments, teamInstruction } from '../../apps/gateway/team-instruction.ts'
 import { localNotice } from '../../apps/gateway/chat-service.ts'
 import { writeBrief } from '../../apps/gateway/team-brief.ts'
 import { needsTaskHistory, parseTask, unparsedTeamList } from '../../apps/gateway/task-context.ts'
@@ -37,6 +37,33 @@ test('仅本人独立指令启动文字协作；前缀不成为清单分组或�
   }
   for(const text of ['解释“多智能体协作：”','多智能体协作有什么用','“协作处理：方案”','以后协作处理：做表格'])
     assert.equal(teamInstruction(text),undefined)
+})
+test('仅显式并行分工按原序拆分共同要求和独立子任务，拒绝缺项、错号、重复和超限',()=>{
+  const text='多智能体协作：并行分工：青松书社春季活动\r\n1. 草拟邀约\r\n2、制定计划\n3）应急预案'
+  const manual=teamInstruction(text)
+  assert.ok(manual)
+  assert.equal(intentRoute(text),'chat')
+  assert.equal(parseTask([text]),undefined)
+  assert.deepEqual(allowedImages(text,2),[])
+  assert.deepEqual(parallelAssignments(manual),['青松书社春季活动\n草拟邀约','青松书社春季活动\n制定计划','青松书社春季活动\n应急预案'])
+  assert.deepEqual(parallelAssignments('并行分工\n1.甲\n2.乙'),['甲','乙'])
+  for(const bad of ['','1.甲','1.甲\n3.乙','1.甲\n2.甲','1.甲\n2.\u200b甲','1.甲\n2. ',
+    '1.2万元预算\n2.乙','1.甲\n补一句\n2.乙','1.甲\n2.乙\n3.丙\n4.丁\n5.戊\n6.己'])
+    assert.deepEqual(parallelAssignments('并行分工\n'+bad),[])
+  for(const ordinary of ['给出并行分工方案','并行分工的含义','引用“并行分工”','原有计划\n1.甲\n2.乙'])
+    assert.equal(parallelAssignments(ordinary),undefined)
+})
+
+test('分工草稿只能由综合角色读取，逐条校验，禁止错数或附带其他材料',async()=>{
+  let sends=0
+  const config={...options(''),request:async()=>{ sends++; return Response.error() }}
+  for(const parts of [[],['甲'],['甲','乙','丙','丁','戊','己'],['甲','synthetic-only'],['甲','乙','密码=abc'],Array<string>(2)])
+    assert.equal((await writeBrief(config,28,question,{parts})).failure,'forbidden')
+  for(const role of [26,27] as const)
+    assert.equal((await writeBrief(config,role,question,{parts:['甲','乙']})).failure,'forbidden')
+  const extra={parts:['甲','乙'],history:'不得透出'}
+  assert.equal((await writeBrief(config,28,question,extra)).failure,'forbidden')
+  assert.equal(sends,0)
 })
 test('登记前拦截未标冒号、含空白和已具备清单格式的个人名单，并截断后续引用',()=>{
   for(const text of ['请帮我核对客户名单 合成甲、合成乙、合成甲，查重','员工名单 合成甲 合成乙 合成甲',

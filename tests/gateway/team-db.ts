@@ -165,6 +165,97 @@ async function briefs(owner:Account,other:Account) {
   console.info('PASS 方案和风险并行，汇合时仅交接本人草稿，取消、改写、双路恢复及整批过期均无补发')
 }
 
+async function assignments(a:Account,b:Account) {
+  const topics=['草拟邀约','确定场地','设计流程','说明风险','制定应急预案']
+  const instruction=(shared:string,count:number)=>['并行分工：'+shared,
+    ...topics.slice(0,count).map((topic,i)=>(i+1)+'. '+topic)].join('\n')
+  for(const mode of ['normal','restart','editorRestart','failure','cancel','changed','budget','malformed']) {
+    const ids={sessionId:randomUUID(),eventId:randomUUID()}
+    await Promise.all([a,b].map(async(owner,i)=>{
+      const {binding,store}=owner,other=i?a:b
+      const count=mode==='normal'?i+2:mode==='restart' && !i?4:5
+      const name=i?'松涛书社':'星河书社'
+      const question=instruction(name,mode==='malformed'?1:count)
+      const job=await setup(owner,question,true,{...ids,maxSteps:mode==='budget'?6:7})
+      const constraints=briefConstraints(question)
+      const parts=topics.slice(0,count).map(topic=>name+topic+'草稿')
+      const draft=name+'合成终稿'
+      const requests:string[]=[]
+      let active=0,peak=0
+      const request:typeof fetch=async(_,init)=>{
+        const body=JSON.parse(String(init?.body))
+        const index=requests.push(body.messages[1].content)-1
+        assert.equal(body.tools,undefined)
+        assert.equal(body.tool_choice,'none')
+        assert.equal(body.messages.length,2)
+        const prompt=JSON.parse(requests[index])
+        if(index===count+1) {
+          assert.deepEqual(prompt,{question,names:[],numbered:constraints.clauses.map((c,j)=>[j+1,c]),draft})
+          return checked('pass',constraints.clauses.length)
+        }
+        if(index===count) {
+          assert.deepEqual(prompt,{question,constraints,parts})
+          return reply(draft)
+        }
+        const own=name+'\n'+topics[index]
+        assert.deepEqual(prompt,{question:own,constraints:briefConstraints(own)})
+        peak=Math.max(peak,++active)
+        // 故意让后发分支先返回。综合与计量必须仍按原顺序。
+        for(let n=0;n<count-index;n++) await setImmediate()
+        active--
+        if(mode==='failure' && index===1) return envelope({unexpected:true})
+        if(mode==='cancel' && index===0) {
+          assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Cancelled)))
+          worker.cancel(job.marker)
+        }
+        return reply(parts[index])
+      }
+      const worker=job.worker(request)
+      if(mode==='failure' || mode==='cancel') {
+        await assert.rejects(worker.run(job.turn))
+        await job.worker(request).tick()
+        assert.equal(requests.length,3)
+        assert.deepEqual(await job.usage(),[[26,20],[26,mode==='failure'?30:20],[26,20]])
+        assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+        return
+      }
+      if(mode==='budget' || mode==='malformed') {
+        assert.match(await worker.run(job.turn),mode==='budget'?/上限/u:/连续编号/u)
+        assert.equal(requests.length,0)
+        assert.deepEqual(await job.usage(),[])
+      } else {
+        if(mode==='normal') assert.equal(await worker.run(job.turn),draft)
+        else {
+          const editor=mode==='editorRestart'
+          await assert.rejects(worker.run(job.turn,event=>{
+            if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===(editor?360:310))
+              throw Error('模拟分工断点')
+          }),/模拟分工断点/u)
+          assert.equal(requests.length,editor?6:3)
+          if(mode==='changed') job.input.text='原消息已修改'
+          await job.expire()
+          await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+          if(mode==='changed') {
+            assert.equal(requests.length,3)
+            assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+            return
+          }
+        }
+        assert.equal(peak,Math.min(3,count))
+        assert.equal(requests.length,count+2)
+        const receipt=await job.read()
+        assert.equal(receipt?.reply,draft)
+        assert.deepEqual(receipt?.progress.flatMap(e=>e.kindCode===50 && e.phaseCode===20?[e.operationCode]:[]),
+          [250,...[310,320,330,340,350].slice(0,count),360,260,270])
+        assert.deepEqual(await job.usage(),[...parts.map(()=>[26,20]),[28,20],[30,20]])
+        assert.equal(await other.store.transaction(other.binding,db=>readReceipt(db,other.binding,job.marker)),undefined)
+      }
+      assert.ok(await store.transaction(binding,db=>closeRun(db,binding,job.marker,RunStage.Delivered)))
+    }))
+  }
+  console.info('PASS 2 至 5 项动态分工，同号双账号隔离，乱序返回、分波限流、断点重启、异常分支及预算拒绝')
+}
+
 async function autonomous(owner:Account,other:Account) {
   for(const message of ['请帮我核对客户名单：合成甲、合成乙、合成甲，查重',
     '请帮我核对客户名单 合成甲、合成乙、合成甲，查重','员工甲12盒，员工乙7盒，查重','员工名单 合成甲 合成乙']) {
@@ -449,6 +540,7 @@ async function metered(a:Account,b:Account) {
 try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
+  await assignments(a,b)
   await autonomous(b,a)
   await limitsAndIsolation(a,b)
   await numericDelivery(a,b)

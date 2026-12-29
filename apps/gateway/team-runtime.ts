@@ -9,6 +9,7 @@ import { registerUsage, settleUsage, type Turn } from './chat-service.ts'
 import { chatModel } from './deepseek-chat.ts'
 import { memoryStore } from './memory-store.ts'
 import { measureModel } from './monitor-model.ts'
+import { fanOut, Send } from './send.ts'
 import type { Store } from './store.ts'
 import { taskEvent } from './task-planner.ts'
 import type { ConstraintIndex } from './team-constraints.ts'
@@ -70,25 +71,30 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
       await dispatch(db,turn,step,fixed?[fixed,...started]:started,constraints)
       signal.throwIfAborted()
     })
-    const replies=await Promise.all(jobs.map(async(job,i)=>{
+    // 只分派本波已登记的步骤。按原序结算，网络回来的先后不影响步骤归属。
+    const sends=jobs.map((job,i)=>new Send(String(step+i),job))
+    const settled=await fanOut(sends,{concurrency:jobs.length,signal},async(job,i)=>{
+      if(i===0 && fixed) progress?.(fixed)
+      progress?.(started[i])
+      signal.throwIfAborted()
       const now=performance.now()
       let result:TeamResult<T>
       try {
-        if(i===0 && fixed) progress?.(fixed)
-        progress?.(started[i])
-        signal.throwIfAborted()
         result=await measureModel(chatModel,'chat',false,()=>job.run(options),r=>!r.failure)
       } catch(error) {
         result={inputTokens:null,outputTokens:null,failure:signal.aborted?'cancelled':
           error instanceof Error && error.name==='TimeoutError'?'timeout':'unconfirmed'}
       }
       return {result,elapsed:performance.now()-now}
-    }))
+    })
+    const replies=settled.map((reply):{result:TeamResult<T>;elapsed?:number}=>reply.status==='fulfilled'
+      ? reply.value
+      : {result:{inputTokens:null,outputTokens:null,failure:signal.aborted?'cancelled':'unconfirmed'}})
     const failures=batchFailures(step,replies.map(reply=>reply.result))
     async function settle(db:PoolClient) {
       for(const [offset,{result,elapsed}] of replies.entries()) {
         await settleUsage(db,employee,eventKey,result,!result.failure,step+offset)
-        await recordAgentStep(db,eventKey,step+offset,'model',elapsed)
+        if(elapsed!==undefined) await recordAgentStep(db,eventKey,step+offset,'model',elapsed)
       }
       for(const {step:position,kind} of failures.details) await recordAgentStep(db,eventKey,position,kind)
     }
