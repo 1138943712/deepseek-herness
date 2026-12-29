@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19,20].find(n=>
+  const version=[13,14,15,16,17,18,19,20,21].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -96,7 +96,7 @@ export function databaseVersion(prefix:string[]) {
       AND col_description(attrelid,attnum) LIKE '%29=协作决策%')`)==='t','协作诊断约束或模板注释不匹配')
   if(version>=18)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_constraint
       WHERE conrelid='app.chat_usage'::regclass AND conname='ck_chat_usage_quality_step' AND convalidated
-      AND pg_get_expr(conbin,conrelid)='((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))')
+      AND pg_get_expr(conbin,conrelid)='((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4${version>=21?', 5, 6, 7':''}])))')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attname='kind_code'
       AND col_description(attrelid,attnum) LIKE '%260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
@@ -133,6 +133,13 @@ export function databaseVersion(prefix:string[]) {
     AND NOT has_function_privilege('pilot_worker','app.agent_delivery_summary()','EXECUTE')
     AND NOT has_any_column_privilege('pilot_agent_admin','app.agent_step_event','SELECT,INSERT,UPDATE')`)==='t',
     '文字协作交付原因、事件约束或汇总权限不匹配')
+  if(version>=21)check(sql(prefix,`SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.image_task'::regclass
+           AND conname='ck_image_task_versions' AND convalidated AND conenforced
+           AND pg_get_expr(conbin,conrelid)='((auth_version > 0) AND (version_no > 0) AND ((output_no >= 1) AND (output_no <= 5)))')
+    AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+      AND conname='ck_chat_usage_team_step' AND convalidated AND conenforced
+      AND regexp_replace(pg_get_expr(conbin,conrelid),'[[:space:]]+',' ','g')=
+      '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')`)==='t','Send 分支序号约束不匹配')
   return version
 }
 
@@ -143,6 +150,9 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   check(Number.isInteger(target)&&target>=5&&target<=version,'恢复点版本不兼容')
   const emptyCost='cache_hit_tokens IS NULL AND cache_miss_tokens IS NULL AND price_version IS NULL AND '+
     'estimated_cost IS NULL AND provider_request_id IS NULL AND billing_request_id IS NULL'
+  if(target<21 && version>=21)check(sql(prefix,
+    'SELECT NOT EXISTS(SELECT FROM app.image_task WHERE output_no>1) AND NOT EXISTS(SELECT FROM app.chat_usage WHERE template_version=30 AND step_no>4)')==='t',
+    '已有多图或扩展终审记录，请使用 v21 或更新的恢复点')
   if(target<20 && version>=20)check(sql(prefix,
     'SELECT NOT EXISTS(SELECT FROM app.agent_step_event WHERE delivery_reason_code IS NOT NULL)')==='t',
     '已有文字协作未交付原因，请使用 v20 或更新的恢复点')

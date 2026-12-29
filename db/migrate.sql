@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=21)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=20)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=19)
@@ -504,7 +506,9 @@ DO $$ BEGIN
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_team_step' AND convalidated AND obj_description(oid,'pg_constraint') IS NOT NULL
            AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
-             '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN (step_no = 1) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')
+             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
+             THEN '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)'
+             ELSE '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN (step_no = 1) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)' END)
        OR NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='app.chat_usage'::regclass
            AND tgenabled='O' AND tgname='chat_batch_guard' AND tgfoid='app.guard_chat_batch()'::regprocedure
            AND pg_get_triggerdef(oid)='CREATE TRIGGER chat_batch_guard AFTER INSERT ON app.chat_usage FOR EACH ROW WHEN ((new.status_code = 10)) EXECUTE FUNCTION app.guard_chat_batch()')
@@ -532,7 +536,9 @@ DO $$ BEGIN
     IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=18)
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
            AND conname='ck_chat_usage_quality_step' AND contype='c' AND convalidated
-           AND pg_get_expr(conbin,conrelid)='((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))')
+           AND pg_get_expr(conbin,conrelid)=CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
+             THEN '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4, 5, 6, 7])))'
+             ELSE '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4])))' END)
        OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.agent_step_event'::regclass
            AND conname='ck_agent_step_kind' AND contype='c' AND convalidated
            AND pg_get_expr(conbin,conrelid)='(kind_code = ANY (ARRAY[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250, 260, 270, 280, 290]))')
@@ -619,6 +625,32 @@ BEGIN
        OR has_function_privilege('pilot_app',summary,'EXECUTE') OR has_function_privilege('pilot_worker',summary,'EXECUTE')
        OR NOT has_column_privilege('pilot_app','app.agent_step_event','delivery_reason_code','INSERT')
     THEN RAISE EXCEPTION '文字协作交付汇总或原因记录权限不匹配'; END IF;
+END $$;
+
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=21) AS add_send \gset
+\if :add_send
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/021-send.sql
+    RESET ROLE;
+\endif
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT FROM app.schema_migration WHERE version_no=21)
+       OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.image_task'::regclass
+           AND conname='ck_image_task_versions' AND convalidated AND conenforced
+           AND pg_get_expr(conbin,conrelid)='((auth_version > 0) AND (version_no > 0) AND ((output_no >= 1) AND (output_no <= 5)))')
+       OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.image_task'::regclass
+           AND attname='output_no' AND attnotnull AND atttypid='integer'::regtype
+           AND col_description(attrelid,attnum)='原消息内的出图序号，整数 1 至 5，默认 1，不能为空。员工、会话、事件和序号联合去重。')
+       OR NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='app.image_task'::regclass
+           AND conname='uq_image_task_key' AND convalidated AND conenforced
+           AND pg_get_constraintdef(oid)='UNIQUE (employee_id, session_key, event_key, output_no)')
+       OR (SELECT count(*) FROM pg_constraint WHERE conrelid='app.chat_usage'::regclass
+           AND convalidated AND conenforced AND obj_description(oid,'pg_constraint') IS NOT NULL AND (
+             (conname='ck_chat_usage_team_step' AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')=
+              '((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 6)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 5)) WHEN (template_version = 27) THEN (step_no = 2) ELSE true END)')
+             OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)=
+              '((template_version <> 30) OR (step_no = ANY (ARRAY[2, 4, 5, 6, 7])))')))<>2
+    THEN RAISE EXCEPTION 'Send 分支序号、消息去重或协作步骤约束不匹配'; END IF;
 END $$;
 
 \set app_secret `cat /run/secrets/db_app`
