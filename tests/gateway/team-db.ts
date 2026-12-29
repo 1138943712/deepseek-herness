@@ -1104,6 +1104,7 @@ async function measuredBranches(owner:Account,other:Account) {
 }
 
 
+const budgetWaits=24
 async function budgetTests(a:Account,b:Account) {
   const zero=process.argv.includes('--zero')
   const stop='本次请求超出单任务或当日文字预算，已停止。未发出本批请求。'
@@ -1119,7 +1120,7 @@ async function budgetTests(a:Account,b:Account) {
       const {id,marker,event_key}=rows[0]
       const topic=topics.find(t=>digest('chat',t.sessionId,t.eventId)===event_key)!
       assert.ok(topic)
-      const go=()=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:4,actionCode:20}))
+      const go=()=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:2*budgetWaits,actionCode:20}))
       if(process.argv.includes('--changed')) {
         await assert.rejects(go())
         return
@@ -1160,13 +1161,30 @@ async function budgetTests(a:Account,b:Account) {
         const id=await store.transaction(binding,async db=>(await db.query('SELECT '+runCursorSql+
           ' AS id FROM app.agent_run r WHERE marker=$1 AND stage_code=10',[job.marker])).rows[0].id)
         await job.worker(request).tick()
-        const go=()=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:2,actionCode:20}))
-        await go()
-        await assert.rejects(go())
-        await job.worker(request).tick()
-        const receipt=await job.read()
-        assert.equal(receipt?.progress.filter(e=>e.kindCode===50 && e.operationCode===500).length,2)
-        assert.equal((await job.usage()).length,2)
+        const go=(versionNo:number)=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo,actionCode:20}))
+        let maxLength=0
+        for(let wait=1;wait<=budgetWaits;wait++) {
+          const {rows:[state]}=await store.transaction(binding,db=>db.query(
+            'SELECT progress,stage_code,recover_until,checkpoint IS NOT NULL AS saved FROM app.agent_run WHERE marker=$1',[job.marker]))
+          assert.equal(state.stage_code,10,'第 '+wait+' 次额度等待不应作废断点')
+          assert.equal(state.saved,true)
+          const timeline=await store.transaction(binding,db=>runCenter(db,binding,randomUUID(),{kind:'timeline',cursor:null,monitor:true}))
+          assert.ok(isTimeline(timeline))
+          const item=timeline.list.find(r=>r.monitor?.control?.id===id)
+          assert.equal(item?.steps.filter(s=>s.kind===120).length,wait)
+          const control=item?.monitor?.control
+          assert.equal(control?.waitCode,500)
+          assert.equal(control?.versionNo,wait*2)
+          maxLength=Math.max(maxLength,state.progress.length)
+          assert.equal((await job.usage()).length,2)
+          if(wait>1) await assert.rejects(go(2))
+          if(wait===budgetWaits) break
+          await go(wait*2)
+          await assert.rejects(go(wait*2))
+          await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+        }
+        assert.ok(maxLength<20)
+        console.log('PASS 额度不足连续等待',budgetWaits,'次，拒绝旧版本并保留两个成功分工，最长进度',maxLength)
         return
       }
       assert.equal(outcome,stop)

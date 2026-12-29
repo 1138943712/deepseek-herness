@@ -98,3 +98,17 @@ test('修改人数只能在最低总步数不超过本任务上限时开放，�
     {minimum:1,limit:5,note:'private'}])
     assert.ok(!isTimeline(timeline({...monitor,control:{...control,revisionCost,canChangePeople:true}})))
 })
+
+test('额度等待合并前后版本一致，保留非额度暂停且拒绝复用历史版本',()=>{
+  const event=(operationCode:400|410|500):ChatProgress=>({kindCode:50,operationCode,phaseCode:20})
+  const wait=[event(500),event(400)]
+  const resumed=[event(400),event(410)]
+  const original=[...resumed,...wait,event(410),...wait]
+  const compact=[...resumed,...wait]
+  const old=runMonitor(id,10,original,due,false,2).control
+  assert.equal(old?.versionNo,6)
+  assert.deepEqual(runMonitor(id,10,compact,due,false,2).control,old)
+  assert.equal(runMonitor(id,10,[...compact,event(410)],due,false,2).control?.versionNo,7)
+  assert.equal(runMonitor(id,10,[...compact,event(410),...wait],due,false,3).control?.versionNo,8)
+  assert.equal(runMonitor(id,10,resumed,due,false,3).control?.versionNo,3)
+})

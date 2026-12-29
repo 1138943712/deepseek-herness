@@ -38,7 +38,7 @@ async function timeline(db:PoolClient,binding:Binding,cursor:string|null,monitor
     ORDER BY p.created_at DESC,p.event_key DESC`,[binding.employeeId,binding.version,cursor,monitor])
   const list=rows.slice(0,20).map(({cursor:id,progress,recover_until,expired,event_key,step_no,memory_revision,checkpoint,...row})=>{
     if(!Array.isArray(progress) || !progress.every(isChatProgress)) throw Error('无效任务进度')
-    const summary=monitor?runMonitor(id,row.stageCode,progress,recover_until,expired):undefined
+    const summary=monitor?runMonitor(id,row.stageCode,progress,recover_until,expired,row.steps.filter(s=>s.kind===120).length):undefined
     if(summary?.control?.canAmend) Object.assign(summary.control,
       changesAllowed(binding,{event_key,step_no,memory_revision,checkpoint}))
     return {...row,startedAt:new Date(row.startedAt).toISOString(),operations:progress.map(progressText),
