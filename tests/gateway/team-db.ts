@@ -883,11 +883,11 @@ async function measuredBranches(owner:Account,other:Account) {
   const question='请自主规划青禾书社读书会方案，参与人数12人，每人餐费38元，场地费200元，总预算700元，先核算总费用和结余，再根据预算安排签到流程，最后列出雨天预案。'
   const {store,binding}=owner
   for(const mode of ['low','normal','repeatCap','restart','retry','decisionRetry','wrong','correction','amend','exhausted','stale','merge',
-    'forcedMerge','branchConflict','branchRestart','branchLimited','dedup']) {
+    'forcedMerge','branchConflict','branchRestart','branchLimited','dedup','reviewEmpty','reviewRestart','reviewRepeated','reviewLimited']) {
     const localized=mode.startsWith('branch')
     const merge=mode==='merge' || mode==='forcedMerge'
     const job=await setup(owner,question,false,{sessionId:randomUUID(),eventId:randomUUID(),
-      maxSteps:mode==='low'?4:localized?mode==='branchLimited'?10:11:mode==='amend' || merge?10:8})
+      maxSteps:mode==='low'?4:mode==='reviewLimited'?7:localized?mode==='branchLimited'?10:11:mode==='amend' || merge?10:8})
     const calls:string[]=[]
     let people=12
     const request:typeof fetch=async(_,init)=>{
@@ -959,6 +959,12 @@ async function measuredBranches(owner:Account,other:Account) {
       }
       calls.push('review')
       assert.ok(data.draft)
+      if(mode.startsWith('review')) {
+        const retry=calls.filter(c=>c==='review').length===2
+        assert.equal(body.messages[0].content.includes('上次终审声明修订'),retry)
+        assert.equal(data.draft,text)
+        if(!retry || mode==='reviewRepeated') return checked('repair',8,'fixed',mode==='reviewEmpty'?'':text)
+      }
       if(mode==='dedup') assert.equal(data.draft,text)
       if(calls.filter(c=>c==='review').length===1) {
         if(merge) assert.deepEqual(data.localCheck,['核算结果中的合计与正文不符，请按证据修正。'])
@@ -1014,6 +1020,18 @@ async function measuredBranches(owner:Account,other:Account) {
         assert.deepEqual(await saved(owner),[])
         continue
       }
+    } else if(mode==='reviewRestart') {
+      await assert.rejects(first.run(job.turn,event=>{
+        if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===110) throw Error('终审待纠正时中断')
+      }),/终审待纠正时中断/u)
+      await job.expire()
+      await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+    } else if(mode==='reviewRepeated' || mode==='reviewLimited') {
+      await assert.rejects(first.run(job.turn))
+      assert.deepEqual(calls,['plan','tool','cost','rain','sign','edit','review',...mode==='reviewRepeated'?['review']:[]])
+      assert.equal((await job.read())?.reply,'本轮请求结果待核实，不会自动重发。')
+      assert.equal((await job.usage()).length,calls.length)
+      continue
     } else if(mode==='branchRestart') {
       await assert.rejects(first.run(job.turn,event=>{
         if(event.kindCode===50 && event.phaseCode===20 && event.operationCode===100) throw Error('模拟定位问题分工后退出')
@@ -1046,11 +1064,12 @@ async function measuredBranches(owner:Account,other:Account) {
       }
       assert.deepEqual(calls,['plan','tool',...mode==='decisionRetry'?['tool']:[],'cost','rain',
         ...amend?['tool','cost']:mode==='correction'?['cost']:[],'sign',...mode==='retry'?['sign']:[],
-        'edit','review',...merge?['edit','review']:localized?['rain','sign','edit','review']:[]],mode)
+        'edit','review',...mode.startsWith('review')?['review']:merge?['edit','review']:localized?['rain','sign','edit','review']:[]],mode)
       const expected=calls.map(name=>[name==='plan'?34:name==='edit'?28:name==='review'?30:26,20])
       if(mode==='retry') expected[4][1]=30
       if(mode==='decisionRetry') expected[1][1]=30
       if(mode==='correction') expected[2][1]=30
+      if(mode.startsWith('review')) expected[6][1]=30
       assert.deepEqual(await job.usage(),expected,mode)
       const used=await store.transaction(binding,db=>db.query(
         'SELECT step_no,tool_code FROM app.work_steps($1) WHERE kind_code=10 ORDER BY step_no',[job.eventKey]))

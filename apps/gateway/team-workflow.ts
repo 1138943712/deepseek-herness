@@ -198,7 +198,7 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
     // 批次登记前读取本人的受控分工稿，不把材料交给无关分支，不在提交事务内再开启读事务。
     const originals=evidence && replan?await Promise.all(receipts.map((_,i)=>load(flow,i+1))):undefined
     const answer=await batch<QualityDecision|ReplanDecision>(previous,[{template:reviewer,operation:260,
-      run:o=>checkBrief(o,question,constraints,draft,dynamic && replan && spare()>=3,extra)}],async([result],db,[reviewStep])=>{
+      run:o=>checkBrief(o,question,constraints,draft,dynamic && replan && spare()>=3,extra,flow.reviewRetry)}],async([result],db,[reviewStep])=>{
       const candidate=result.action==='replan'?draft:withoutLedger(result.answer,evidence)
       const outcome=result.action==='replan'?undefined:result.action==='clarify'?
         {reason:'clarify' as const,answer:result.answer}:deliverChecked(question,constraints,candidate,evidence)
@@ -223,7 +223,14 @@ export async function writeWorkflow(context:TeamContext,question:string,constrai
       const changed=result.action==='repair' || draft!==mergedText || flow.replans>0 || flow.corrections>0 || !!flow.changed
       await recordAgentStep(db,eventKey,reviewStep,changed?'quality_repair':'quality_pass')
       return {answer:outcome.answer,events:[taskEvent(changed?280:270)]}
-    },0)
+    },0,evidence && !flow.reviewRetry && spare()>0 && flow.corrections<policy.maxCorrections?
+      async(_offset,db)=>{
+        const rejected:Entry={invalidReview:true}
+        if(!replay(initial,[...entries,rejected],count,limits())) return
+        entries.push(rejected)
+        await recordAgentStep(db,eventKey,step,'correction')
+        return {...checkpoint(),events:[taskEvent(110)]}
+      }:undefined)
     if(answer) return answer
   }
   throw new UnverifiedTask()

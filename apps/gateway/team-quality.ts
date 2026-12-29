@@ -79,7 +79,7 @@ function grouped(raw:unknown,count:number,key:string) {
   return JSON.stringify({decision:action,...Object.fromEntries(status.map((v,i)=>['c'+(i+1),v])),answer:value.answer})
 }
 
-function decision(raw:unknown,count:number,draft:string,key:string):QualityDecision|undefined {
+function decision(raw:unknown,count:number,draft:string,key:string):QualityDecision|'inconsistent_repair'|undefined {
   if(typeof raw!=='string' || blockedChat(raw,key)) return
   let value:unknown
   try { value=JSON.parse(raw) } catch { return }
@@ -105,6 +105,10 @@ function decision(raw:unknown,count:number,draft:string,key:string):QualityDecis
   if(action==='pass' && text==='') return {action,answer:draft}
   if(action==='repair' && fixed && validBrief(text,key,12000) && text.trim()!==draft.trim() &&
     !text.includes(placeholder)) return {action,answer:text.trim()}
+  // 已收齐、逐项编号且明确声明修订的回执，缺少修订标记或有效改稿仍不能通过。
+  // 仅允许以网关的固定提示重新核对原稿，绝不将该回执作为下一轮材料。
+  if(action==='repair' && typeof text==='string' && (text==='' ||
+    validBrief(text,key,12000) && !text.includes(placeholder))) return 'inconsistent_repair'
   if(action!=='clarify' || text!=='' || !conflicts.length && !missing.length) return
   // 澄清只能引用网关核对过的序号和本地文案，不回显冲突的草稿或模型附言。
   let answer='按原文中的条件顺序，'
@@ -121,9 +125,9 @@ function same(expected:readonly string[],actual:unknown) {
 export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
   draft:string):Promise<TeamResult<QualityDecision>>
 export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string,replan:boolean,extra?:Handoff):Promise<TeamResult<QualityDecision|ReplanDecision>>
+  draft:string,replan:boolean,extra?:Handoff,recheck?:boolean):Promise<TeamResult<QualityDecision|ReplanDecision>>
 export async function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string,replan=false,extra?:Handoff):Promise<TeamResult<QualityDecision|ReplanDecision>> {
+  draft:string,replan=false,extra?:Handoff,recheck=false):Promise<TeamResult<QualityDecision|ReplanDecision>> {
   const denied={inputTokens:null,outputTokens:null,failure:'forbidden'} as const
   if(!validBrief(question,options.key,4000) || !validBrief(draft,options.key,12000)) return denied
   // 用原话重新核对完整性。只发送本地重建的字段，防止漏查和调用方对象夹带私有信息。
@@ -147,7 +151,9 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   const content=JSON.stringify({question,names:original.names,numbered,draft,...material,...transfer.data})
   const prompt='facts' in material?combinedInstructions:instructions
   const redirect=replan?'\n若某些条款需要原分工重新论证，不能直接修正，改为只返回 {"redo":[1]}。数组填需重做的原条款编号，不得重复。缺少用户信息仍须澄清。':''
-  const result=await teamStep(options,prompt(count,extra?.evidence?transfer.guidance:guidance+transfer.guidance)+redirect,content)
+  const advice=evidence?'\n核算已由网关完成。账目字段由 evidence 确认即可，无须为补写账目选择修订。若不需要改正文，必须用 pass、全部 ok 和空 answer。修订必须至少有一项 fixed，且 answer 要有实际修改。':''
+  const correction=recheck?'\n上次终审声明修订却未给出一致的修订标记和改稿。请独立复核原稿，严格按上述协议作答。':''
+  const result=await teamStep(options,prompt(count,evidence?transfer.guidance:guidance+transfer.guidance)+redirect+advice+correction,content)
   if(result.failure) return result
   const usage=usageOf(result)
   if(replan) {
@@ -156,6 +162,8 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   }
   const raw='facts' in material?grouped(result.value.content,count,options.key):result.value.content
   const value=decision(raw,count,draft,options.key)
+  if(value==='inconsistent_repair') return {...usage,failure:'invalid_output',diagnostic:'bad_reply',
+    ...evidence && !recheck && !('facts' in material)?{correctable:true as const}:{}}
   return value?{...usage,value}:{...usage,failure:'invalid_output',diagnostic:'bad_reply'}
 }
 

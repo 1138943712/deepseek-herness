@@ -193,3 +193,25 @@ test('受限输入零请求，工具、截断、未知回执均不切回原稿�
     assert.equal(env.bodies.length,1)
   }
 })
+
+test('核算合稿只纠正明确返回但前后不一致的修订，绝不接受无改动的修订',async()=>{
+  const evidence={kind:'expression' as const,expression:'12+1',value:'13',rounded:false}
+  async function result(raw:string,recheck=false) {
+    return checkBrief(mock(reply(raw)).options,question,constraints,draft,false,{evidence},recheck)
+  }
+  for(const value of [{...repair,answer:''},{...repair,answer:draft},{...repair,c1:'ok'}]) {
+    const initial=await result(content(value))
+    assert.equal(initial.failure,'invalid_output')
+    assert.equal(initial.correctable,true)
+    const repeat=await result(content(value),true)
+    assert.equal(repeat.failure,'invalid_output')
+    assert.ok(!repeat.correctable)
+  }
+  for(const raw of [content({...repair,c2:'unknown'}),content({...repair,answer:'密码=测试'}),
+    content({...repair,answer:'在此填写完整修订稿'}),content({...repair,action:'tool'}),
+    content(repair).replace('"c1":','"c1":"fixed","c1":'),'{','{}',content({...pass,answer:draft})]) {
+    const value=await result(raw)
+    assert.equal(value.failure,'invalid_output')
+    assert.ok(!value.correctable)
+  }
+})
