@@ -169,6 +169,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
         '没有找到可唯一修改的同会话版本或条件。请提供完整的文字方案与本次要求。','missing_context')
       const {restore,brief}=turn.project
       if(!restore) return runWriting(context,brief,'assess')
+      const restored:ChatProgress={kindCode:50,operationCode:380,phaseCode:20}
       await turn.verifySource()
       await store.transaction(binding,async db=>{
         await memoryStore(db,employee,randomUUID()).lock()
@@ -176,8 +177,9 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           turn.lease.revision!==await activeRevision(db,employee)) throw new UnverifiedTask()
         signal.throwIfAborted()
         await recordAgentStep(db,eventKey,1,'local_result')
-        await persistStep(db,turn,1,remaining(),{answer:restore,events:[{kindCode:50,operationCode:230,phaseCode:20}]})
+        await persistStep(db,turn,1,remaining(),{answer:restore,events:[restored]})
       })
+      if(!signal.aborted) progress?.(restored)
       return restore
     }
     const reference=plannedReference(turn)

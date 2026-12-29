@@ -52,17 +52,20 @@ async function ask(owner:{store:Store;binding:Binding},text:string,options:{rest
   })
   const worker=recoveryWorker(store,service.respond,async(id,prior)=>id===marker && !prior?input:null)
   worker.close()
+  const progress:unknown[]=[]
   if(options.restart) {
     await store.transaction(binding,db=>db.query("UPDATE app.agent_run SET lease_until=now()-interval '5 seconds' WHERE employee_id=$1 AND event_key=$2",
       [binding.employeeId,turn.eventKey]))
     await worker.tick()
-  } else await worker.run(turn)
+  } else await worker.run(turn,e=>progress.push(e))
   for(const data of sent) {
     assert.equal(data.previousDraft,options.last)
     assert.deepEqual(data.styles,options.style?[options.style]:undefined)
   }
   const receipt=await store.transaction(binding,db=>readReceipt(db,binding,marker))
   assert.ok(receipt?.reply)
+  if(!options.restart) assert.deepEqual(progress,receipt.progress)
+  if(turn.project?.restore) assert.deepEqual(progress,[{kindCode:50,operationCode:380,phaseCode:20}])
   const hidden=await store.transaction(binding,db=>db.query('SELECT id FROM app.agent_work WHERE employee_id=$1 AND event_key=$2',
     [binding.employeeId,turn.eventKey]))
   assert.equal(hidden.rowCount,0)
