@@ -36,7 +36,7 @@ export interface Turn extends EventKey {
   text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string; additional?:string[]; aspectRatio?:import('../../packages/contracts/image-options.ts').AspectRatio
   lease?:AgentLease
   anchor?:string|null
-  project?:{brief:string;parentId?:string;draft?:string;restore?:string;blocked?:boolean}
+  project?:{brief:string;parentId?:string;draft?:string;restore?:string;comparison?:string;resume?:boolean;blocked?:boolean}
   styles?:string[]
   resumed?:boolean
   scope?: Scope
@@ -181,10 +181,11 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if(!turn.lease || !turn.verifySource || !turn.policy || turn.recoveryVersion!==3) throw new UnverifiedTask()
       const context={store,turn,key,request,signal,remaining,progress}
       if(turn.project.blocked) return teamRuntime(context).decline(
-        '没有找到可修改的本人版本或条件。请从任务中心复制续作指令，核对项目和修改要求，或直接提供完整方案。','missing_context')
-      const {restore,brief}=turn.project
-      if(!restore) return runWriting(context,brief,'assess')
-      const restored:ChatProgress={kindCode:50,operationCode:380,phaseCode:20}
+        '没有找到可操作的本人版本或条件。请在任务中心的项目中心选择版本，核对修改要求或待办名称。','missing_context')
+      const {restore,brief,comparison,resume}=turn.project
+      const reply=restore??comparison
+      if(!reply) return runWriting(context,resume?brief+'。在上一版基础上接续未完成事项，保留已有约束，不推测实际完成情况。':brief,'assess')
+      const event:ChatProgress={kindCode:50,operationCode:comparison?50:380,phaseCode:20}
       await turn.verifySource()
       await store.transaction(binding,async db=>{
         await memoryStore(db,employee,randomUUID()).lock()
@@ -192,10 +193,10 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           turn.lease.revision!==await activeRevision(db,employee)) throw new UnverifiedTask()
         signal.throwIfAborted()
         await recordAgentStep(db,eventKey,1,'local_result')
-        await persistStep(db,turn,1,remaining(),{answer:restore,events:[restored]})
+        await persistStep(db,turn,1,remaining(),{answer:reply,events:[event]})
       })
-      if(!signal.aborted) progress?.(restored)
-      return restore
+      if(!signal.aborted) progress?.(event)
+      return reply
     }
     const reference=plannedReference(turn)
     if(reference==='clarify') return referenceHelp

@@ -72,7 +72,7 @@ const workColumns='w.id,w.root_id,w.parent_id,w.version_no,w.created_at,w.event_
 function decodeWork(binding:Binding,row:WorkRow):Work {
   const saved=cryptoFor('work',binding,row.event_key,row.id,row.root_id,row.parent_id,row.version_no).open(row.ciphertext)
   if(!fields(saved,['question','brief','answer']) || typeof saved.question!=='string') throw new Rejected(Reason.Unavailable)
-  const title=Array.from((projectSelection(saved.question)?String(saved.brief):saved.question).trim().replace(/\s+/gu,' ')).slice(0,80).join('')
+  const title=Array.from((projectSelection(saved.question)!==undefined?String(saved.brief):saved.question).trim().replace(/\s+/gu,' ')).slice(0,80).join('')
   const work={id:row.id,rootId:row.root_id,parentId:row.parent_id,versionNo:row.version_no,
     createdAt:row.created_at.toISOString(),title,...saved}
   if(!isWork(work)) throw new Rejected(Reason.Unavailable)
@@ -132,6 +132,19 @@ export async function readWork(db:PoolClient,binding:Binding,id:string):Promise<
     [binding.employeeId,binding.version,id])
   if(row) return decodeWork(binding,row)
 }
+// 只从显式选中版本的同一项目取更早的版本，不能通过引用旧版访问其后的内容。
+export async function earlierWork(db:PoolClient,binding:Binding,selected:Work,version:number,revision:string) {
+  if(!positive(version) || version>=selected.versionNo || !isWorkId(selected.id)) return
+  const {rows:[row]}=await db.query<WorkRow>('SELECT '+workColumns+`
+    FROM app.agent_work p JOIN app.agent_work w USING(employee_id,auth_version,root_id)
+    JOIN app.agent_run r ON r.employee_id=w.employee_id AND r.auth_version=w.auth_version AND r.event_key=w.event_key
+    JOIN app.agent_run s ON s.employee_id=p.employee_id AND s.auth_version=p.auth_version AND s.event_key=p.event_key
+    WHERE p.employee_id=$1 AND p.auth_version=$2 AND p.id=$3 AND w.version_no=$4 AND w.version_no<p.version_no
+      AND r.memory_revision=$5 AND s.memory_revision=$5 AND r.stage_code=40 AND s.stage_code=40`,
+    [binding.employeeId,binding.version,selected.id,version,revision])
+  if(row && row.root_id===selected.rootId) return decodeWork(binding,row)
+}
+
 export async function latestWork(db:PoolClient,binding:Binding,sessionKey:string,versionNo?:number,
   eventKey?:string,revision?:string):Promise<Work|undefined> {
   if(!hashPattern.test(sessionKey) || (versionNo!==undefined && !positive(versionNo))) return

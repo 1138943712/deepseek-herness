@@ -1,6 +1,6 @@
 import { connectorQuery } from './connector-intent.ts'
 import { plannedReference, referenceHelp } from './reference-agent.ts'
-import { noPrevious, revisionRequest } from './project-edit.ts'
+import { noPrevious, projectSelection, revisionRequest } from './project-edit.ts'
 import { autoBriefRoute } from './team-route.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { batchHelp, batchPrompts, intentRoute } from './intent-route.ts'
@@ -69,6 +69,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const last=recent.get(recentKey)
     const previous=last && last.expires>Date.now() ? last : undefined
     const choice=selection(text)
+    const project=projectSelection(choice.instruction)
     const connector=connectorQuery(choice.instruction)
     const reference=plannedReference({...choice,text:choice.instruction})
     const batch=reference?undefined:batchPrompts(choice.instruction,choice.selected)
@@ -77,7 +78,7 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const blocked=keys.chat && (choice.error || localNotice(choice.instruction,pureText,keys.chat))
     const direct=pureText && (!!reference || !!batch || !!parseImageIntent(text))
     const selected=pureText && (choice.selected || choice.aspectRatio)
-    const items=connector || team || direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
+    const items=project!==undefined || connector || team || direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
     const command=text.trim().replace(/[。！!？?]$/u,'')
     const inspect=/^(?:你记住了什么|查看(?:我的)?记忆|我的记忆)$/u.test(command)
     const manage=/^(?:忘掉这条|删除这条|以后不用这条|停用这条|这条规则是错的|你没照做|你没有照做)(?:记忆)?$/u.test(command)
@@ -94,6 +95,9 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       }
       if(blocked) {
         ticket.notice=blocked
+      } else if(project!==undefined && (!project || !chat || !pureText || !isAgentMarker({marker}) ||
+        recoveryVersion!==3 || selected || direct || reference || batch || intentRoute(choice.instruction)==='image')) {
+        ticket.notice='请在当前工作区的项目中心选择版本，单独发送文字续作要求，不附带图片或其他任务。'
       } else if(connector && (!chat || !pureText || !isAgentMarker({marker}) || recoveryVersion!==3 || selected || direct)) {
         ticket.notice='请在当前工作区中单独发送只读文字查询，移除附件和图片指令。'
       } else if(reference && (reference==='clarify' || !pureText || !chat || !isAgentMarker({marker}) || recoveryVersion!==3)) {

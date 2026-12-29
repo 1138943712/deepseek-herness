@@ -67,6 +67,7 @@ async function ask(owner:{store:Store;binding:Binding},text:string,options:{rest
   assert.ok(receipt?.reply)
   if(!options.restart) assert.deepEqual(progress,receipt.progress)
   if(turn.project?.restore) assert.deepEqual(progress,[{kindCode:50,operationCode:380,phaseCode:20}])
+  if(turn.project?.comparison) assert.deepEqual(progress,[{kindCode:50,operationCode:50,phaseCode:20}])
   const hidden=await store.transaction(binding,db=>db.query('SELECT id FROM app.agent_work WHERE employee_id=$1 AND event_key=$2',
     [binding.employeeId,turn.eventKey]))
   assert.equal(hidden.rowCount,0)
@@ -141,8 +142,67 @@ try {
   assert.match(here,/25人/u)
   assert.doesNotMatch(here,/核实会场开放日期/u)
   console.log('PASS 明确指定跨会话版本、冷启动、增量约束、待办继承、版本隔离和编号不出站')
+  // 已明确指名的版本能跨会话续作，目标权限和记忆修订须重新核实。比较、回退不发模型。
+  async function newest() {
+    const versions=await one.center({kind:'versions',page:1})
+    assert.ok(isWorkPage(versions))
+    const work=await one.center({kind:'work',id:versions.list[0].id})
+    assert.ok(isWork(work))
+    return work
+  }
+  const project='续作项目 '+saved.id+'，'
+  const nextSession=randomUUID()
+  const continued=await ask(one,project+'继续昨天的任务',{session:nextSession,last:amended,restart:true})
+  assert.match(continued,/接续未完成事项/u)
+  const afterContinue=await newest()
+  assert.equal(afterContinue.parentId,saved.id)
+  assert.equal(afterContinue.rootId,rootId)
+  assert.doesNotMatch(afterContinue.brief,/接续未完成事项/u)
+  const withMaterial=await ask(one,'续作项目 '+afterContinue.id+'，项目资料：本地数据分析，共 4 条，匹配 2 条。',{session:nextSession,last:continued})
+  assert.match(withMaterial,/本地数据分析/u)
+  const material=await newest()
+  assert.equal(material.parentId,afterContinue.id)
+  const withTodo=await ask(one,'续作项目 '+material.id+'，项目待办：核对场地',{session:nextSession,last:withMaterial})
+  const planned=await newest()
+  const plannedCmd='续作项目 '+planned.id+'，'
+  const finished=await ask(one,plannedCmd+'完成待办：核对场地',{session:nextSession,last:withTodo,restart:true})
+  assert.match(finished,/已完成待办:核对场地/u)
+  assert.doesNotMatch(finished,/项目待办:核对场地/u)
+  const done=await newest()
+  assert.equal(done.parentId,planned.id)
+  assert.equal(done.rootId,rootId)
+  const doneCmd='续作项目 '+done.id+'，'
+  const used=calls
+  const diff=await ask(one,doneCmd+'对比这次和上次的结果',{session:randomUUID()})
+  assert.ok(diff.includes('第 '+planned.versionNo+' 版 → 第 '+done.versionNo+' 版'))
+  assert.match(diff,/本地对比.*\n生效条件由/u)
+  assert.doesNotMatch(diff,/续作项目/u)
+  assert.equal((await newest()).id,done.id)
+  for(const op of ['对比这次和上次的结果','继续昨天的任务','恢复到第1版','完成待办：核对场地','项目资料：红色会场']) {
+    assert.match(await ask(two,doneCmd+op,{session:randomUUID()}),/没有找到/u)
+  }
+  for(const cmd of [doneCmd+'完成待办：核对场地',plannedCmd+'完成待办：核对交通',doneCmd+'恢复到第999版',
+    project+'恢复到第'+done.versionNo+'版','续作项目 '+rootId+'，对比这次和上次的结果']) {
+    assert.match(await ask(one,cmd,{session:randomUUID()}),/没有找到/u)
+  }
+  assert.equal((await newest()).id,done.id)
+  assert.equal(await ask(one,doneCmd+'恢复到第1版',{session:randomUUID(),restart:true}),original)
+  const restored=await newest()
+  assert.equal(restored.versionNo,done.versionNo+1)
+  assert.equal(restored.parentId,done.id)
+  assert.equal(restored.rootId,rootId)
+  assert.equal(restored.brief,question)
+  assert.equal(restored.answer,original)
+  assert.deepEqual(await one.center({kind:'work',id:done.id}),done)
+  assert.equal(calls,used)
+  console.log('PASS 指名跨会话续作、资料摘要、完成待办、重启恢复、只读比较、回退新建版本、越界与跨员工拒绝')
   await ask(one,question)
   await one.center(update)
+  const afterEnable=calls
+  for(const op of ['对比这次和上次的结果','继续昨天的任务','恢复到第1版']) {
+    assert.match(await ask(one,doneCmd+op,{session:randomUUID()}),/没有找到/u)
+  }
+  assert.equal(calls,afterEnable)
   await assert.rejects(one.center(update))
   await ask(one,question,{style:content})
   await one.center({...update,versionNo:2,action:'disable'})

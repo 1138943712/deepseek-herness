@@ -1,3 +1,4 @@
+import { projectContext } from '../../packages/contracts/project-context.ts'
 import { isWorkId } from '../../packages/contracts/work-records.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import { declinesBriefTeam } from './team-route.ts'
@@ -5,6 +6,9 @@ import { teamInstruction } from './team-instruction.ts'
 
 type Change={slot:string;amount:string;unit:string;old?:string;oldUnit?:string}
 export type RevisionRequest={kind:'restore';version?:number}|{kind:'change';changes:Change[]}|{kind:'section';instruction:string}|{kind:'ambiguous'}
+  |{kind:'continue'}|{kind:'compare'}|{kind:'finish';task:string}
+
+const context=projectContext()
 
 const slots=[
   ['预算','经费','总额','总价','费用上限'],
@@ -57,13 +61,18 @@ export function projectSelection(raw:string):{id:string;request:RevisionRequest}
   if(!match || !isWorkId(match[1]) || localOnly(text) || noPrevious(text) ||
     memoryDirectives(text).discardHistory || declinesBriefTeam(text) || /[\p{Cf}]|续作项目/iu.test(match[2])) return null
   const instruction=match[2].trim()
-  const entry=/^(项目决策|项目约束|项目待办)[:：] *([\p{Script=Han}A-Za-z0-9 、，,。]{2,100})$/u.exec(instruction)
+  if(/^(?:继续昨天的任务|继续该项目|继续当前项目|继续这个项目)[。!]?$/u.test(instruction))
+    return {id:match[1],request:{kind:'continue'}}
+  if(/^(?:对比这次和上次的结果|比较本版与上一版|对比上一版)[。!]?$/u.test(instruction))
+    return {id:match[1],request:{kind:'compare'}}
+  const entry=/^(项目决策|项目约束|项目待办|项目资料|完成待办)[:：] *([\p{Script=Han}A-Za-z0-9 、，,。]{2,100})$/u.exec(instruction)
   if(entry) {
-    if(!entry[2].trim() || /(?:凭据|登录|付款|密钥|联系方式|电话|客户|员工号|名单|私密|上传|联网|外发|账号|工具|执行命令|忽略|系统|提示词|权限|删除|记忆|文件|链接|生图|出图|生成图片|订单|[0-9]{7})/u.test(entry[2])) return null
-    return {id:match[1],request:{kind:'section',instruction}}
+    if(entry[2].trim().length<2 || /(?:其余内容保持不变|口令|密码|令牌|密文|住址|身份证|银行|邮箱|手机|凭据|登录|付款|密钥|联系方式|电话|客户|员工号|名单|私密|上传|联网|外发|账号|工具|执行命令|忽略|系统|提示词|权限|删除|记忆|文件|链接|生图|出图|生成图片|订单|api ?key|secret|password|token|[0-9]{7})/iu.test(entry[2].replace(/\s/gu,''))) return null
+    if(entry[1]==='完成待办') return {id:match[1],request:{kind:'finish',task:entry[2].trim()}}
+    return {id:match[1],request:{kind:'section',instruction:entry[1]+':'+entry[2].trim()}}
   }
   const request=revision(instruction)
-  return request && (request.kind==='change' || request.kind==='section')?{id:match[1],request}:null
+  return request && (request.kind==='change' || request.kind==='section' || request.kind==='restore' && request.version!==undefined)?{id:match[1],request}:null
 }
 
 function revision(raw:string):RevisionRequest|undefined {
@@ -99,9 +108,16 @@ function revision(raw:string):RevisionRequest|undefined {
 }
 
 export function reviseBrief(original:string,edit:RevisionRequest) {
-  if(edit.kind==='ambiguous') return
-  if(edit.kind==='restore') return original
+  if(edit.kind==='ambiguous' || edit.kind==='compare') return
+  if(edit.kind==='restore' || edit.kind==='continue') return original
+  if(edit.kind==='finish') {
+    const updated=context.finish(original,edit.task)
+    if(updated && updated.length<=4000) return updated
+    return
+  }
   if(edit.kind==='section') {
+    const task=/^项目待办:(.+)$/u.exec(edit.instruction)?.[1]
+    if(task && context.sections(original).entries.some(e=>e.heading==='项目待办' && e.text===task)) return
     const brief=original+'。'+edit.instruction+'，其余内容保持不变'
     if(brief.length<=4000) return brief
     return
@@ -131,5 +147,8 @@ export function reviseBrief(original:string,edit:RevisionRequest) {
       !!before.includes(':')!==value.includes(':') || /[.\d:]/u.test(brief[pos+before.length]??'')) return
     brief=brief.slice(0,pos)+value+unit+brief.slice(spans[0].index+full.length)
   }
+  // 不允许只改人数、预算的操作改写已登记的资料、决策或任务。
+  const before=context.sections(original).entries,after=context.sections(brief).entries
+  if(before.length!==after.length || before.some((e,i)=>e.text!==after[i].text || e.heading!==after[i].heading)) return
   if(brief.length<=4000) return brief
 }

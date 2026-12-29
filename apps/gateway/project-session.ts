@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import type { Turn } from './chat-service.ts'
-import { hasWork, latestWork, listLessons, readWork } from './work-records.ts'
+import { earlierWork, hasWork, latestWork, listLessons, readWork } from './work-records.ts'
+import { projectContext } from '../../packages/contracts/project-context.ts'
 import { LessonStatus, lessonOptions } from '../../packages/contracts/work-records.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import { noPrevious, projectSelection, reviseBrief, revisionRequest } from './project-edit.ts'
@@ -43,12 +44,20 @@ export async function prepareProject(db:PoolClient,turn:Turn) {
     if(!await hasWork(db,turn.binding,anchor,turn.lease!.revision,turn.text)) return false
     const work=await readWork(db,turn.binding,anchor)
     if(!work) return false
+    if(selected && (request.kind==='compare' || request.kind==='restore')) {
+      const version=request.kind==='compare'?work.versionNo-1:request.version
+      const prior=version && await earlierWork(db,turn.binding,work,version,turn.lease!.revision)
+      if(!prior) turn.project={brief:'',blocked:true}
+      else if(request.kind==='compare') turn.project={brief:'',comparison:projectContext().compare(prior,work)}
+      else turn.project={parentId:anchor,brief:prior.brief,restore:prior.answer}
+      return true
+    }
     const brief=reviseBrief(work.brief,request)
     if(!brief) {
       turn.project={brief:'',blocked:true}
       return true
     }
-    turn.project={parentId:anchor,brief,...request.kind==='restore'?{restore:work.answer}:{draft:work.answer}}
+    turn.project={parentId:anchor,brief,resume:request.kind==='continue',...request.kind==='restore'?{restore:work.answer}:{draft:work.answer}}
   }
   if(turn.policy?.memoryEnabled && !noPrevious(turn.text) && !policy.ignore && !policy.discardHistory && !policy.overrides.length &&
     !turn.project?.restore && !turn.task && !turn.selected && !turn.refs.length &&

@@ -397,7 +397,8 @@ export function analyze(text: string, context: Partial<Scope> = {}) {
   const refresh = /再换一组|重新换一组/u.test(clean)
   const request = instructions(text)
   const {ignore,overrides,inquiry,discardHistory} = resolveDirectives(text,request)
-  const scope = taskScope(clean, discardHistory ? {} : context)
+  // 点名项目时资料、约束和待办只保存在本项目中，不能把其中某句话另存为员工全局偏好。
+  const scope = /^续作项目/u.test(text.normalize('NFKC').trimStart()) ? undefined : taskScope(clean, discardHistory ? {} : context)
   const skip = !scope || !clean || ignore
   const image = imageTask.test(clean) || overrides.includes(Topic.Background)
   const candidates: Candidate[] = []
