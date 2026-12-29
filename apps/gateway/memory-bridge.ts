@@ -1,3 +1,4 @@
+import { plannedReference, referenceHelp } from './reference-agent.ts'
 import { autoBriefRoute } from './team-route.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { batchHelp, batchPrompts, intentRoute } from './intent-route.ts'
@@ -66,11 +67,12 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
     const last=recent.get(recentKey)
     const previous=last && last.expires>Date.now() ? last : undefined
     const choice=selection(text)
-    const batch=batchPrompts(choice.instruction,choice.selected)
+    const reference=plannedReference({...choice,text:choice.instruction})
+    const batch=reference?undefined:batchPrompts(choice.instruction,choice.selected)
     const team=teamInstruction(choice.instruction)!==undefined
     const analysis=analyze(text,team?undefined:previous?.scope)
     const blocked=keys.chat && (choice.error || localNotice(choice.instruction,pureText,keys.chat))
-    const direct=pureText && (!!batch || !!parseImageIntent(text))
+    const direct=pureText && (!!reference || !!batch || !!parseImageIntent(text))
     const selected=pureText && (choice.selected || choice.aspectRatio)
     const items=team || direct || selected ? [] : analysis.candidates.filter(x=>text.includes(x.excerpt))
     const command=text.trim().replace(/[。！!？?]$/u,'')
@@ -89,6 +91,8 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
       }
       if(blocked) {
         ticket.notice=blocked
+      } else if(reference && (reference==='clarify' || !pureText || !chat || !isAgentMarker({marker}) || recoveryVersion!==3)) {
+        ticket.notice=reference==='clarify'?referenceHelp:'请在当前工作区用「＋ 参考图」选择图片后发送，本次没有提交。'
       } else if(batch && (!batch.length || !pureText || !chat || !isAgentMarker({marker}) || recoveryVersion!==3)) {
         ticket.notice=batch.length?'批量生图需要当前工作区的纯文字对话，本次未提交。':batchHelp
       } else if(team && (!chat || !pureText || recoveryVersion!==3 || !isAgentMarker({marker}) || selected)) {
@@ -134,12 +138,12 @@ function controller(store:Store,images:ImageApi,keys:DeepSeekKeys) {
           !selected && !direct && !items.length && autoBriefRoute(choice.instruction))
         ticket.refs=natural || team || direct || selected || inquiry || limits?.memoryEnabled===false ? [] : (await memory.recall(event,text,analysis,false,!chat)).map(ref)
         if(chat) {
-          const omitHistory=!!batch || natural || team || inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
+          const omitHistory=!!reference || !!batch || natural || team || inquiry || policy.ignore || policy.discardHistory || policy.overrides.length>0
           ticket.chat={binding,...event,policy:limits,recoveryVersion,scope:analysis.scope,text:choice.instruction,selected:choice.selected,additional:choice.additional,aspectRatio:choice.aspectRatio,
             previousEventKey:previous?.eventKey,refs:ticket.refs,omitHistory,source:{sessionId,sourceMessageId:eventId,outputIndex:1}}
           // 不给图片操作登记可重放的文字断点。普通对话、查单和清单仍须校验原消息。
           const recoverable=recoveryVersion===3
-            ? intentRoute(choice.instruction,choice.selected)!=='image'
+            ? intentRoute(choice.instruction,choice.selected,choice.additional?.length)!=='image'
             : !allowedImages(choice.instruction,0).length && !allowedImages(choice.instruction,2).length
           if(!direct && !selected && pureText && isAgentMarker({marker}) && recoverable) {
             ticket.chat.lease=await createRun(db,ticket.chat,marker,input,chat.prepareTask)

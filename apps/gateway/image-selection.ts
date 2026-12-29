@@ -49,7 +49,7 @@ function bindReferences(parts:string[],ids:string[],plain:string):Parsed {
     if(matches.length!==1) return {instruction:'',error:missing}
     return {instruction:replace(token=>'第'+token.normalize('NFKC')+'张图')}
   }
-  if(/第\s*[零〇一二三四五六七八九十百千万两\d]+版|上(?:一)?张|倒数第|刚才那张|最新一张/u.test(plain.normalize('NFKC')))
+  if(/第\s*[零〇一二三四五六七八九十百千万两\d]+版|上(?:一)?张|上图|之前那张|前一张|最早那张|倒数第|刚才那张|最新一张/u.test(plain.normalize('NFKC')))
     return {instruction:'',error:conflict}
   const index=(token:string)=>token.length===1 && labels.includes(token) ? labels.indexOf(token)+1 : Number(token.normalize('NFKC'))
   const readOnly=/^(?:请|帮我|请帮我)?(?:分析|解释|比较|对比|看看|检查)|[?？]/u.test(plain)
@@ -101,8 +101,7 @@ export function selection(text:string):Parsed {
     return {instruction:'',error:'请选择一个支持的画幅，例如 4:3 或 16:9。'}
   // 批量标题后的换行和首个编号不能被拼成“图 1”参考图。
   if(/^(?:请)?批量生图(?:[\s:：]|$)/u.test(instruction)) {
-    if(ids.length) return {instruction:'',error:'批量生图只创建新图，请先移除参考图。'}
-    return {instruction,aspectRatio:isAspectRatio(aspectRatio)?aspectRatio:undefined}
+    return {instruction,...(ids.length?{selected:ids[0],additional:ids.slice(1)}:{}),aspectRatio:isAspectRatio(aspectRatio)?aspectRatio:undefined}
   }
   if(ids.length>1) parts.forEach((part,n)=>{
     if(n%2===0) parts[n]=part.replace(ids.length===2?/这[两二2]张图/gu:/这[三3]张图/gu,'这些参考图')

@@ -1,3 +1,4 @@
+import { referenceAgent, referenceTool, referenceDescription } from './reference-agent.ts'
 import { randomUUID } from 'node:crypto'
 import { fields } from '../../packages/contracts/memory.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
@@ -9,6 +10,7 @@ import type { Turn } from './chat-service.ts'
 import type { PoolClient } from 'pg'
 
 const tools = {
+  [referenceTool]:referenceDescription,
   generate_image_batch:'仅判断本轮是否要按编号清单立即生成新图。明确生成时选择 generate，否则选择 clarify，不输出清单或其他参数。',
   generate_image:'按本轮要求实际生成一张全新图片，包含插画、海报、头像、商品图等。不可用于改图。',
   edit_image:'基于用户选定或本会话的原图实际生成一个新版本，包括局部修改、换背景、调整风格、再出一版。',
@@ -31,7 +33,7 @@ export const imageInstructions = [
 
 export function imageDefinitions(names:readonly ImageTool[]) {
   return names.map(name=>({type:'function',function:{name,description:tools[name],
-    parameters:name==='generate_image_batch'
+    parameters:name===referenceTool || name==='generate_image_batch'
       ? {type:'object',properties:{decision:{type:'string',enum:['generate','clarify']}},
           required:['decision'],additionalProperties:false}
       : {type:'object',properties:{},additionalProperties:false}}}))
@@ -41,7 +43,7 @@ export function imageCall(calls:{id:string;name:unknown;args:unknown}[],allowed:
   if(calls.length!==1) return
   const {id,args}=calls[0]
   const name=allowed.find(item=>item===calls[0].name)
-  if(name==='generate_image_batch') {
+  if(name===referenceTool || name==='generate_image_batch') {
     if(allowed.length!==1 || !fields(args,['decision'])) return
     if(args.decision==='clarify') return 'clarify'
     return args.decision==='generate'?{id,name}:undefined
@@ -50,8 +52,9 @@ export function imageCall(calls:{id:string;name:unknown;args:unknown}[],allowed:
 }
 
 /** 每轮单独构造。模型仅能选择操作，不能编写实际提示、引用、身份或执行地址。 */
-export function allowedImages(text:string,count:number,selected?:string):ImageTool[] {
-  const purpose=imagePurpose(text,selected)
+export function allowedImages(text:string,count:number,selected?:string,additional=0):ImageTool[] {
+  const purpose=imagePurpose(text,selected,additional)
+  if(purpose==='reference') return [referenceTool]
   if(purpose==='batch') return ['generate_image_batch']
   if(purpose==='create') return ['generate_image']
   if(purpose==='edit') return ['edit_image']
@@ -63,7 +66,8 @@ export function imageAgent(images:ImageApi,turn:Turn,snapshot:Candidate[],root:s
   const {binding,selected,text,source,sessionKey}=turn
   const activeEvent=turn.omitHistory ? undefined : turn.previousEventKey
   const names=source && !turn.lease && !turn.resumed && !turn.task ?
-    allowedImages(text,selected ? 1 : snapshot.length,selected) : []
+    allowedImages(text,selected ? 1 : snapshot.length,selected,turn.additional?.length) : []
+  const reference=referenceAgent(images,turn,snapshot)
   const unavailable='当前图片不可用，请在本人的生图面板中选择一张可用的原图。'
   const conflict='图片来源有变化或不明确，请重新选择一张原图。'
   async function inspect(db:PoolClient,signal:AbortSignal) {
@@ -100,14 +104,15 @@ export function imageAgent(images:ImageApi,turn:Turn,snapshot:Candidate[],root:s
     used=true
     signal.throwIfAborted()
     if(call.name==='analyze_image') return observe(inspect)
+    if(call.name===referenceTool || call.name==='edit_image') return reference.execute(call.name,signal)
     if(call.name==='generate_image_batch') {
       const prompts=batchPrompts(text,selected)
       if(!prompts?.length || turn.additional?.length) throw Error('批量清单无效')
       return images.fromBatch(binding,source,prompts,signal,{aspectRatio:turn.aspectRatio})
     }
-    const decision=imageDecision({action:call.name==='edit_image'?'edit':'create',description:text.trim()},text)
+    const decision=imageDecision({action:'create',description:text.trim()},text)
     if(!decision) return '请明确说明一张图片的要求。'
     return images.fromChat(binding,source,text,decision,snapshot,signal,selected,activeEvent,turn)
   }
-  return {names,execute}
+  return {names,execute,preflight:reference.preflight}
 }

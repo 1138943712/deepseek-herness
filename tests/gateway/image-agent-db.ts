@@ -6,6 +6,7 @@ import sharp from 'sharp'
 import { chatService, type Turn } from '../../apps/gateway/chat-service.ts'
 import { endpoint, record } from '../../apps/gateway/deepseek.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
+import { defaultAgentPolicy } from '../../packages/contracts/agent-settings.ts'
 import type { ImageTool } from '../../apps/gateway/image-agent.ts'
 import { sha256 } from '../../apps/gateway/image-builder.ts'
 import { readPolicy } from '../../apps/gateway/image-policy.ts'
@@ -71,12 +72,14 @@ async function fixture(store:Store,blue:boolean) {
       }}]})
     }
     assert.ok(Array.isArray(body.tools) && body.tools.some(tool=>tool.function.name===expected))
-    assert.equal(body.tool_choice,'auto')
+    const reference=expected==='generate_from_reference'
+    assert.deepEqual(body.tool_choice,reference ? {type:'function',function:{name:expected}} : 'auto')
+    if(reference) assert.equal(body.messages.length,2)
     assert.ok(!JSON.stringify(body.messages).includes(blue?'红色':'蓝色'))
     assert.ok(!JSON.stringify(body.messages).includes('【参考图 #'))
     prompts++
     return Response.json({usage,choices:[{finish_reason:'tool_calls',message:{
-      role:'assistant',content:null,tool_calls:[{type:'function',id:randomUUID(),function:{name:expected,arguments:'{}'}}],
+      role:'assistant',content:null,tool_calls:[{type:'function',id:randomUUID(),function:{name:expected,arguments:reference?'{"decision":"generate"}':'{}'}}],
     }}]})
   }
   const images=imageApi(store,()=>{ wakes++ })
@@ -87,6 +90,11 @@ async function fixture(store:Store,blue:boolean) {
     const eventKey=digest('chat',sessionId,sourceMessageId)
     const turn:Turn={sessionKey,eventKey,previousEventKey,binding,refs:[],omitHistory:false,
       text:selected.instruction,selected:selected.selected,additional:selected.additional,aspectRatio:selected.aspectRatio,source:{sessionId,sourceMessageId,outputIndex:1}}
+    if(name==='generate_from_reference') {
+      turn.recoveryVersion=3
+      turn.policy=structuredClone(defaultAgentPolicy)
+      turn.omitHistory=true
+    }
     assert.ok(await store.transaction(binding,db=>memoryStore(db,employeeId,randomUUID()).claim(turn)))
     expected=name
     const signal=AbortSignal.timeout(5000)
@@ -142,10 +150,10 @@ async function fixture(store:Store,blue:boolean) {
     assert.equal(submissions.length,3)
     const ref=(id:string)=>'【参考图 #'+id+'】'
     const request='【比例 4:3】把第一张和第二张图合成一张插画'
-    const invalid=await ask('foreign-extra',ref(original)+ref(foreignAsset)+request,'edit_image')
+    const invalid=await ask('foreign-extra',ref(original)+ref(foreignAsset)+request,'generate_from_reference')
     assert.match(invalid.result,/找不到该内容/u)
     assert.equal(wakes,3)
-    const combined=await ask('combine',ref(updated.assetId)+ref(original)+ref(continued.items[0].assetId)+request,'edit_image')
+    const combined=await ask('combine',ref(updated.assetId)+ref(original)+ref(continued.items[0].assetId)+request.replace('第一张和','第一张、第三张和'),'generate_from_reference')
     assert.match(combined.result,/任务已登记/u)
     for(let step=0;step<2;step++) assert.ok(await runNext(store,{root,policy:readPolicy,mock}))
     assert.equal(submissions[3].aspectRatio,'4:3')

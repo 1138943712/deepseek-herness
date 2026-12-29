@@ -65,7 +65,7 @@ test('新建与修正只允许相应操作，工具执行前还能用本人相�
     assert.ok(imageDecision({action:'create',description:text},text),text)
   }
   for(const text of ['把第一张背景换成海边','给第一版加个帽子','帮我改成黑色','再自然一点','画面里加一只猫',
-    '把上一张背景换成白色，其他不要改','用上一张图生成一张主图','换成水彩风格','请把刚才的图调亮一点']) {
+    '把上一张背景换成白色，其他不要改','换成水彩风格','请把刚才的图调亮一点']) {
     assert.equal(intentRoute(text),'image',text)
     assert.deepEqual(allowedImages(text,2),['edit_image'],text)
     assert.ok(imageDecision({action:'edit',description:text},text),text)
@@ -127,7 +127,8 @@ test('明确要求与前图无关的新作不依赖“再”字，也不能编�
     assert.deepEqual(allowedImages(text,2,'79'),[],text)
     assert.equal(imageDecision({action:'edit',description:text},text),undefined)
   }
-  assert.deepEqual(allowedImages('用上一张图生成一张星空插画',1),['edit_image'])
+  for(const text of ['用上一张图生成一张主图','用上一张图生成一张星空插画'])
+    assert.deepEqual(allowedImages(text,1),['generate_from_reference'])
   assert.deepEqual(allowedImages('请解释生成一张与上一张无关的插画是什么意思',1),[])
 })
 

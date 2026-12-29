@@ -1,3 +1,4 @@
+import { referencePlan } from './reference-plan.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { lookupPolicy, otherConversation, parseImageIntent, requiresImageEvidence } from '../../packages/contracts/image-intent.ts'
 import { memoryDirectives } from '../../packages/contracts/memory-rules.ts'
@@ -6,7 +7,7 @@ import { solidBackgroundColor } from './image-edit.ts'
 import { imageDecision } from './image-intent.ts'
 import { needsTaskHistory, parseTask } from './task-context.ts'
 
-type ImagePurpose='inspect'|'edit'|'create'|'batch'
+type ImagePurpose='inspect'|'edit'|'create'|'batch'|'reference'
 
 export const batchHelp='本次未提交。请用「批量生图」开头并换行，按 1.、2. 连续编号，每行描述一张不同的新图，共 2 至 5 张。请去掉参考图、修改和查询指令。'
 
@@ -51,7 +52,9 @@ const drawing=/^(?:画(?!面|布|质|风|幅|法|家|廊|室|笔|作)|绘制|绘
 const request=/^(?:生成|设计|制作|创作|做|来|出一?张|我想要|我要|一?[张幅])|(?:生成|绘制|制作|创作)一?[张幅]/u
 
 /** 仅识图时不授予付费操作。本人原话、参考图选择之外的数据不能授予工具权限。 */
-export function imagePurpose(text:string,selected?:string):ImagePurpose|undefined {
+export function imagePurpose(text:string,selected?:string,additional=0):ImagePurpose|undefined {
+  const reference=referencePlan(text,selected?1+additional:0)
+  if(reference) return reference==='clarify'?undefined:'reference'
   const batch=batchPrompts(text,selected)
   if(batch) return batch.length?'batch':undefined
   return singlePurpose(text,selected)
@@ -82,11 +85,11 @@ function singlePurpose(text:string,selected?:string):ImagePurpose|undefined {
 }
 
 /** 入口、任务重建和图片分派共用同一判定。图片中的“一张”不是清单的数量。 */
-export function intentRoute(instruction:string,selected?:string):'image'|'lookup'|'task'|'chat' {
+export function intentRoute(instruction:string,selected?:string,additional=0):'image'|'lookup'|'task'|'chat' {
   if(teamInstruction(instruction)!==undefined) return parseTask([instruction]) || needsTaskHistory(instruction) ? 'task' : 'chat'
   if(lookupPolicy(instruction)==='allowed' && requiresImageEvidence(instruction,true))
     return memoryDirectives(instruction).discardHistory ? 'chat' : 'lookup'
-  if(imagePurpose(instruction,selected)) return 'image'
+  if(imagePurpose(instruction,selected,additional)) return 'image'
   if(!selected && (parseTask([instruction]) || needsTaskHistory(instruction))) return 'task'
   return 'chat'
 }

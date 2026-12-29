@@ -1,3 +1,4 @@
+import { plannedReference, referenceHelp, referenceTemplateVersion } from './reference-agent.ts'
 import { teamRuntime } from './team-runtime.ts'
 import { rosterInput } from './task-context.ts'
 import { autoBriefRoute } from './team-route.ts'
@@ -156,7 +157,9 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if(notice===rosterNotice && turn.recoveryVersion===3 && turn.lease && !turn.selected)
       return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(notice,'forbidden')
     if (notice) return notice
-    const batch=batchPrompts(text,turn.selected)
+    const reference=plannedReference(turn)
+    if(reference==='clarify') return referenceHelp
+    const batch=reference?undefined:batchPrompts(text,turn.selected)
     if(batch && (!batch.length || !turn.source || turn.lease || turn.resumed || turn.task || turn.additional?.length ||
       turn.refs.length || !turn.omitHistory || turn.recoveryVersion!==3 || !turn.policy || turn.policy.maxSteps<2)) return batchHelp
     const brief=teamInstruction(text)
@@ -173,7 +176,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if(route) return runWriting(context,text,route)
     }
     const textOnly = lookupPolicy(text)==='disabled'
-    const noPrior=!!batch || memoryDirectives(text).discardHistory
+    const noPrior=!!batch || !!reference && !!turn.selected || memoryDirectives(text).discardHistory
     signal.throwIfAborted()
     const policy=turn.policy
     const limit=policy?.maxSteps??maxChatSteps
@@ -211,11 +214,13 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if ('clarify' in permit) return permit.clarify
     const {known,revision,candidates,focusKey} = permit
     const rules=known.map(row=>row.ruleText)
-    const pairs = noPrior || turn.task || policy?.memoryEnabled===false || textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
+    const pairs = reference || noPrior || turn.task || policy?.memoryEnabled===false || textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = agentTools(images,binding,turn,focusKey,known,permit.available,limit,batch?false:policy?.memoryEnabled,policy?.tools.get_preference)
+    const query = agentTools(images,binding,turn,focusKey,known,permit.available,limit,batch||reference?false:policy?.memoryEnabled,policy?.tools.get_preference)
     if(turn.task && policy && turn.lease) return runTask(store,turn,query,key,request,signal,remaining,progress)
     const agent = imageAgent(images,turn,candidates,root)
+    const missing=agent.preflight()
+    if(missing) return missing
     const count = turn.selected ? 1 : candidates.length
     const directMemory=known.length && !focusKey && !agent.names.length && !requiresImageEvidence(text,true)
       ? {topics:[],indexes:[],supplied:[],inquiry:false} : undefined
@@ -265,7 +270,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           if (step>1) trace.push(...await query.restore(db,turn.lease?.checkpoint,signal))
         }
         signal.throwIfAborted()
-        if (!await registerUsage(db,employee,eventKey,batch?batchTemplateVersion:chatTemplateVersion,step)) return 'duplicate'
+        if (!await registerUsage(db,employee,eventKey,reference?referenceTemplateVersion:batch?batchTemplateVersion:chatTemplateVersion,step)) return 'duplicate'
         await dispatch(db,turn,step)
         signal.throwIfAborted()
         return 'ok'

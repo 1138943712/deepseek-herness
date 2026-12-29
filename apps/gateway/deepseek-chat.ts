@@ -1,3 +1,4 @@
+import { referenceInstructions, referenceHelp, referenceTool } from './reference-agent.ts'
 import { meterFlash, usageOf, type Usage } from './chat-meter.ts'
 import { endpoint, readResponse, record, validKey } from './deepseek.ts'
 import { chooseImage } from './image-intent.ts'
@@ -84,6 +85,8 @@ export async function completeChat(key: string, question: string, rules: string[
     messages[0].content = '用户追问刚核实的图片。先调用 list_recent_images，再用本轮允许的序号查详情，不能沿用旧状态。'
   } else if (context && !context.access.length) {
     messages[0].content += '\n本轮只提供文字说明，不读取或推测任何图片记录。只输出 {"action":"chat","answer":"文字回答"}。'
+  } else if (context?.imageTools?.includes(referenceTool) && imageTurn(context)) {
+    messages[0].content=referenceInstructions(context.references || 1)
   } else if (context?.imageTools?.includes('generate_image_batch') && imageTurn(context)) {
     messages[0].content='你负责判断本条消息是否要求实际创建多张新图片。只调用一次 generate_image_batch，唯一参数 decision。明确的独立新图清单选 generate。否定出图、示例、提问、引用、未来安排、混合或歧义指令选 clarify。禁止输出任何正文或改写清单。'
   } else if (imageCount !== undefined) {
@@ -102,6 +105,10 @@ export async function completeChat(key: string, question: string, rules: string[
   messages.push({role:'user',content:question})
   const {content,clarifyBatch,...step} = await requestCompletion(key,messages,signal,request,imageCount !== undefined,context?.policy?.maxTokens??4096,context)
   Object.assign(result,step)
+  if(context?.imageTools?.includes(referenceTool) && (clarifyBatch || !step.image && content)) {
+    result.answer=referenceHelp
+    return result
+  }
   if(clarifyBatch || context?.imageTools?.includes('generate_image_batch') && !step.image && content) {
     result.answer='未确认批量生图意图，本次没有提交。请逐行说明每张新图的画面。'
     return result
@@ -195,7 +202,7 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   const tools = allowed.length ? imageDefinitions(allowed) : hasNextStep ?
     chatTools(context.access,context.memory).filter(tool=>!context.policy || context.policy.tools[tool.function.name]) : []
   // 强制返回唯一的意图工具，模型仍须作出生成或澄清的选择。错误回执一律不提交。
-  const batch=allowed.length===1 && allowed[0]==='generate_image_batch'
+  const batch=allowed.length===1 && (allowed[0]==='generate_image_batch' || allowed[0]===referenceTool)
   const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs,batch)
   const {msg,reason}=response
   const result=usageOf(response)

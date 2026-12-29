@@ -13,11 +13,11 @@ const names=['generate_image_batch']
 test('批量图片只允许完整的本人新图清单，禁止含糊、改图、超限或重复指令降成一张',()=>{
   assert.equal(intentRoute(text),'image')
   assert.deepEqual(allowedImages(text,0),names)
-  assert.deepEqual(allowedImages(text,2,'123'),[])
+  assert.deepEqual(allowedImages(text,2,'123'),['generate_from_reference'])
   assert.equal(batchPrompts(text+'\n3. 紫色海浪\n4. 红色樱桃\n5. 绿色荷叶')?.length,5)
   const multiline='批量生图\n1. 黄鸭\n2. 猫的分析图'
   assert.equal(selection(multiline).instruction,multiline)
-  assert.ok(selection('【参考图 #123】'+multiline).error)
+  assert.equal(selection('【参考图 #123】'+multiline).selected,'123')
   assert.equal(selection('【比例 4:3】'+text).instruction,text)
   for(const line of ['1. 蓝色的船','2. 蓝色纸船，极简插画，白底无文字','2. 画两张小猫','3. 断号',
     '2. 不要生成','2. 第2项先跳过','2. 猫，不需要第二项','2. 小狗，先只要思路','2. 蓝猫，等我确认后再画','2. 请只列出草案','2. 不用真实下单',
