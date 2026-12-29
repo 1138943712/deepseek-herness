@@ -206,5 +206,5 @@ export function workData() {
       (keyword || minStock !== undefined || minCost !== undefined ? '，含其他筛选条件' : '') + '。' + summary[1] + movement
     return { columns, rows, summary, brief, missing }
   }
-  return { maxBytes, maxCells, maxRows, maxColumns, table, csv, csvText, detect, analyze }
+  return { maxBytes, maxCells, maxRows, maxColumns, table, csv, csvText, detect, analyze, decimal, format }
 }

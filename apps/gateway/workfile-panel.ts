@@ -1,3 +1,4 @@
+import { workfileAgent, type AnalysisEvidence } from '../../packages/contracts/workfile-agent.ts'
 import { workData, type WorkTable } from '../../packages/contracts/workfile.ts'
 import { workOffice } from './workfile-office.ts'
 import { workPdf } from './workfile-pdf.ts'
@@ -27,6 +28,12 @@ export const workfileStyle = `
 #workfilePanel footer{padding:14px 0;gap:10px;flex-wrap:wrap;border:none}
 #workfilePanel details{margin:12px 0}
 #workfilePanel summary{cursor:pointer}
+#workfilePanel .wf-command{margin:14px 0 8px;display:grid;gap:8px}
+#workfilePanel .wf-command label{margin:0}
+#workfilePanel .wf-command textarea{box-sizing:border-box;resize:vertical;min-height:70px;width:100%;padding:10px;font:inherit;background:white;border:1px solid var(--line);color:inherit;border-radius:10px}
+#workfilePanel .wf-command .row{gap:6px}
+#workfilePanel .wf-command button{font-size:13px}
+#workfilePanel .wf-command input[type=checkbox]{display:inline;width:16px;height:16px;vertical-align:middle}
 #workfilePanel .wf-agent{border-block-start:1px solid var(--line);padding-top:14px}
 `
 
@@ -49,6 +56,24 @@ export const workfileMarkup = `
   <p id="workfileMessage" role="status"></p>
   <label id="workfileSwitch" hidden>工作表<select id="workfileSheet"></select></label>
   <form id="workfileQuery" autocomplete="off" hidden>
+   <section class="wf-command">
+    <label for="workfileAsk"><strong>文件分析 Agent</strong> · 仅在本页执行</label>
+    <textarea id="workfileAsk" maxlength="500" rows="2" placeholder="库存超过1000件，近30天销量低于10件，计算库存金额，按金额降序"></textarea>
+    <div class="row">
+     <button type="button" id="workfileExStock">筛选高库存低销量</button>
+     <button type="button" id="workfileExGroup">按店铺汇总</button>
+     <button type="button" id="workfileExAudit">检查空白和重复</button>
+     <button type="button" id="workfileExText">查找段落</button>
+    </div>
+    <small id="workfileRange"></small>
+    <div class="wf-fields">
+     <label>起始序号<input id="workfileFrom" maxlength="10" inputmode="numeric" placeholder="首条"></label>
+     <label>结束序号<input id="workfileTo" maxlength="10" inputmode="numeric" placeholder="末条"></label>
+     <div class="row" style="align-self:end;margin-bottom:3px"><button type="submit" class="primary" id="workfileRun">开始分析</button></div>
+    </div>
+    <small>自定义要求与下方筛选条件共同生效。点击示例后可编辑，范围含两端。支持组合条件、分组与排序。</small>
+    <label id="workfileConfirmWrap"><input type="checkbox" id="workfileConfirm"> 已核实手选列与要求的销量周期、库存口径一致</label>
+   </section>
    <details id="workfileMap">
     <summary>核对销量、库存和成本列</summary>
     <div class="wf-fields">
@@ -71,6 +96,11 @@ export const workfileMarkup = `
   </form>
   <div id="workfileResult" hidden>
    <div class="wf-stats" id="workfileStats" role="status"></div>
+   <details id="workfileEvidence" hidden><summary>来源与核算步骤</summary><div id="workfileTrace"></div></details>
+   <div id="workfileGrouped" hidden>
+    <strong>分组汇总</strong><small id="workfileGroupHint"></small>
+    <div class="wf-scroll" tabindex="0"><table aria-label="分组汇总" id="workfileGroups"></table></div>
+   </div>
    <div class="wf-scroll" tabindex="0"><table aria-label="分析结果" id="workfileTable"></table></div>
    <div class="row spread"><button id="workfileBack">上一页</button><span id="workfilePage" class="muted"></span><button id="workfileNext">下一页</button></div>
    <footer><strong>全部匹配记录</strong>
@@ -93,7 +123,7 @@ type Office = ReturnType<typeof workOffice>
 type Pdf = ReturnType<typeof workPdf>
 
 /** 文件与解析结果仅归属此页面的当前员工。reset 由网关会话失效处理统一调用。 */
-function mountFiles(data: Data, office: Office, pdf: Pdf) {
+function mountFiles(data: Data, office: Office, pdf: Pdf, agent: ReturnType<typeof workfileAgent>) {
   function get<T extends HTMLElement>(name: string, cls: new () => T): T {
     const node = document.getElementById('workfile' + name)
     if (!(node instanceof cls)) throw Error('无法初始化文件分析。')
@@ -106,12 +136,13 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
   const panel = get('Panel', HTMLDialogElement)
   const query = get('Query', HTMLFormElement)
   const file = input('Input')
+  const ask = get('Ask', HTMLTextAreaElement)
   const message = el('Message')
   const roles = ['Previous', 'Current', 'Stock', 'UnitCost'] as const
   const links = new Set<string>()
   const size = 20
   let version = 0
-  let output: ReturnType<Data['analyze']> | undefined
+  let output: (ReturnType<Data['analyze']> & {evidence?:AnalysisEvidence}) | undefined
   let workbook: Awaited<ReturnType<Office['workbook']>> | undefined
   let table: WorkTable | undefined
   let isDocument = false
@@ -120,7 +151,8 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
   function invalidate() {
     output = undefined
     el('Result').hidden = true
-    for (const key of ['Stats', 'Table', 'Page', 'Prompt', 'Hint']) el(key).replaceChildren()
+    el('Evidence').hidden = el('Grouped').hidden = true
+    for (const key of ['Stats', 'Table', 'Page', 'Prompt', 'Hint', 'Trace', 'Groups', 'GroupHint']) el(key).replaceChildren()
     message.textContent = ''
   }
   function clear() {
@@ -128,7 +160,7 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
     invalidate()
     query.reset()
     file.value = ''
-    el('Name').textContent = ''
+    el('Name').textContent = el('Range').textContent = ''
     file.disabled = false
     for (const role of [...roles, 'Sheet']) select(role).replaceChildren()
     for (const id of ['Clear', 'Query', 'Switch']) el(id).hidden = true
@@ -169,11 +201,18 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
     if (!table) return
     const index = (name: string) => select(name).value === '' ? undefined : Number(select(name).value)
     try {
-      output = data.analyze(table, {
+      const parameters = {
         previous: index('Previous'), current: index('Current'), stock: index('Stock'), unitCost: index('UnitCost'),
         drop: input('Drop').value, minStock: input('MinStock').value, minCost: input('MinCost').value,
         keyword: input('Keyword').value,
-      })
+      }
+      const from = input('From').value.trim(), to = input('To').value.trim()
+      const source = workbook ? '工作表“' + workbook.names[Number(select('Sheet').value)] + '”' :
+        isDocument ? '文档提取正文' : 'CSV 数据记录'
+      output = ask.value.trim() || from || to
+        ? agent.analyze(table, ask.value.trim() || '全部记录', parameters, {
+          source, from, to, document: isDocument, confirmed: input('Confirm').checked,
+        }) : data.analyze(table, parameters)
     } catch (error) {
       message.textContent = error instanceof Error ? error.message : '请核对筛选条件。'
       return
@@ -182,7 +221,34 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
       const chars = output.rows.reduce((total, row) => total + Array.from(row[1].replace(/\s/gu, '')).length, 0)
       const stats = '匹配正文共 ' + chars + ' 个非空白字符。'
       output.summary.push(stats)
+      output.evidence?.rows.push(['分析结果', stats])
       output.brief += stats
+    }
+    if (output.evidence) {
+      el('Evidence').hidden = false
+      for (const value of output.evidence.summary) {
+        const line = document.createElement('p')
+        line.textContent = value
+        el('Trace').append(line)
+      }
+      const groups = output.evidence.groups
+      if (groups && groups.length > 1) {
+        el('Grouped').hidden = false
+        const view = get('Groups', HTMLTableElement)
+        const header = view.createTHead().insertRow()
+        for (const name of groups[0]) {
+          const th = document.createElement('th')
+          th.scope = 'col'
+          th.textContent = name
+          header.append(th)
+        }
+        const body = view.createTBody()
+        for (const values of groups.slice(1, 51)) {
+          const row = body.insertRow()
+          for (const cell of values) row.insertCell().textContent = cell
+        }
+        el('GroupHint').textContent = groups.length > 51 ? '显示前 50 组，完整结果可下载 Excel 查看。' : ''
+      }
     }
     for (const value of output.summary) {
       const paragraph = document.createElement('p')
@@ -207,12 +273,18 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
     }
     query.hidden = false
     el('Map').hidden = el('Filters').hidden = isDocument
+    for (const id of ['ExStock','ExGroup','ConfirmWrap']) el(id).hidden = isDocument
+    el('ExText').hidden = !isDocument
+    ask.placeholder = isDocument ? '查找包含“会议”的段落，统计字数' : '库存超过1000件，近30天销量低于10件，按库存金额降序'
+    el('Range').textContent = (isDocument ? '正文段落' : '来源序号') + ' ' + table.sourceRows[0] + ' 至 ' + table.sourceRows.at(-1) + '，留空分析全部。'
     get('Map', HTMLDetailsElement).open = !isDocument
     restore()
   }
 
   function restore() {
-    for (const key of ['Keyword', 'Drop', 'MinStock', 'MinCost']) input(key).value = ''
+    input('Confirm').checked = false
+    ask.value = ''
+    for (const key of ['Keyword', 'Drop', 'MinStock', 'MinCost', 'From', 'To']) input(key).value = ''
     apply()
   }
 
@@ -262,9 +334,12 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
       let blob: Blob
       if (kind === 'xlsx' || kind === 'csv') {
         const lines = [output.columns, ...output.rows]
-        blob = kind === 'xlsx' ? office.xlsx(lines) : new Blob([data.csvText(lines)], { type: 'text/csv;charset=utf-8' })
+        blob = kind === 'xlsx' ? office.xlsx(lines, output.evidence) : new Blob([data.csvText(lines)], { type: 'text/csv;charset=utf-8' })
       } else {
-        const report = ['数据分析报告', ...output.summary, '匹配明细', output.columns.join('  |  '),
+        const evidence = output.evidence
+        const report = ['数据分析报告', ...output.summary, ...(evidence?.summary ?? []),
+          ...(evidence?.groups ? ['分组汇总', ...evidence.groups.map(line => line.join('  |  '))] : []),
+          '匹配明细', output.columns.join('  |  '),
           ...output.rows.map(row => row.join('  |  '))]
         blob = kind === 'pdf' ? pdf.report(report) : office.docx(report)
       }
@@ -322,7 +397,19 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
     void read(source)
   }
   select('Sheet').onchange = () => { void read() }
-  query.oninput = () => {
+  for (const [name, example] of [
+    ['ExStock', '库存超过1000件，近30天销量低于10件，计算库存金额，按金额降序'],
+    ['ExGroup', '按店铺分组，汇总库存金额，按库存金额降序'],
+    ['ExAudit', '检查缺失值，检查重复'],
+    ['ExText', '包含“会议”的段落，统计字数'],
+  ]) button(name).onclick = () => {
+    invalidate()
+    ask.value = example
+    input('Confirm').checked = false
+    ask.focus()
+  }
+  query.oninput = event => {
+    if (event.target === ask || event.target instanceof HTMLSelectElement) input('Confirm').checked = false
     invalidate()
     message.textContent = '筛选条件已变更，请点击「应用条件」更新结果。'
   }
@@ -336,7 +423,7 @@ function mountFiles(data: Data, office: Office, pdf: Pdf) {
   button('Excel').onclick = () => save('xlsx')
   button('Csv').onclick = () => save('csv')
   window.addEventListener('pagehide', reset)
-  return { reset }
+  return { reset, summary: () => output?.brief }
 }
 
 // 入口页面复用同一批纯函数，避免维护浏览器和测试两套算法。
@@ -344,5 +431,6 @@ export const workfileMount = `function () {
   const data = (${workData.toString()})()
   const office = (${workOffice.toString()})(data)
   const pdf = (${workPdf.toString()})(office)
-  return (${mountFiles.toString()})(data, office, pdf)
+  const agent = (${workfileAgent.toString()})(data)
+  return (${mountFiles.toString()})(data, office, pdf, agent)
 }`

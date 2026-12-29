@@ -1,3 +1,4 @@
+import type { AnalysisEvidence } from '../../packages/contracts/workfile-agent.ts'
 import type { workData, WorkTable } from '../../packages/contracts/workfile.ts'
 
 /** 浏览器本地读取 Office Open XML 的纯数据部分。仅在内存按固定条目名解压，不访问外链。 */
@@ -205,7 +206,7 @@ export function workOffice(data: ReturnType<typeof workData>) {
       '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/${path}" ContentType="${mime + kind}.main+xml"/>${extra}</Types>`,
     }
   }
-  function xlsx(lines: string[][]) {
+  function worksheet(lines: string[][]) {
     const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
     const rows = lines.map((line, r) => {
       const cells = line.map((value, c) => {
@@ -218,12 +219,24 @@ export function workOffice(data: ReturnType<typeof workData>) {
       })
       return `<row r="${r + 1}">${cells.join('')}</row>`
     })
+    return `<worksheet xmlns="${ns}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="${lines[0].length}" width="20" customWidth="1"/></cols><sheetData>${rows.join('')}</sheetData><autoFilter ref="A1:${letters(lines[0].length - 1)}${lines.length}"/></worksheet>`
+  }
+  function xlsx(lines:string[][],evidence?:AnalysisEvidence) {
+    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    const sheets=[{name:'数据明细',lines}]
+    if(evidence?.groups) sheets.push({name:'分组汇总',lines:evidence.groups})
+    if(evidence) sheets.push({name:'核算依据',lines:evidence.rows})
+    const metadata=sheets.map((sheet,i)=>({name:sheet.name,file:'worksheets/sheet'+(i+1)+'.xml',id:i+1}))
+    const parts=packageParts('xl/workbook.xml','spreadsheetml.sheet',metadata.map(m=>
+      `<Override PartName="/xl/${m.file}" ContentType="${mime}spreadsheetml.worksheet+xml"/>`).join(''))
+    const titles=metadata.map(m=>`<sheet name="${m.name}" sheetId="${m.id}" r:id="rId${m.id}"/>`).join('')
+    const links=metadata.map(m=>`<Relationship Id="rId${m.id}" Type="${type}/worksheet" Target="${m.file}"/>`).join('')
     return new Blob(zip({
-      ...packageParts('xl/workbook.xml', 'spreadsheetml.sheet', `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="${mime}spreadsheetml.worksheet+xml"/>`),
-      'xl/workbook.xml': `<workbook xmlns="${ns}" xmlns:r="${type}"><sheets><sheet name="数据明细" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-      'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${type}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
-      'xl/worksheets/sheet1.xml': `<worksheet xmlns="${ns}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="${lines[0].length}" width="20" customWidth="1"/></cols><sheetData>${rows.join('')}</sheetData><autoFilter ref="A1:${letters(lines[0].length - 1)}${lines.length}"/></worksheet>`,
-    }), { type: mime + 'spreadsheetml.sheet' })
+      ...parts,
+      'xl/workbook.xml': `<workbook xmlns="${ns}" xmlns:r="${type}"><sheets>${titles}</sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${rels}">${links}</Relationships>`,
+      ...Object.fromEntries(metadata.map((m,i)=>['xl/'+m.file,worksheet(sheets[i].lines)])),
+    }),{type:mime+'spreadsheetml.sheet'})
   }
   function docx(paragraphs: string[]) {
     const content = paragraphs.map((line, i) => {
