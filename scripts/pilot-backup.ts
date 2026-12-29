@@ -72,7 +72,7 @@ export function databaseVersion(prefix:string[]) {
   if(state==='1,2,3,4,5,6,7,8,9,10|t|t|t|t|t|0|f')return 10
   if(state==='1,2,3,4,5,6,7,8,9,10,11|t|t|t|t|t|4|f')return 11
   if(state==='1,2,3,4,5,6,7,8,9,10,11,12|t|t|t|t|t|4|t')return 12
-  const version=[13,14,15,16,17,18,19,20,21,22,23].find(n=>
+  const version=[13,14,15,16,17,18,19,20,21,22,23,24].find(n=>
     state===Array.from({length:n},(_,i)=>i+1).join(',')+'|t|t|t|t|t|4|t')
   check(version!==undefined &&
     sql(prefix,"SELECT to_regclass('app.agent_settings') IS NOT NULL AND to_regclass('app.agent_admin_audit') IS NOT NULL")==='t',
@@ -102,7 +102,7 @@ export function databaseVersion(prefix:string[]) {
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.agent_step_event'::regclass AND attname='kind_code'
       AND col_description(attrelid,attnum) LIKE '%260=已保存任务约束，270=答案校验通过，280=答案校验修正，290=答案需要澄清。无默认值，不能为空。')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
-      AND col_description(attrelid,attnum) LIKE '%29=协作决策，30=最终答案校验${version>=22?'，31=批量生图意图，32=批量生图决策，33=以图生图决策，34=动态规划':''}。')`)==='t','答案校验步骤、事件或模板注释不匹配')
+      AND col_description(attrelid,attnum) LIKE '%29=协作决策，30=最终答案校验${version>=22?'，31=批量生图意图，32=批量生图决策，33=以图生图决策，34=动态规划':''}${version>=24?'，35=只读工具选择，36=工具结果核对':''}。')`)==='t','答案校验步骤、事件或模板注释不匹配')
   if(version>=19)check(sql(prefix,`SELECT
     (SELECT count(*) FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
       AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef AND col_description(attrelid,attnum) IS NOT NULL
@@ -161,6 +161,15 @@ export function databaseVersion(prefix:string[]) {
     AND has_function_privilege('pilot_app','app.work_steps(text)','EXECUTE')
     AND NOT has_function_privilege('pilot_agent_admin','app.work_steps(text)','EXECUTE')`)==='t',
     '分支、项目、任务经验或本人步骤权限不匹配')
+  if(version>=24)check(sql(prefix,`SELECT
+    EXISTS(SELECT FROM pg_class WHERE oid='app.agent_connector_policy'::regclass
+      AND relowner='pilot_owner'::regrole AND relrowsecurity)
+    AND NOT EXISTS(SELECT FROM unnest(ARRAY['pilot_app','pilot_agent_admin','pilot_worker']) r
+      WHERE has_any_column_privilege(r,'app.agent_connector_policy','SELECT,INSERT,UPDATE,REFERENCES')
+      OR has_table_privilege(r,'app.agent_connector_policy','DELETE,TRUNCATE,TRIGGER'))
+    AND has_function_privilege('pilot_app','app.agent_connector_permitted(integer,text,text,integer,integer)','EXECUTE')
+    AND NOT has_function_privilege('pilot_app','app.agent_connector_save(uuid,integer,text,text[])','EXECUTE')`)==='t',
+    '外接工具权限不匹配')
   return version
 }
 
@@ -195,6 +204,7 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
   if(version>=11)tables.push('image_reference','image_quality')
   if(version>=14)tables.push('agent_run')
   if(version>=15)tables.push('agent_policy','agent_step_event')
+  if(version>=24)tables.push('agent_connector_policy')
   if(version>=22)tables.push('agent_branch','agent_work','agent_lesson')
   if(version>=13)tables.push('agent_settings','agent_admin_audit')
   // 与旧恢复点比较时，仅省略旧数据升级后补入的默认值，保留新增步骤和自助请求。
@@ -230,6 +240,12 @@ export function fingerprint(prefix:string[],snapshotVersion?:number) {
     check(tables.includes(name)&&/^\d+$/.test(count)&&/^[a-f0-9]{64}$/.test(sha),'快照校验异常')
     return [name,{count:Number(count),sha}]
   })) as Record<string,{count:number;sha:string}>
+  if(target<24 && version>=24) {
+    check(!result.agent_connector_policy.count && sql(prefix,
+      'SELECT NOT EXISTS(SELECT FROM app.chat_usage WHERE template_version IN (35,36))')==='t',
+      '存在外接工具授权或用量，请使用 v24 或更新的恢复点')
+    delete result.agent_connector_policy
+  }
   if(target<22 && version>=22) {
     check(!result.agent_branch.count && !result.agent_work.count && !result.agent_lesson.count,
       '已有分支断点、项目或任务经验，请使用 v22 或更新的恢复点')

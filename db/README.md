@@ -256,3 +256,9 @@ psql -X -U postgres -d pilot -v ON_ERROR_STOP=1 -f /opt/pilot/tests/database/rls
 升级和回退都要先停写、核对原单并备份。若仍有待核实请求或 `app.agent_run.stage_code` 为 10、20、30 的任务，脚本会拒绝执行。升级使用 `docker compose run --rm --no-deps migrate`，回退到 v22 使用[回退脚本](./rollback-team-retry.sql)。两者都锁定任务和对话用量表，锁等待上限 5 秒，语句上限 30 秒。升级后用 `fingerprint(prefix,22)` 对比升级前 27 张表的摘要，只排除版本 23 的迁移记录。回退后新步号的终态计量仍完整保留，读取历史进度时保留兼容读端。
 
 运行 `sh scripts/test-work-db.sh` 验证[带数据升降级、在途拦截和备份摘要](../tests/database/work-upgrade.ts)。运行 `sh scripts/test-image-db.sh` 验证[步骤边界、并发批次和双账号隔离](../tests/database/agent-team.sql)。
+
+## v24 外接只读工具授权
+
+[迁移](./migrations/024-connectors.sql)默认无授权，仅保存服务端清单摘要和启用的工具名。模板 35 选择工具，36 核对字段。管理员保存操作复用全局策略版本和审计，应用只能按当前员工检查，不能读取整张表。
+
+先停写、排空、备份，运行 `docker compose run --rm --no-deps migrate`。升级后核对旧表摘要和[重入检查](./migrations/024-connectors-check.sql)。没有工具授权记录、相关用量或在途请求时才可用[回退脚本](./rollback-connectors.sql)退至 v23，否则保留历史并向前修复。隔离测试用 `sh scripts/test-image-db.sh` 和 `sh scripts/test-work-db.sh`。

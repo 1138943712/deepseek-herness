@@ -35,7 +35,9 @@ SELECT to_regclass('app.schema_migration') IS NULL AS install \gset
 -- 每次启动都检查实际对象和角色，已有绑定状态、授权版本和业务数据不被重置。
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23))
+    IF EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no NOT IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24))
+       OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=24)
+           AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=23))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=23)
            AND NOT EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=22))
        OR (EXISTS (SELECT 1 FROM app.schema_migration WHERE version_no=22)
@@ -422,7 +424,8 @@ DO $$ BEGIN
            AND NOT has_function_privilege('pilot_worker',oid,'EXECUTE'))<>3
        OR (SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace
            AND has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))<>
-           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=20) THEN 8
+           (CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24) THEN 10
+                 WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=20) THEN 8
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=19) THEN 7
                  WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=15) THEN 6 ELSE 3 END)
     THEN RAISE EXCEPTION 'Agent 配置、审计或独立管理角色权限不匹配'; END IF;
@@ -559,7 +562,9 @@ DO $$ BEGIN
            AND attname='step_no' AND col_description(attrelid,attnum)='任务步骤序号。外发时对应本轮模型请求序号，纯本地任务从 1 开始。范围 1 至 12，无默认值，不能为空。')
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass
            AND attname='template_version' AND col_description(attrelid,attnum)='对话模板版本号，正整数，无默认值，不能为空。协作版本 21=调度，22=数据分析，23=清单核查，24=报表整理，25=独立复核，26=方案起草，27=风险评估，28=综合答复，29=协作决策，30=最终答案校验'||
-             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
+             CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24)
+               THEN '，31=批量生图意图，32=批量生图决策，33=以图生图决策，34=动态规划，35=只读工具选择，36=工具结果核对。'
+               WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=22)
                THEN '，31=批量生图意图，32=批量生图决策，33=以图生图决策，34=动态规划。' ELSE '。' END)
     THEN RAISE EXCEPTION 'v18 答案校验步骤约束、事件字典或模板注释不匹配'; END IF;
 END $$;
@@ -690,7 +695,7 @@ BEGIN
               AND regexp_replace(pg_get_expr(conbin,conrelid),'\s+',' ','g')='((status_code <> 10) OR CASE WHEN ((template_version >= 22) AND (template_version <= 24)) THEN ((step_no >= 2) AND (step_no <= 11)) WHEN (template_version = 26) THEN ((step_no >= 1) AND (step_no <= 12)) WHEN (template_version = 27) THEN ((step_no >= 2) AND (step_no <= 4)) ELSE true END)')
              OR (conname='ck_chat_usage_quality_step' AND pg_get_expr(conbin,conrelid)='((template_version <> ALL (ARRAY[30, 34])) OR ((step_no >= 1) AND (step_no <= 12)))')))<>2
        OR NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='app.chat_usage'::regclass AND attname='template_version'
-               AND col_description(attrelid,attnum) LIKE '%，34=动态规划。')
+               AND col_description(attrelid,attnum) LIKE CASE WHEN EXISTS(SELECT FROM app.schema_migration WHERE version_no=24) THEN '%，34=动态规划，35=只读工具选择，36=工具结果核对。' ELSE '%，34=动态规划。' END)
        OR (SELECT regexp_count(prosrc,'template_version=34') FROM pg_proc
                WHERE oid='app.agent_delivery_summary()'::regprocedure)<>2
     THEN RAISE EXCEPTION '动态规划与终审步骤约束、模板或交付统计不匹配'; END IF;
@@ -747,6 +752,14 @@ BEGIN
           AND NOT has_function_privilege('pilot_agent_admin',oid,'EXECUTE'))
     THEN RAISE EXCEPTION '方案关联、经验字典、清理触发器或任务步骤权限不匹配'; END IF;
 END $$;
+
+SELECT NOT EXISTS (SELECT FROM app.schema_migration WHERE version_no=24) AS add_connectors \gset
+\if :add_connectors
+    SET LOCAL ROLE pilot_owner;
+    \ir migrations/024-connectors.sql
+    RESET ROLE;
+\endif
+\ir migrations/024-connectors-check.sql
 
 \set app_secret `cat /run/secrets/db_app`
 \set worker_secret `cat /run/secrets/db_worker`
