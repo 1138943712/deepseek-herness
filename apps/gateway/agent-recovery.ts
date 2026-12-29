@@ -609,13 +609,12 @@ export function recoveryWorker(store:Store,respond:(turn:Turn,signal:AbortSignal
     } catch(error) {
       if(error instanceof RunPaused) return pausedChat
       if(error instanceof UnverifiedTask && turn.recoveryVersion) {
-        // 只终止本执行者未发送的步骤，或刚完成而原消息已撤销的待交付结果。
+        // 暂停或接管后，旧执行者不得更改新进度。待交付时执行权已释放，来源撤销由 recoverReceipt 复核。
         await store.transaction(turn.binding,async db=>{
           const {rows:[row]}=await db.query(`SELECT stage_code FROM app.agent_run WHERE employee_id=$1 AND marker=$2
-            AND auth_version=$3 AND (execution_id=$4 OR stage_code=30) FOR UPDATE`,
+            AND auth_version=$3 AND execution_id=$4 FOR UPDATE`,
             [turn.binding.employeeId,marker,turn.binding.version,turn.lease!.owner])
           if(row && turn.policy) await recordAgentStep(db,turn.eventKey,turn.lease!.step,'stale')
-          if(row?.stage_code===Stage.WaitingDelivery) await closeRun(db,turn.binding,marker,Stage.Cancelled)
           if(row?.stage_code===Stage.Ready) await closeRun(db,turn.binding,marker,Stage.Invalidated,turn.lease!.owner)
         })
       }

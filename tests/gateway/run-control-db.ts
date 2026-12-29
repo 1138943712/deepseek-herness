@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createStore, type Store } from '../../apps/gateway/store.ts'
 import { memoryStore,digest } from '../../apps/gateway/memory-store.ts'
-import { createRun,closeRun,readReceipt,recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
+import { createRun,closeRun,readReceipt,recoveryWorker,UnverifiedTask } from '../../apps/gateway/agent-recovery.ts'
 import { chatService,type Turn } from '../../apps/gateway/chat-service.ts'
 import { runCenter } from '../../apps/gateway/work-center.ts'
 import { imageApi } from '../../apps/gateway/image-api.ts'
 import { isTimeline,type CenterQuery } from '../../packages/contracts/work-center.ts'
 import { lessonOptions } from '../../packages/contracts/work-records.ts'
 import { RunStage } from '../../packages/contracts/agent-recovery.ts'
+import { agentStepCodes } from '../../packages/contracts/agent-settings.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
 import { pausedChat,type RunControl,type ControlCommand } from '../../packages/contracts/run-control.ts'
 import type { ChatProgress } from '../../packages/contracts/chat-progress.ts'
@@ -26,7 +27,7 @@ async function account(store:Store) {
   return {store,binding,center:(query:CenterQuery)=>store.transaction(binding,db=>runCenter(db,binding,randomUUID(),query))}
 }
 type Account=Awaited<ReturnType<typeof account>>
-type Scenario='deliver'|'cancel'|'cancelSending'|'expired'|'changed'
+type Scenario='deliver'|'cancel'|'cancelSending'|'expired'|'changed'|'handoff'|'withdrawn'|'withdrawnAtDelivery'
 const style=lessonOptions[1]
 const answer='青禾书社读书会。12人到室内会场签到，下雨仍在室内举办。'
 const question='请自主规划青禾书社的新书分享会方案，参与人数12人，先确定适合的场地，再根据场地设计签到流程，最后列出下雨时的应急措施。'
@@ -55,6 +56,7 @@ async function exercise({store,binding,center}:Account,other:Account,mode:Scenar
   const command=({id,versionNo}:RunControl,actionCode:ControlCommand['actionCode'],amendment?:string)=>
     ({kind:'control' as const,id,versionNo,actionCode,amendment})
   const started=Promise.withResolvers<void>(),release=Promise.withResolvers<void>()
+  const afterDraft=mode==='handoff'||mode==='withdrawn'
   const roles:string[]=[],materials:unknown[]=[]
   const service=chatService(store,'synthetic-only',imageApi(store,()=>assert.fail('禁止生图')),async(_,init)=>{
     const arg=JSON.parse(JSON.parse(String(init?.body)).messages[1].content)
@@ -64,7 +66,7 @@ async function exercise({store,binding,center}:Account,other:Account,mode:Scenar
     }
     if(arg.id) {
       roles.push('draft'+arg.id)
-      if(arg.id===1) {
+      if(arg.id===1 && !afterDraft && mode!=='withdrawnAtDelivery') {
         started.resolve()
         await release.promise
       }
@@ -79,14 +81,35 @@ async function exercise({store,binding,center}:Account,other:Account,mode:Scenar
     roles.push('review')
     return envelope({decision:'pass',...Object.fromEntries(arg.numbered.map(([i]:[number])=>['c'+i,'ok'])),answer:''})
   })
-  const worker=()=>{
-    const w=recoveryWorker(store,service.respond,async m=>m===marker?input:null)
+  const worker=(source:(m:string)=>Promise<typeof input|null> = async m=>m===marker?input:null)=>{
+    const w=recoveryWorker(store,service.respond,source)
     w.close()
     return w
   }
   const progress:ChatProgress[]=[]
-  const original=worker()
+  const original=worker(async m=>{
+    if(m!==marker || mode==='withdrawnAtDelivery' && roles.at(-1)==='review') return null
+    // 首稿落库后，下一批登记前，模拟旧进程仍在等待原消息回读。
+    if(afterDraft && progress.some(e=>e.kindCode===50 && e.operationCode===310 && e.phaseCode===20)) {
+      if(mode==='withdrawn') return null
+      started.resolve()
+      await release.promise
+    }
+    return input
+  })
   const running=original.run(turn,e=>progress.push(e))
+  if(mode==='withdrawn'||mode==='withdrawnAtDelivery') {
+    if(mode==='withdrawn') await assert.rejects(running,UnverifiedTask)
+    else await assert.rejects(running,/最终答复尚未核实/u)
+    const stopped=await row()
+    assert.equal(stopped.stageCode,RunStage.Invalidated)
+    assert.equal(stopped.calls.length,mode==='withdrawn'?2:6)
+    if(mode==='withdrawn') assert.equal(stopped.steps.filter(s=>s.kind===agentStepCodes.stale).length,1)
+    assert.notEqual((await read())?.reply,answer)
+    assert.equal(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)),false)
+    console.log('PASS 原消息撤销后本人旧稿不可交付',mode)
+    return
+  }
   await Promise.race([started.promise,running.then(()=>assert.fail('分工前意外结束'))])
   const state=(await row()).monitor?.control
   assert.ok(state?.canPause)
@@ -95,6 +118,26 @@ async function exercise({store,binding,center}:Account,other:Account,mode:Scenar
   const outcomes=await Promise.allSettled([center(hold),center(hold)])
   assert.equal(outcomes.filter(v=>v.status==='fulfilled').length,1)
   const waiting=(await row()).monitor?.control
+  if(mode==='handoff') {
+    assert.equal(waiting?.stateCode,30)
+    assert.deepEqual(roles,['plan','draft1'])
+    await center(command(waiting,20))
+    await worker().tick()
+    const before=await row()
+    assert.equal(before.stageCode,RunStage.WaitingDelivery)
+    assert.equal((await read())?.reply,answer)
+    release.resolve()
+    await assert.rejects(running,UnverifiedTask)
+    assert.deepEqual(await row(),before)
+    assert.equal((await read())?.reply,answer)
+    assert.deepEqual(roles,['plan','draft1','draft2','draft3','merge','review'])
+    assert.equal(before.calls.length,6)
+    assert.ok(before.calls.every(c=>c.status===20))
+    assert.ok(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)))
+    assert.equal((await row()).stageCode,RunStage.Delivered)
+    console.log('PASS 暂停接管后迟到的旧执行者无法取消新结果，六步均只计量一次')
+    return
+  }
   assert.equal(waiting?.stateCode,20)
   await assert.rejects(center(command(waiting,20)),{code:40902})
   if(mode==='cancelSending') {
@@ -267,5 +310,8 @@ try {
   await exercise(one,two,'cancelSending')
   await exercise(one,two,'expired')
   await exercise(two,one,'changed')
+  await exercise(two,one,'withdrawn')
+  await exercise(one,two,'withdrawnAtDelivery')
+  await exercise(two,one,'handoff')
   console.log('PASS 员工交叉拒绝、并发暂停和继续仅生效一次、过期、取消、原文改动后均无新请求')
 } finally {await Promise.all([a.close(),b.close()])}
