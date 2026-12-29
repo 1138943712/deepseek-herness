@@ -1,3 +1,4 @@
+import { workPanelStyle, workMarkup, workButton, workLabels, mountWorkPanel } from './work-panel.ts'
 import { workfileStyle, workfileMarkup, workfileButton, workfileMount } from './workfile-panel.ts'
 import { memoryCodes, memoryMarkup, memoryStyle, mountMemoryPanel } from './memory-panel.ts'
 import { imageCodes, imageMarkup, imageStyle, mountImagePanel } from './image-panel.ts'
@@ -111,6 +112,7 @@ footer{border-top:1px solid var(--line);font-size:13px}
   dialog>section,dialog>footer,dialog>form{padding:14px 18px}
 }
 @media(max-height:560px){dialog[open]{display:block;overflow:auto}#library{overflow:visible}}
+${workPanelStyle}
 ${workfileStyle}
 ${memoryStyle}
 ${imageStyle}
@@ -142,6 +144,7 @@ ${imageMetricsStyle}
     <div class="brand">${mark}个人工作区</div>
     <span id="chat-mode"></span>
     <span id="identity" class="muted"></span>
+    ${workButton}
     ${workfileButton}
     <button id="images" aria-haspopup="dialog" aria-controls="imagePanel">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 3H20Q21 3 21 4V20Q21 21 20 21H4Q3 21 3 20V4Q3 3 4 3ZM3 17L9 11L14 16L17 13L21 17"/><circle cx="16" cy="8" r="1.5"/></svg>
@@ -181,7 +184,8 @@ ${imageMetricsStyle}
 ${memoryMarkup}
 ${imageMarkup}
 ${workfileMarkup}
-<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences},${mountImageMetrics.toString()},${JSON.stringify(ImageQuality)},${mountAgentDisplay.toString()},${isInlineReceipt.toString()},${workfileMount})</script>
+${workMarkup}
+<script>(${mountPortal.toString()})(${mountMemoryPanel.toString()},${JSON.stringify(memoryCodes)},${mountImagePanel.toString()},${JSON.stringify(imageCodes)},${scopeBrowserCache.toString()},${isImageVersions.toString()},${mountImageComposer.toString()},${JSON.stringify(Object.keys(aspectCodes))},${maxReferences},${mountImageMetrics.toString()},${JSON.stringify(ImageQuality)},${mountAgentDisplay.toString()},${isInlineReceipt.toString()},${workfileMount},${mountWorkPanel.toString()},${JSON.stringify(workLabels)})</script>
 </body>
 </html>`
 }
@@ -191,7 +195,8 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
   mountImages: typeof mountImagePanel, imageEnums: typeof imageCodes, scopeCache: typeof scopeBrowserCache,
   checkVersions: typeof isImageVersions, mountComposer: typeof mountImageComposer, ratios: string[], limit: number,
   mountMetrics: typeof mountImageMetrics, quality: typeof ImageQuality,
-  mountReceipts: typeof mountAgentDisplay, validateReceipt: typeof isInlineReceipt, mountWorkfiles: () => {reset():void}): void {
+  mountReceipts: typeof mountAgentDisplay, validateReceipt: typeof isInlineReceipt, mountWorkfiles: () => {reset():void},
+  mountWork:typeof mountWorkPanel, panelLabels:typeof workLabels): void {
   // 上游若因过期重定向到入口，只通知父页面，禁止在内嵌入口中再次创建工作区。
   if (window.parent !== window) {
     window.parent.postMessage('portal:expired', location.origin)
@@ -252,6 +257,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     byId('gate').hidden = true
     byId('checking').hidden = false
     drawer.close()
+    workCenter.reset()
     workfiles.reset()
     memories.reset()
     images.reset()
@@ -329,6 +335,7 @@ function mountPortal(mountMemory: typeof mountMemoryPanel, codes: typeof memoryC
     }
   }
 
+  const workCenter = mountWork(request,panelLabels,copyText)
   const workfiles = mountWorkfiles()
   const memories = mountMemory({ get, request, record, message }, codes)
   const composer = mountComposer({ request, record, message }, ratios, limit, imageEnums.referenceBytes)
