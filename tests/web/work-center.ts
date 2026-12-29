@@ -21,10 +21,12 @@ const task:RunSummary={stageCode:40,resumed:true,workId:latestId,startedAt:now,
   operations:[
     progressText({kindCode:50,operationCode:370,phaseCode:20,groupNo:1,titleCode:20,after:[]}),
     progressText({kindCode:50,operationCode:370,phaseCode:20,groupNo:2,titleCode:30,after:[1]}),
+    progressText({kindCode:50,operationCode:390,phaseCode:20}),
     progressText({kindCode:50,operationCode:270,phaseCode:20}),
   ],
-  calls:[34,26,26,28,30].map((template,i)=>({step:i+1,template,status:20,estimate:i?'0.0000500000':null,cost:i?null:'0.000000'})),
-  steps:[{step:1,kind:160,tool:null,reason:null,ms:17},{step:5,kind:270,tool:null,reason:null,ms:null}]}
+  calls:[34,26,26,26,28,30].map((template,i)=>({step:i+1,template,status:i===2?30:20,estimate:i?'0.0000500000':null,cost:i?null:'0.000000'})),
+  steps:[{step:1,kind:160,tool:null,reason:null,ms:17},{step:3,kind:90,tool:null,reason:null,ms:11},
+    {step:6,kind:270,tool:null,reason:null,ms:null}]}
 const empty:RunSummary={stageCode:40,resumed:false,workId:null,startedAt:now,calls:[],steps:[],operations:[]}
 const stopped:RunSummary={...empty,stageCode:60,steps:[{step:1,kind:70,tool:null,reason:null,ms:132}],
   calls:[{step:1,template:34,status:30,estimate:null,cost:null}]}
@@ -148,12 +150,15 @@ try {
   await page.locator('#login').click()
   await page.locator('#identity').filter({hasText:userA}).waitFor()
   await open()
-  await expectText('动态规划 · 5 次模型请求')
+  await expectText('动态规划 · 6 次模型请求')
   assert.equal(await button('执行记录').getAttribute('aria-current'),'true')
   const card=content.locator('article').first()
   await card.locator('summary').click()
   const details=await card.innerText()
-  assert.match(details,/已交付 · 已续跑/u)
+  assert.match(details,/重试后已交付 · 已续跑/u)
+  assert.match(details,/仅重试失败项/u)
+  assert.match(details,/服务不可用，费用待核实/u)
+  assert.equal(await card.locator('.warn').count(),0)
   assert.match(details,/分工 2 · 流程安排 · 依赖分工 1/u)
   assert.match(details,/模型完成 · 17 毫秒/u)
   assert.match(details,/估价 未知 · 实扣 0\.000000/u)

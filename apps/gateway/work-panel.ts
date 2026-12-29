@@ -1,6 +1,7 @@
 import { agentRoleLabels, agentStepLabels, agentToolLabels, deliveryReasonLabels } from '../../packages/contracts/agent-settings.ts'
 import { runStageRegistry } from '../../packages/contracts/agent-recovery.ts'
 import { lessonOptions, lessonStatusRegistry, type Work, type Lesson, type WorkPage } from '../../packages/contracts/work-records.ts'
+import { taskLabels } from '../../packages/contracts/chat-progress.ts'
 import type { Timeline } from '../../packages/contracts/work-center.ts'
 
 export const workPanelStyle=`
@@ -37,6 +38,7 @@ export const workMarkup=`<dialog id="workPanel" aria-labelledby="workHeading">
 <p role="status" id="workNotice"></p></section><main id="workContent"></main></dialog>`
 
 export const workLabels={
+  retry:taskLabels[390],
   stages:runStageRegistry.labels as Record<number,string>,roles:agentRoleLabels,tools:agentToolLabels,
   reasons:deliveryReasonLabels,steps:agentStepLabels,lessons:lessonStatusRegistry.labels as Record<number,string>,options:lessonOptions,
 }
@@ -167,12 +169,16 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     for(const row of data.list) {
       const card=el('article'),head=el('div','','row'),detail=el('details')
       const latest=row.operations.at(-1)
-      const state=labels.stages[row.stageCode]??'未知阶段'
+      const retried=row.operations.includes(labels.retry)
+      const delivered=retried && row.stageCode===40 && (row.workId || row.steps.some(s=>s.kind===270 || s.kind===280))
+      const state=delivered?'重试后已交付':labels.stages[row.stageCode]??'未知阶段'
       head.append(el('span',state+(row.resumed?' · 已续跑':''),row.stageCode>=50?'warn':'tag'),el('small',date(row.startedAt)))
       if(row.workId) head.append(button('查看成稿',()=>void show(row.workId!)))
       const summary=row.calls.length?(labels.roles[row.calls[0].template]??'文字任务')+' · '+row.calls.length+' 次模型请求':'本地步骤 · 暂无模型请求'
       card.append(head,el('h3',summary))
-      const issue=row.steps.findLast(s=>s.reason || [50,60,70,80,90,100,110,120,130,140,150].includes(s.kind))
+      const issue=row.steps.findLast(s=>s.reason || (s.kind===90
+        ? !(delivered || latest===labels.retry && row.stageCode===10)
+        : [50,60,70,80,100,110,120,130,140,150].includes(s.kind)))
       if(issue || row.stageCode>=50) card.append(el('p',issue?.reason?labels.reasons[issue.reason]??'待核实':
         issue?labels.steps[issue.kind]??'待核实':state,'warn'))
       else if(latest) card.append(el('p',latest,'muted'))
@@ -181,7 +187,8 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
       for(const step of row.steps) detail.append(el('p',step.step+' · '+(labels.steps[step.kind]??'步骤 '+step.kind)+
         (step.tool?' · '+(labels.tools[step.tool]??'未知工具'):'')+(step.ms===null?'':' · '+step.ms+' 毫秒'),'log'))
       for(const call of row.calls) detail.append(el('p',call.step+' · '+(labels.roles[call.template]??'模型')+
-        ' · '+(call.status===20?'已完成':call.status===10?'已登记':'待核实')+
+        ' · '+(call.status===20?'已完成':call.status===10?'已登记':
+          retried && row.steps.some(s=>s.step===call.step && s.kind===90)?'服务不可用，费用待核实':'待核实')+
         ' · 估价 '+(call.estimate??'未知')+' · 实扣 '+(call.cost??'未知'),'log'))
       if(row.stageCode===60) detail.append(el('p','结果未确认，系统不会自动重发。','warn'))
       card.append(detail)
