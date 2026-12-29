@@ -297,3 +297,25 @@ for(const [label,after] of [
   const result=await planWriting(model(JSON.stringify({groups:plan.groups,after})),clauses,3)
   assert.equal(result.diagnostic,'bad_assignment')
 })
+
+test('规划提示按实际预算声明分组上下限，只有规划调用指定低随机性采样',async()=>{
+  const observed:unknown[]=[]
+  const options=model(JSON.stringify(plan),(system)=>{
+    assert.match(system,/至少 2 组，最多 3 组/u)
+    assert.doesNotMatch(system,/优先少分组/u)
+  })
+  const send=options.request
+  options.request=async(url,init)=>{
+    observed.push(JSON.parse(String(init?.body)).temperature)
+    return send(url,init)
+  }
+  assert.deepEqual((await planWriting(options,clauses,3)).value,plan)
+  await teamStep(options,'普通请求','{}')
+  assert.deepEqual(observed,[0,undefined])
+})
+
+test('明确要求拆解时拒绝把所有条款塞进唯一分组',async()=>{
+  const compact={groups:[[1,2,3,4,5]],after:[[]]}
+  const value=await planWriting(model(JSON.stringify(compact)),[...clauses,'提醒'],5)
+  assert.equal(value.diagnostic,'bad_assignment')
+})

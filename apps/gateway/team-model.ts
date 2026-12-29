@@ -25,7 +25,8 @@ function failed(failure:TeamFailure,usage?:Usage,diagnostic?:TeamDiagnostic) {
 }
 
 // 各角色从零构造上下文。只发一次，不转发调用方的其他字段、历史、工具轨迹或服务商附言。
-export async function teamStep(options:TeamModelOptions,system:string,content:string,tools:readonly object[]=[]):
+export async function teamStep(options:TeamModelOptions,system:string,content:string,tools:readonly object[]=[],
+  sampling?:{temperature:0}):
   Promise<TeamResult<Record<string,unknown>>> {
   const {key,request,signal,maxTokens,requestTimeoutMs}=options
   if(signal.aborted) return failed('cancelled')
@@ -51,7 +52,7 @@ export async function teamStep(options:TeamModelOptions,system:string,content:st
   }
   try {
     const response=await modelStep(key,messages,undefined,tools,
-      signal,send,!tools.length,maxTokens,requestTimeoutMs,tools.length>0)
+      signal,send,!tools.length,maxTokens,requestTimeoutMs,tools.length>0,sampling)
     const {msg,reason,failure}=response
     const usage=usageOf(response)
     // 已收到的有效回执仍按实结算。取消后的分派、复核和交付由执行器统一阻止。
