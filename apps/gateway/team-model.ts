@@ -6,6 +6,7 @@ import { blockedChat, modelStep, type Usage } from './deepseek-chat.ts'
 import { definitions, proposedCalls, validateBatch } from './read-tools.ts'
 import { taskRegistry } from './task-tools.ts'
 import { callDiagnostic, type TeamDiagnostic, type TeamFailure } from './team-diagnostics.ts'
+import { teamRetryAfter } from './team-provider.ts'
 
 export type TeamModelOptions={
   key:string
@@ -16,8 +17,8 @@ export type TeamModelOptions={
   styles?:readonly string[]
   previousDraft?:string
 }
-export type TeamResult<T>=Usage & ({value:T;failure?:never;diagnostic?:never}|
-  {failure:TeamFailure;value?:never;diagnostic?:TeamDiagnostic;correctable?:true})
+export type TeamResult<T>=Usage & ({value:T;failure?:never;diagnostic?:never;retryAfterMs?:never}|
+  {failure:TeamFailure;value?:never;diagnostic?:TeamDiagnostic;correctable?:true;retryAfterMs?:number})
 type Report={results:{name:TaskToolName;data:object}[];draft:string}
 
 function failed(failure:TeamFailure,usage?:Usage,diagnostic?:TeamDiagnostic) {
@@ -43,11 +44,17 @@ export async function teamStep(options:TeamModelOptions,system:string,content:st
   }
   if(Buffer.byteLength(content)>64*1024 || blockedChat(content,key)) return failed('forbidden')
   const messages=[{role:'system',content:system},{role:'user',content}]
-  // 只标记是否拿到响应体，不复制原始内容。传输层异常不能被推断为模型输出错误。
+  // 只保留明确临时拒绝的等待时间。传输层异常不能被推断为模型输出错误。
   let received=false
+  let deadline=signal
+  let retryAfterMs:number|undefined
   const send:typeof fetch=async(input,init)=>{
     const response=await request(input,init)
     received=response.status===200 && !response.redirected && response.body!==null
+    if(response.status!==200 && init?.signal) {
+      deadline=init.signal
+      retryAfterMs=await teamRetryAfter(response,deadline)
+    }
     return response
   }
   try {
@@ -56,7 +63,13 @@ export async function teamStep(options:TeamModelOptions,system:string,content:st
     const {msg,reason,failure}=response
     const usage=usageOf(response)
     // 已收到的有效回执仍按实结算。取消后的分派、复核和交付由执行器统一阻止。
-    if(!msg) return failed(failure??'unconfirmed',usage,received?'bad_reply':undefined)
+    if(!msg) {
+      if(failure==='unavailable') {
+        deadline.throwIfAborted()
+        if(retryAfterMs!==undefined) return {...failed(failure,usage),retryAfterMs}
+      }
+      return failed(failure??'unconfirmed',usage,received?'bad_reply':undefined)
+    }
     if(!tools.length && (msg.tool_calls!=null || reason==='tool_calls')) return failed('forbidden',usage,'wrong_tool')
     if(reason!==(tools.length?'tool_calls':'stop')) return failed('invalid_output',usage,'bad_reply')
     return {...usage,value:msg}
