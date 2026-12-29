@@ -92,6 +92,16 @@ test('读取错误体只看完整回执，超长、断流和中途取消都不�
     controller.close()
   }}))
   assert.deepEqual(await attempt(split),{...rejected,retryAfterMs:1000})
+  const partial=response(new ReadableStream({start(controller){
+    controller.enqueue(new TextEncoder().encode('{"usage":{}}'))
+    controller.enqueue(slice)
+    controller.close()
+  }}))
+  const reader=partial.body?.getReader()
+  assert.ok(reader)
+  await reader.read()
+  reader.releaseLock()
+  assert.deepEqual(await attempt(partial),rejected)
   const failed=response(new ReadableStream({start(controller){controller.error(new Error('连接断开'))}}))
   assert.equal((await attempt(failed)).retryAfterMs,undefined)
   let cancelled=0
@@ -110,7 +120,7 @@ test('读取错误体只看完整回执，超长、断流和中途取消都不�
   assert.equal(cancelled,3)
 })
 
-test('普通请求不改变重试行为，协作请求保持正常用量和工具回执',async()=>{
+test('普通请求不改变重试行为，协作请求保持正常用量和文本回执',async()=>{
   const signal=new AbortController().signal
   const failure=await modelStep(key,[],undefined,[],signal,async()=>Response.json({error},{status:500}),true,512)
   assert.deepEqual(failure,rejected)

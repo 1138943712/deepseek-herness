@@ -39,7 +39,8 @@ export function providerDelay(header:string|null,now=Date.now()) {
 export async function teamRetryAfter(response:Response,signal:AbortSignal) {
   const codes=temporary.get(response.status)
   const length=response.headers.get('content-length')
-  if(!codes || response.redirected || response.url && response.url!==endpoint || !response.body || signal.aborted ||
+  if(!codes || response.redirected || response.url && response.url!==endpoint || !response.body ||
+    response.bodyUsed || signal.aborted ||
     !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/iu.test(response.headers.get('content-type')??'') ||
     length!==null && (!/^\d+$/u.test(length) || Number(length)>maxBytes)) return
   const reader=response.body.getReader()
@@ -64,8 +65,9 @@ export async function teamRetryAfter(response:Response,signal:AbortSignal) {
       bytes.set(value,size)
       size+=value.byteLength
     }
-    if(stopped || signal.aborted || !complete ||
-      length!==null && !response.headers.has('content-encoding') && size!==Number(length)) return
+    // fetch 已解压时，Content-Length 只代表传输大小，解压后的大小仍受 maxBytes 限制。
+    const compressed=/^(?:gzip|deflate|br|zstd)$/iu.test(response.headers.get('content-encoding')??'')
+    if(stopped || signal.aborted || !complete || length!==null && !compressed && size!==Number(length)) return
     const raw=new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size))
     if(confirmed(raw,codes)) return providerDelay(response.headers.get('retry-after'))
   } catch {
