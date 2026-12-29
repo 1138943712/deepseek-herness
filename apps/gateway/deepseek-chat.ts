@@ -8,6 +8,7 @@ import type { ReportTarget } from './chat-lookup.ts'
 
 export const chatModel = 'deepseek-flash'
 export const chatTemplateVersion = 19
+export const batchTemplateVersion = 31
 export interface Pair { question: string; answer: string }
 export type { Usage } from './chat-meter.ts'
 type Context = ToolContext & { policy?:import('../../packages/contracts/agent-settings.ts').AgentPolicy; taskData?:string; order?:'summary'|'details'; imageTools?:readonly ImageTool[]; references?:number }
@@ -83,6 +84,8 @@ export async function completeChat(key: string, question: string, rules: string[
     messages[0].content = '用户追问刚核实的图片。先调用 list_recent_images，再用本轮允许的序号查详情，不能沿用旧状态。'
   } else if (context && !context.access.length) {
     messages[0].content += '\n本轮只提供文字说明，不读取或推测任何图片记录。只输出 {"action":"chat","answer":"文字回答"}。'
+  } else if (context?.imageTools?.includes('generate_image_batch') && imageTurn(context)) {
+    messages[0].content='仅根据本轮消息确认用户是否明确要求实际批量生图。对明确的独立新图清单仅调用一次 generate_image_batch，参数为 {}。禁止改写清单、分多次调用或输出回执。若含否定、示例、提问、引用、未来安排或混合指令，仅返回 {"action":"clarify"}。'
   } else if (imageCount !== undefined) {
     if (trace && !imageTurn(context)) messages[0].content += '\n' + lookup
     messages[0].content += '\n' + imageInstructions + '\n本轮可参考的图片任务数（最多显示两张） ' + imageCount
@@ -99,6 +102,10 @@ export async function completeChat(key: string, question: string, rules: string[
   messages.push({role:'user',content:question})
   const {content,...step} = await requestCompletion(key,messages,signal,request,imageCount !== undefined,context?.policy?.maxTokens??4096,context)
   Object.assign(result,step)
+  if(context?.imageTools?.includes('generate_image_batch') && !step.image && content) {
+    result.answer='未确认批量生图意图，本次没有提交。请逐行说明每张新图的画面。'
+    return result
+  }
   if (!content) return result
   if (context?.memory) {
     const {inquiry,supplied,report}=context.memory
@@ -193,6 +200,8 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   if(!msg) return result
   if (reason === 'tool_calls' && context && tools.length) {
     if (allowed.length) {
+      if(allowed.includes('generate_image_batch') && msg.content!=null &&
+        (typeof msg.content!=='string' || msg.content.trim())) return result
       const calls = proposedCalls(msg,key)
       const image = calls && imageCall(calls,allowed)
       return image ? {...result,image} : result

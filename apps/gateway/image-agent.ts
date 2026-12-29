@@ -3,12 +3,13 @@ import { fields } from '../../packages/contracts/memory.ts'
 import { AuditAction, AuditOutcome, Reason } from '../../packages/contracts/enums.ts'
 import { find, image } from './assets.ts'
 import { imageDecision, imageOrdinal, selectImage, type Candidate } from './image-intent.ts'
-import { imagePurpose } from './intent-route.ts'
+import { batchPrompts, imagePurpose } from './intent-route.ts'
 import type { ImageApi } from './image-api.ts'
 import type { Turn } from './chat-service.ts'
 import type { PoolClient } from 'pg'
 
 const tools = {
+  generate_image_batch:'仅在本轮明确要求批量生图且提供编号清单时，按每项一张生成新图。仅调用一次，参数为空对象。',
   generate_image:'按本轮要求实际生成一张全新图片，包含插画、海报、头像、商品图等。不可用于改图。',
   edit_image:'基于用户选定或本会话的原图实际生成一个新版本，包括局部修改、换背景、调整风格、再出一版。',
   analyze_image:'只看原图，回答主体、颜色、构图等可见内容问题。不会出图，不查询进度。',
@@ -42,6 +43,7 @@ export function imageCall(calls:{id:string;name:unknown;args:unknown}[],allowed:
 /** 每轮单独构造。模型仅能选择操作，不能编写实际提示、引用、身份或执行地址。 */
 export function allowedImages(text:string,count:number,selected?:string):ImageTool[] {
   const purpose=imagePurpose(text,selected)
+  if(purpose==='batch') return ['generate_image_batch']
   if(purpose==='create') return ['generate_image']
   if(purpose==='edit') return ['edit_image']
   if(purpose==='inspect' && count>0) return ['analyze_image']
@@ -89,6 +91,11 @@ export function imageAgent(images:ImageApi,turn:Turn,snapshot:Candidate[],root:s
     used=true
     signal.throwIfAborted()
     if(call.name==='analyze_image') return observe(inspect)
+    if(call.name==='generate_image_batch') {
+      const prompts=batchPrompts(text,selected)
+      if(!prompts?.length || turn.additional?.length) throw Error('批量清单无效')
+      return images.fromBatch(binding,source,prompts,signal,{aspectRatio:turn.aspectRatio})
+    }
     const decision=imageDecision({action:call.name==='edit_image'?'edit':'create',description:text.trim()},text)
     if(!decision) return '请明确说明一张图片的要求。'
     return images.fromChat(binding,source,text,decision,snapshot,signal,selected,activeEvent,turn)

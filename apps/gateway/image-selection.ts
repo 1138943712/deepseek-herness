@@ -99,6 +99,11 @@ export function selection(text:string):Parsed {
   const [aspectRatio]=ratios
   if(ratios.size>1 || aspectRatio && !isAspectRatio(aspectRatio))
     return {instruction:'',error:'请选择一个支持的画幅，例如 4:3 或 16:9。'}
+  // 批量标题后的换行和首个编号不能被拼成“图 1”参考图。
+  if(/^(?:请)?批量生图(?:[\s:：]|$)/u.test(instruction)) {
+    if(ids.length) return {instruction:'',error:'批量生图只创建新图，请先移除参考图。'}
+    return {instruction,aspectRatio:isAspectRatio(aspectRatio)?aspectRatio:undefined}
+  }
   if(ids.length>1) parts.forEach((part,n)=>{
     if(n%2===0) parts[n]=part.replace(ids.length===2?/这[两二2]张图/gu:/这[三3]张图/gu,'这些参考图')
   })

@@ -6,7 +6,36 @@ import { solidBackgroundColor } from './image-edit.ts'
 import { imageDecision } from './image-intent.ts'
 import { needsTaskHistory, parseTask } from './task-context.ts'
 
-type ImagePurpose='inspect'|'edit'|'create'
+type ImagePurpose='inspect'|'edit'|'create'|'batch'
+
+export const batchHelp='本次未提交。请用「批量生图」开头并换行，按 1.、2. 连续编号，每行描述一张不同的新图，共 2 至 5 张。请去掉参考图、修改和查询指令。'
+
+/** 仅整条、显式、连续编号的本人清单可以授权多单。空数组表示清单有误，不能降级成一张。 */
+export function batchPrompts(text:string,selected?:string):string[]|undefined {
+  if(!/^\s*(?:请)?批量生图(?:[\s:：]|$)/u.test(text)) return
+  const [heading,...lines]=text.trim().split(/\r\n?|\n/u).map(line=>line.trim()).filter(Boolean)
+  if(selected || text.length>2000 || !/^(?:请)?批量生图\s*[:：]?$/u.test(heading) ||
+    lines.length<2 || lines.length>5 || lookupPolicy(text)!=='allowed' || requiresImageEvidence(text,true) ||
+    memoryDirectives(text).discardHistory || memoryDirectives(text).inquiry) return []
+  const seen=new Set<string>()
+  const prompts:string[]=[]
+  for(const [i,line] of lines.entries()) {
+    const item=/^([1-5])(?:[、)）]|[.．](?!\d))\s*(.+)$/u.exec(line)
+    if(!item || Number(item[1])!==i+1) return []
+    const scene=item[2].trim()
+    const key=scene.normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu,'').toLowerCase()
+    // 否定画面元素（如不要文字）可以保留，涉及提交、条件或试运行的指令整批拒绝。
+    if(/(?:不需要|不用|不要|略去|排除|略掉|不做|去掉|不含|取消)(?:第|这|那)?[一二三四五1-5]?[项条幅张]|只(?:要|给|写|说|看|提供|需)(?:思路|草案|说明|想法|文字|构思)/u.test(key)) return []
+    if(/提交|下单|发单|扣款|付费|确认|审批|审核|跳过|略过|稍后|暂缓|暂不|先不|等我|通知后|预览|草案|草稿|仅供|格式|测试|模拟|仅(?:看|写|列)|只(?:看|写|列)|先别|不要做|别做|不用做|不执行|试运行|dryrun|donotsubmit/u.test(key)) return []
+    if(!key || seen.has(key) || source.test(key) || /^(?:改|换|再|调整|变成|取消|跳过|稍后|同上|先不|暂不)/u.test(key) ||
+      /批量|分工|[;；]|改图|改成|换成|同上|上一[幅项条]|参考|试试格式|仅测试|测试格式|只看|不出图|不生成|\d+[、)）]/u.test(scene)) return []
+    seen.add(key)
+    const prompt='生成一张图片，'+scene
+    if(singlePurpose(prompt)!=='create') return []
+    prompts.push(prompt)
+  }
+  return prompts
+}
 
 // 只判定本轮请求的交付形式和指代。画面主体、风格和口语含义仍由模型识别。
 const artwork=/图片|图像|主图|商品图|产品图|场景图|效果图|展示图|白底图|配图|插画|海报|头像|照片|壁纸|画面|画布|画幅|构图|背景|底色|配色|主体|轮廓|画风|风格|图[里中上]|\b(?:photo|image|picture)\b/iu
@@ -23,6 +52,12 @@ const request=/^(?:生成|设计|制作|创作|做|来|出一?张|我想要|我�
 
 /** 仅识图时不授予付费操作。本人原话、参考图选择之外的数据不能授予工具权限。 */
 export function imagePurpose(text:string,selected?:string):ImagePurpose|undefined {
+  const batch=batchPrompts(text,selected)
+  if(batch) return batch.length?'batch':undefined
+  return singlePurpose(text,selected)
+}
+
+function singlePurpose(text:string,selected?:string):ImagePurpose|undefined {
   if(teamInstruction(text)!==undefined || !text.trim() || lookupPolicy(text)!=='allowed' || requiresImageEvidence(text,true)) return
   const {control}=posterCopy(text)
   const phrase=control.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'').replace(/[。!]+$/u,'')

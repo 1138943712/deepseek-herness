@@ -19,7 +19,8 @@ import { agentTools } from './agent-tools.ts'
 import { memoryDirectives, priorTaskData, type Scope } from '../../packages/contracts/memory-rules.ts'
 import type { Memory, Reference } from '../../packages/contracts/memory.ts'
 import { digest, memoryStore, type EventKey } from './memory-store.ts'
-import { blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair, type Usage } from './deepseek-chat.ts'
+import { batchHelp, batchPrompts } from './intent-route.ts'
+import { batchTemplateVersion, blockedChat, chatModel, chatTemplateVersion, completeChat, type Completion, type Pair, type Usage } from './deepseek-chat.ts'
 import { measureModel } from './monitor-model.ts'
 import { maxChatSteps, type ToolMessage } from './chat-tools.ts'
 import type { Binding, Store } from './store.ts'
@@ -155,6 +156,9 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     if(notice===rosterNotice && turn.recoveryVersion===3 && turn.lease && !turn.selected)
       return teamRuntime({store,turn,key,request,signal,remaining,progress}).decline(notice,'forbidden')
     if (notice) return notice
+    const batch=batchPrompts(text,turn.selected)
+    if(batch && (!batch.length || !turn.source || turn.lease || turn.resumed || turn.task || turn.additional?.length ||
+      turn.refs.length || !turn.omitHistory || turn.recoveryVersion!==3 || !turn.policy || turn.policy.maxSteps<2)) return batchHelp
     const brief=teamInstruction(text)
     if(brief!==undefined && !turn.task) {
       if(!turn.lease || turn.recoveryVersion!==3) return '当前会话不支持协作，请刷新页面后再试。'
@@ -169,7 +173,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
       if(route) return runWriting(context,text,route)
     }
     const textOnly = lookupPolicy(text)==='disabled'
-    const noPrior=memoryDirectives(text).discardHistory
+    const noPrior=!!batch || memoryDirectives(text).discardHistory
     signal.throwIfAborted()
     const policy=turn.policy
     const limit=policy?.maxSteps??maxChatSteps
@@ -209,7 +213,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     const rules=known.map(row=>row.ruleText)
     const pairs = noPrior || turn.task || policy?.memoryEnabled===false || textOnly || focusKey || turn.taskData || needsOrderData(text) ? [] : history.get(turn,revision)
     const trace: ToolMessage[] = []
-    const query = agentTools(images,binding,turn,focusKey,known,permit.available,limit,policy?.memoryEnabled,policy?.tools.get_preference)
+    const query = agentTools(images,binding,turn,focusKey,known,permit.available,limit,batch?false:policy?.memoryEnabled,policy?.tools.get_preference)
     if(turn.task && policy && turn.lease) return runTask(store,turn,query,key,request,signal,remaining,progress)
     const agent = imageAgent(images,turn,candidates,root)
     const count = turn.selected ? 1 : candidates.length
@@ -261,7 +265,7 @@ export function chatService(store: Store, key: string, images: ImageApi, request
           if (step>1) trace.push(...await query.restore(db,turn.lease?.checkpoint,signal))
         }
         signal.throwIfAborted()
-        if (!await registerUsage(db,employee,eventKey,chatTemplateVersion,step)) return 'duplicate'
+        if (!await registerUsage(db,employee,eventKey,batch?batchTemplateVersion:chatTemplateVersion,step)) return 'duplicate'
         await dispatch(db,turn,step)
         signal.throwIfAborted()
         return 'ok'
