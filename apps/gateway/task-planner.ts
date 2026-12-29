@@ -10,7 +10,8 @@ import { agentTools, StaleToolReceipt } from './agent-tools.ts'
 import { digest } from './memory-store.ts'
 import { proposedCalls, definitions, validateBatch, checkedCalls, readBatch, type ToolMessage } from './read-tools.ts'
 import { preferenceRegistry, type PreferenceCall } from './preference-tools.ts'
-import { taskPlan, taskPolicies, taskRegistry, runTaskTool } from './task-tools.ts'
+import { computeTool, permitsTool } from './tool-center.ts'
+import { taskPlan, taskPolicies, taskRegistry } from './task-tools.ts'
 import { taskOptions } from './task-data-rows.ts'
 import { name } from './task-data-report.ts'
 import { validateTaskAnswer } from './task-validation.ts'
@@ -61,8 +62,8 @@ export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,
   function pending() { return required.filter(name=>!done.has(name)) }
   function registry() {
     const access=batches.length<policy.maxSteps-1 && policy.memoryEnabled && !input.expression && query.memoryAccess()
-    const prefs=access && !access.inquiry ? preferenceRegistry(access).filter(tool=>policy.tools[tool.name]) : []
-    const local=taskRegistry(plan.filter(n=>policy.tools[n] && !done.has(n)))
+    const prefs=access && !access.inquiry ? preferenceRegistry(access).filter(tool=>permitsTool(policy,tool.name)) : []
+    const local=taskRegistry(plan.filter(n=>permitsTool(policy,n) && !done.has(n)))
     return {local,prefs}
   }
   function needsPreference() {
@@ -135,9 +136,7 @@ export function taskPlanner(task:TaskContext,question:string,policy:AgentPolicy,
         const rule=taskPolicies[name]
         const start=performance.now()
         const result=await retryRead(async()=>{
-          const data=runTaskTool(name,input,text)
-          if(performance.now()-start>rule.timeoutMs) throw Error('本地工具处理超时')
-          return data
+          return computeTool(policy,name,input,text)
         },signal,rule.readonly && rule.retryable?policy.readRetries:0,()=>{
           note('retry',name)
           events.push(taskEvent(120))

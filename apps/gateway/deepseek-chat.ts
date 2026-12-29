@@ -1,3 +1,4 @@
+import { permitsTool } from './tool-center.ts'
 import { referenceInstructions, referenceHelp, referenceTool } from './reference-agent.ts'
 import { meterFlash, usageOf, type Usage } from './chat-meter.ts'
 import { endpoint, readResponse, record, validKey } from './deepseek.ts'
@@ -202,7 +203,7 @@ async function requestCompletion(key: string, messages: ModelMessage[], signal: 
   const hasNextStep=context && context.messages.filter(message=>message.role==='assistant').length < (context.policy?.maxSteps??maxChatSteps)-1
   const allowed = hasNextStep && imageTurn(context) ? context.imageTools ?? [] : []
   const tools = allowed.length ? imageDefinitions(allowed) : hasNextStep ?
-    chatTools(context.access,context.memory).filter(tool=>!context.policy || context.policy.tools[tool.function.name]) : []
+    chatTools(context.access,context.memory).filter(tool=>!context.policy || permitsTool(context.policy,tool.function.name)) : []
   // 强制返回唯一的意图工具，模型仍须作出生成或澄清的选择。错误回执一律不提交。
   const batch=allowed.length===1 && (allowed[0]==='generate_image_batch' || allowed[0]===referenceTool)
   const response=await modelStep(key,messages,trace,tools,signal,request,json,maxTokens,context?.policy?.requestTimeoutMs,batch,options)

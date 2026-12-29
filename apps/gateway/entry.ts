@@ -100,6 +100,8 @@ export function createPortalServer(paths: Record<Slot, string> = sockets, origin
     }
     if (path === agentSettingsPath || path.startsWith(agentSettingsPath+'/')) throw new Rejected(Reason.Forbidden)
     const headers = workspaceHeaders(req, session.id, false)
+    if(path==='/api/v1/agent-tools/mcp' && req.headers['mcp-protocol-version'])
+      headers['mcp-protocol-version']=req.headers['mcp-protocol-version']
     if (req.headers['x-csrf-token']) headers['x-csrf-token'] = req.headers['x-csrf-token']
     const abort = new AbortController()
     res.once('close', () => { if (!res.writableFinished) abort.abort() })

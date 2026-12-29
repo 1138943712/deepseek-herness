@@ -1,3 +1,4 @@
+import { handleToolRpc, mcpPath } from './tool-mcp.ts'
 import { rmSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BindingSlot, Reason } from '../../packages/contracts/enums.ts'
@@ -45,6 +46,10 @@ async function serve(req: IncomingMessage, res: ServerResponse, url: URL, reques
   }
   // 浏览器带上当前页的令牌，旧标签页不能凭新账号的 Cookie 读取数据。
   if (req.method !== 'GET' || req.headers['x-csrf-token'] || path === agentReceiptsPath) auth.requireCsrf(req,session)
+  if (path === mcpPath) {
+    if(url.search) throw new Rejected(Reason.InvalidField)
+    return handleToolRpc(req,res,db,session)
+  }
   if (path === agentReceiptsPath && req.method === 'GET') return readAgentReceipts(res,url,session,db)
   if (path === agentReceiptsPath+'/stop' && req.method === 'POST') {
     if(url.search) throw new Rejected(Reason.InvalidField)

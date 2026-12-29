@@ -1,3 +1,4 @@
+import { toolCatalog } from './tool-center.ts'
 import {
   agentCostsPath, agentPriceLabels, agentRoleLabels, agentOverviewPath, agentPolicyPath, agentStepCodes, agentStepLabels, agentToolCodes, agentToolLabels,
   agentDeliveriesPath, deliveryOutcomeCodes, deliveryOutcomeLabels, deliveryReasonLabels,
@@ -138,6 +139,11 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
     </section>
     <section id="tools">
       <h2>工具与个人记忆</h2>
+      <details><summary>工具中心 · 权限、参数与超时</summary>
+        <p>目录内的工具只读，工具本身免费，模型调用单独计量。仅本轮数据工具可通过工作区 MCP 使用，开关与对话共用。</p>
+        <div style="overflow:auto"><table><thead><tr><th>工具</th><th>范围</th><th>对话参数</th><th>超时</th><th>MCP</th></tr></thead>
+        <tbody>${toolCatalog.map(t=>`<tr><td>${t.label}</td><td>${t.scope}</td><td>${t.args}</td><td>${t.timeoutMs/1000} 秒</td><td>${t.mcp?'支持':'—'}</td></tr>`).join('')}</tbody></table></div>
+      </details>
       <p>勾选允许使用的工具。员工仍仅可读取本人数据，图片工具只查询已有任务。</p>
       <div class="grid">${toggles}</div>
       <label class="toggle"><input id="memoryEnabled" type="checkbox" disabled>允许 Agent 按需检索个人记忆</label>
