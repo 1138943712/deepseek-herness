@@ -1,5 +1,6 @@
 import { amount,calculate,decimal } from './task-data-decimal.ts'
 import { briefConstraints } from './team-constraints.ts'
+import { normalizedUnits,venueLabels } from './branch-scalar.ts'
 import { needsPlanning } from './team-graph.ts'
 
 interface Expense {label:string;price:string;perPerson:boolean}
@@ -24,10 +25,10 @@ const formula=/^(?:请|先|再|并|首先|准确)*(?:计算|核算|求值|求出
 export function branchInput(question:string):BranchInput|undefined {
   if(!question || question.length>4000) return
   const text=question.normalize('NFKC')
-  if(context.test(text) || /\d\s+\d/u.test(text) || !/方案|安排|设计|策划|规划|活动|流程|计划/u.test(text)) return
+  if(context.test(text) || /(?:¥\d+\.\d{3,}|\d\.\d{3,}\s*元)/u.test(text) || /\d\s+\d/u.test(text) || !/方案|安排|设计|策划|规划|活动|流程|计划/u.test(text)) return
   const {clauses}=briefConstraints(question)
   if(!needsPlanning(question,clauses.length)) return
-  const parts=clauses.map(item=>item.normalize('NFKC').replace(/\s/gu,''))
+  const parts=clauses.map(item=>normalizedUnits(item.replace(/\s/gu,'')))
   // briefConstraints 会折叠重复条款。计量相关内容重复时，不能据此默默少算一笔。
   if(parts.length!==text.split(/[,;。!?]/u).filter(v=>v.trim()).length) return
   const items:Expense[]=[]
@@ -49,14 +50,15 @@ export function branchInput(question:string):BranchInput|undefined {
     }
     const price=charge.exec(part)
     if(price) {
-      if(items.length>=8 || price[1] && price[3] || items.some(item=>item.label===price[2])) return
+      if(items.length>=8 || price[1] && price[3] || items.some(item=>item.label===price[2] ||
+        venueLabels.includes(item.label) && venueLabels.includes(price[2]))) return
       items.push({label:price[2],price:decimal(amount(price[4])),perPerson:!!(price[1] || price[3])})
       continue
     }
     if(/[零一二三四五六七八九十百千两]+(?:人|位|名|箱|盒|件|斤|袋|瓶|包|单|套|台|份(?!完整|方案|报告|计划|预案|预算)|笔)/u.test(part) ||
       /(?:另|还要|新增|再加|还有|尚有|未算).{0,8}(?:费|收费|支出|开支|开销|花销)/u.test(part)) return
     if(requested.test(part) && !clause) clause=i+1
-    const count=/(?<![\d.+-])([1-9]\d{0,4})(?:人(?!民|次|至|到)|位(?:参加者|参与者|读者|观众|会员))/u.exec(part)
+    const count=/(?<![\d.+-])([1-9]\d{0,4})(?:人(?!民|次|至|到)|(?:位|名)(?:参加者|参与者|读者|观众|会员))/u.exec(part)
     if(count) {
       if(people || /\d/u.test(part.replace(count[0],'')) ||
         /每|约|至少|至多|最多|少于|超过|不足|不超|不到|上限|另外|左右|以上|以下|以内|以外|增至|多于|多名|不收|免收|志愿者|员工|主持|讲师|工作人员|老师|小组|[~～—+-]/u.test(part)) return

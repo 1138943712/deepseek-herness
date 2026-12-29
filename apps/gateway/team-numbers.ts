@@ -1,6 +1,7 @@
 import type { deliveryReasonCodes } from '../../packages/contracts/agent-settings.ts'
 import { renderStructured, structuredPlan } from './team-structured.ts'
-import { budgetIssues, lengthRule, visibleLength } from './team-budget.ts'
+import { budgetScope,scopeConflict } from './team-budget-scope.ts'
+import { budgetIssues, lengthRule, requirements, unquoted, visibleLength } from './team-budget.ts'
 import { briefViolations, type BriefConstraints } from './team-constraints.ts'
 import { violatesFixedProcess } from './team-contradiction.ts'
 import { scheduleIssues } from './team-schedule.ts'
@@ -25,8 +26,17 @@ const labels:Record<string,string>={
   schedule_missing:'缺少可核对的场次起止时间或分场人数',schedule_impossible:'原场次、人数或时长无法同时满足',
 }
 
-function numericChecks(question:string,answer:string) {
-  return [...new Set([...budgetIssues(question,answer),...scheduleIssues(question,answer)])].map(code=>{
+// 工具已提供完整账目时只核对实际科目与禁购条件，篇幅由调用方按拼接后的成稿重验。
+function financialIssues(question:string,answer:string,verifiedLedger?:string[]) {
+  if(!verifiedLedger) return budgetIssues(question,answer)
+  const source=unquoted(question)
+  const {expected}=requirements(source)
+  return expected && expected!==verifiedLedger.length || scopeConflict(budgetScope(source),verifiedLedger,unquoted(answer))
+    ?['budget_items']:[]
+}
+
+function numericChecks(question:string,answer:string,verifiedLedger?:string[]) {
+  return [...new Set([...financialIssues(question,answer,verifiedLedger),...scheduleIssues(question,answer)])].map(code=>{
     if(code==='length_limit') {
       const rule=lengthRule(question)
       if(rule) return '正文计 '+visibleLength(answer)+' 字，要求 '+rule.min+' 至 '+rule.max+' 字'
@@ -41,8 +51,8 @@ export function numericFeedback(question:string,draft:string) {
   return localCheck.length?{localCheck}:{}
 }
 
-export function checkDelivery(question:string,constraints:BriefConstraints,answer:string) {
-  const issues=numericChecks(question,answer)
+export function checkDelivery(question:string,constraints:BriefConstraints,answer:string,verifiedLedger?:string[]) {
+  const issues=numericChecks(question,answer,verifiedLedger)
   for(const code of briefViolations(constraints,answer)) {
     if(code==='quantity_conflict' && issues.includes(labels.budget_limit)) continue
     issues.push(labels[code]??'需确认原始条件')
@@ -57,7 +67,7 @@ function rejected(reason:Reason,issues:string[]) {
 }
 
 /** 账目只归到一个主因。多项不符仍向本人说明，原因来自本地校验码，不匹配模型原文。 */
-export function finalizeBrief(question:string,constraints:BriefConstraints,body:string):{reason?:Reason;answer:string} {
+export function finalizeBrief(question:string,constraints:BriefConstraints,body:string,verifiedLedger?:string[]):{reason?:Reason;answer:string} {
   const plan=structuredPlan(question)
   if(plan) {
     const answer=body.trim() && renderStructured(question,body)
@@ -66,9 +76,9 @@ export function finalizeBrief(question:string,constraints:BriefConstraints,body:
     if(n<plan.bodyMin || n>plan.bodyMax) return rejected('length',['文字段落未满足指定篇幅'])
     return rejected('structure',['文字段落与独立核算结果未能通过一致性检查'])
   }
-  const issues=checkDelivery(question,constraints,body)
+  const issues=checkDelivery(question,constraints,body,verifiedLedger)
   if(!issues.length) return {answer:body}
-  const [code]=budgetIssues(question,body)
+  const [code]=financialIssues(question,body,verifiedLedger)
   if(code) return rejected(code==='length_limit'?'length':'budget',issues)
   if(scheduleIssues(question,body).length) return rejected('schedule',issues)
   const [other]=briefViolations(constraints,body)
