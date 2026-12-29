@@ -291,7 +291,7 @@ export async function readReceipt(db:PoolClient,binding:Binding,marker:string,
   // 批次开始时就登记角色，便于断流后看到在途分工。取消或租约过期也要关闭尚未结束的角色。
   const progress=row.progress
   if(statusCode===RecoveryStatus.Stopped && Array.isArray(progress) && progress.every(isChatProgress)) {
-    const active=progress.filter(item=>item.kindCode===50).filter(item=>item.operationCode>=140)
+    const active=progress.filter(item=>item.kindCode===50 && item.operationCode!==370).filter(item=>item.operationCode>=140)
     const lastEnd=active.findLastIndex(item=>item.phaseCode!==10)
     for(const event of active.slice(lastEnd+1)) progress.push({...event,phaseCode:30})
   }

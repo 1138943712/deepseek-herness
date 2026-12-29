@@ -2,6 +2,8 @@ import { lookupPolicy, parseImageIntent } from '../../packages/contracts/image-i
 import { analyze, memoryDirectives } from '../../packages/contracts/memory-rules.ts'
 import { intentRoute } from './intent-route.ts'
 import { unparsedTeamList } from './task-context.ts'
+import { needsPlanning } from './team-graph.ts'
+import { briefConstraints } from './team-constraints.ts'
 import { teamInstruction } from './team-instruction.ts'
 
 /** 拒绝额外执行必须指向模型、协作或调用本身。业务上禁止并行使用场地不改变模型权限。 */
@@ -35,6 +37,8 @@ export function autoBriefRoute(raw:string) {
   if(intentRoute(raw)!=='chat' || lookupPolicy(raw)!=='allowed' || parseImageIntent(raw) || unparsedTeamList(raw)) return
   const policy=memoryDirectives(raw)
   if(policy.inquiry || policy.overrides.length && memoryDirectives(prose).overrides.length || analyze(raw).candidates.length) return
+  if(needsPlanning(text,briefConstraints(text).clauses.length) && /请|希望|需要|帮|制定|给出|安排|拟定|策划|方案|输出/u.test(text))
+    return 'parallel' as const
   // 分工依据是任务类型和不同的交付要求。仅出现“风险”或列出名词不会自动开启团队。
   const plan=/方案|预案|计划|策划|规划|部署|如何(?:推进|组织|筹备|落地|安排|开展)|怎么(?:推进|办好|组织|筹备|落地|安排|开展)|流程设计|实施步骤|执行步骤|落地步骤|行动建议|解决思路|改进建议|策略|路线图|可行性/u
   const review=/风险|隐患|应对|预防|应急|兜底|利弊|得失|验收标准|注意事项|可行性评估|备选|失败原因|可能出错/u

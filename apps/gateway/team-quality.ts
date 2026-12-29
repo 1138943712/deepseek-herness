@@ -2,9 +2,10 @@ import { composition } from './team-composition.ts'
 import { usageOf } from './chat-meter.ts'
 import { blockedChat } from './deepseek-chat.ts'
 import { briefConstraints, type BriefConstraints } from './team-constraints.ts'
-import { record } from '../../packages/contracts/memory.ts'
+import { fields, record } from '../../packages/contracts/memory.ts'
 import { teamStep, type TeamModelOptions, type TeamResult } from './team-model.ts'
 
+export type ReplanDecision={action:'replan';redo:number[]}
 export interface QualityDecision { action:'pass'|'repair'|'clarify'; answer:string }
 
 /** 每个角色的材料和答复独立校验。解码后再检查伪造协议，防止转义或不可见字符绕开。 */
@@ -114,8 +115,12 @@ function same(expected:readonly string[],actual:unknown) {
 }
 
 /** 仅检查本轮文字，单次请求无工具。交付前调用方还需对通过稿或修订稿复查本地约束。 */
+export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
+  draft:string):Promise<TeamResult<QualityDecision>>
+export function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
+  draft:string,replan:boolean):Promise<TeamResult<QualityDecision|ReplanDecision>>
 export async function checkBrief(options:TeamModelOptions,question:string,constraints:BriefConstraints,
-  draft:string):Promise<TeamResult<QualityDecision>> {
+  draft:string,replan=false):Promise<TeamResult<QualityDecision|ReplanDecision>> {
   const denied={inputTokens:null,outputTokens:null,failure:'forbidden'} as const
   if(!validBrief(question,options.key,4000) || !validBrief(draft,options.key,12000)) return denied
   // 用原话重新核对完整性。只发送本地重建的字段，防止漏查和调用方对象夹带私有信息。
@@ -128,10 +133,26 @@ export async function checkBrief(options:TeamModelOptions,question:string,constr
   const {guidance,material}=composition(question,draft)
   const content=JSON.stringify({question,names:original.names,numbered,draft,...material})
   const prompt='facts' in material?combinedInstructions:instructions
-  const result=await teamStep(options,prompt(count,guidance),content)
+  const redirect=replan?'\n若某些条款需要原分工重新论证，不能直接修正，改为只返回 {"redo":[1]}。数组填需重做的原条款编号，不得重复。缺少用户信息仍须澄清。':''
+  const result=await teamStep(options,prompt(count,guidance)+redirect,content)
   if(result.failure) return result
   const usage=usageOf(result)
+  if(replan) {
+    const redo=reviewRequests(result.value.content,count,options.key)
+    if(redo) return {...usage,value:{action:'replan',redo}}
+  }
   const raw='facts' in material?grouped(result.value.content,count,options.key):result.value.content
   const value=decision(raw,count,draft,options.key)
   return value?{...usage,value}:{...usage,failure:'invalid_output',diagnostic:'bad_reply'}
+}
+
+/** 只承认单字段、无重复的本轮条款编号。不能提供重写内容、下一步指令或模型参数。 */
+export function reviewRequests(raw:unknown,count:number,key:string):number[]|undefined {
+  if(typeof raw!=='string' || blockedChat(raw,key) || !/^\s*\{\s*"redo"\s*:\s*\[[\d\s,]*\]\s*\}\s*$/u.test(raw)) return
+  let value:unknown
+  try {value=JSON.parse(raw)} catch {return}
+  if(!fields(value,['redo']) || !Array.isArray(value.redo)) return
+  const {redo}=value
+  return redo.length>0 && redo.length<=count && new Set(redo).size===redo.length &&
+    redo.every(id=>Number.isSafeInteger(id) && id>=1 && id<=count)?redo:undefined
 }

@@ -1,0 +1,102 @@
+import { isDeepStrictEqual } from 'node:util'
+import { fields } from '../../packages/contracts/memory.ts'
+import type { AgentPolicy } from '../../packages/contracts/agent-settings.ts'
+import { affected, connect, needsPlanning, ready, validGraph, type WorkGraph } from './team-graph.ts'
+import type { ConstraintIndex } from './team-constraints.ts'
+import type { PriorStep } from './team-runtime.ts'
+
+export const planner=34,writer=26,editor=28,reviewer=30
+export const assignmentSteps=[310,320,330,340,350] as const
+export type Limits=Pick<AgentPolicy,'maxSteps'|'maxReplans'|'maxCorrections'>
+export type Entry={plan:WorkGraph}|{needs:number[];invalid:number}|{edited:true}|{redo:number[];issue:string}
+export interface Flow {
+  graph:WorkGraph
+  receipts:number[]
+  revised:number[]
+  draft:number
+  feedback:string
+  previous:PriorStep[]
+  retry:number
+  corrections:number
+  replans:number
+}
+export const feedback={
+  name:'核实并逐字保留指定名称，避免扩写。',
+  budget:'重新核对各笔金额及合计和预算上限。',
+  length:'请重新核对篇幅，按原话字数要求撰写。',
+  schedule:'重新核对座位、人数、起止时刻与换场安排。',
+  structure:'请遵守导语和核算段的分工，不要添加数字或重复事实段。',
+  other:'重新检查原话规定的硬条件、执行顺序、资源限制和格式。',
+  branch:'请综合已按复核意见重写的分工稿，逐条检查原文要求。',
+}
+
+export function startingPlan(question:string,index:ConstraintIndex,assigned?:string[]) {
+  if(assigned) return {groups:assigned.map((_,i)=>[i+1]),after:assigned.map(()=>[])}
+  if(needsPlanning(question,index.clauses.length)) return 'dynamic'
+}
+
+/** 外层断点只保留编号和受限原因码。逐波重建每份材料的步骤号及模板，不能从恢复点指定可用工作或消耗次数。 */
+export function replay(initial:WorkGraph|'dynamic',entries:readonly unknown[],count:number,limits:Limits):Flow|undefined {
+  if(!entries.length && initial==='dynamic' || entries.length>=limits.maxSteps) return
+  const first=entries[0]
+  const graph=initial==='dynamic'?fields(first,['plan']) && validGraph(first.plan,count,limits.maxSteps-3)?first.plan:undefined:initial
+  if(!graph) return
+  const dynamic=initial==='dynamic'
+  const flow:Flow={graph,receipts:graph.groups.map(()=>0),revised:[],draft:0,feedback:'',previous:dynamic?[planner]:[],
+    retry:0,corrections:0,replans:0}
+  for(const entry of entries.slice(dynamic?1:0)) {
+    const wave=nextWave(flow)
+    if(wave.length) {
+      if(!fields(entry,['needs','invalid']) || !Array.isArray(entry.needs) || entry.needs.length!==wave.length ||
+        typeof entry.invalid!=='number' || !Number.isSafeInteger(entry.invalid) ||
+        entry.invalid!==0 && !wave.includes(entry.invalid)) return
+      flow.retry=entry.invalid
+      if(flow.retry && ++flow.corrections>limits.maxCorrections) return
+      for(const [i,id] of wave.entries()) {
+        const need=entry.needs[i]
+        const invalid=flow.retry===id
+        flow.previous.push(invalid?{invalid:writer}:writer)
+        if(need===0) {
+          if(!invalid) flow.receipts[id-1]=flow.previous.length
+          continue
+        }
+        if(!dynamic || invalid || ++flow.replans>limits.maxReplans) return
+        const amended=connect(flow.graph,id,need)
+        if(!amended) return
+        flow.graph=amended
+      }
+    } else if(!flow.draft) {
+      if(!fields(entry,['edited']) || entry.edited!==true || !flow.receipts.every(Boolean)) return
+      flow.previous.push(editor)
+      flow.draft=flow.previous.length
+    } else {
+      if(!fields(entry,['redo','issue']) || !Array.isArray(entry.redo) || typeof entry.issue!=='string' ||
+        !Object.hasOwn(feedback,entry.issue) || ++flow.replans>limits.maxReplans) return
+      const reset=affected(flow.graph,entry.redo)
+      if(entry.issue==='branch' ? !dynamic || !reset.length : entry.redo.length) return
+      flow.feedback=entry.issue
+      flow.revised=reset
+      for(const id of reset) flow.receipts[id-1]=0
+      flow.previous.push(reviewer)
+      flow.draft=0
+    }
+    if(flow.previous.length>=limits.maxSteps) return
+  }
+  if(requiredSteps(flow)>limits.maxSteps) return
+  return flow
+}
+
+export function nextWave(flow:Flow) {
+  return flow.retry?[flow.retry]:ready(flow.graph,flow.receipts)
+}
+export function requiredSteps(flow:Flow) {
+  return flow.previous.length+flow.receipts.filter(step=>!step).length+(flow.draft?1:2)
+}
+
+export function restoreFlow(saved:unknown,index:ConstraintIndex,initial:WorkGraph|'dynamic',step:number,limits:Limits) {
+  if(!fields(saved,['flow','index','entries']) || saved.flow!==1 || !isDeepStrictEqual(saved.index,index) ||
+    !Array.isArray(saved.entries)) return
+  const flow=replay(initial,saved.entries,index.clauses.length,limits)
+  if(!flow || flow.previous.length+1!==step) return
+  return flow
+}

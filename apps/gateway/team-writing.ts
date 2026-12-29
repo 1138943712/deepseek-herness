@@ -7,6 +7,8 @@ import { unparsedTeamList } from './task-context.ts'
 import { assessBrief, type Decision } from './team-auto.ts'
 import { validParts, writeBrief } from './team-brief.ts'
 import { briefConstraints, constraintIndex, type ConstraintIndex } from './team-constraints.ts'
+import { startingPlan } from './team-flow.ts'
+import { writeWorkflow } from './team-workflow.ts'
 import { parallelAssignments } from './team-instruction.ts'
 import { finalizeBrief } from './team-numbers.ts'
 import { checkBrief, validBrief, type QualityDecision } from './team-quality.ts'
@@ -81,9 +83,9 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   if(!question) return decline('请在协作指令后说明要完成的任务。','missing_context')
   if(route==='manual' && declinesBriefTeam(question))
     return decline('协作指令与本轮调用限制冲突，请确认是否启用协作。本轮没有外发。','missing_context')
-  if(!validBrief(question,key,4000)) return decline('请去掉图片链接、保留标记或敏感内容后再发起文字协作。','forbidden')
+  if(!validBrief(question,key,4000) || turn.project?.draft!==undefined && !validBrief(turn.project.draft,key,12000)) return decline('请去掉图片链接、保留标记或敏感内容后再发起文字协作。','forbidden')
   // 旧版在途断点仍按原模板链执行，不能因升级后出现同名指令而追加模型调用。
-  const assignments=route==='manual' && (lease.step===1 || record(lease.checkpoint) && 'fanOut' in lease.checkpoint)
+  const assignments=route==='manual' && (lease.step===1 || record(lease.checkpoint) && ('fanOut' in lease.checkpoint || 'flow' in lease.checkpoint))
     ? parallelAssignments(question) : undefined
   if(assignments?.length===0)
     return decline('请在“并行分工”下一行起按 1.、2. 连续编号，每行一项，共 2 至 5 项不同任务。本轮没有外发。','missing_context')
@@ -93,6 +95,11 @@ export async function runWriting(context:TeamContext,question:string,route:'manu
   const constraints=briefConstraints(question)
   if(!constraints.clauses.length) return decline('请补充需要协作的任务要求。','missing_context')
   const index=constraintIndex(question,constraints)
+  if(lease.step===1 || record(lease.checkpoint) && 'flow' in lease.checkpoint) {
+    const initial=startingPlan(question,index,assignments)
+    if(initial && (route==='manual' || policy.maxSteps>=5 && !independentCalculation(question)))
+      return writeWorkflow(context,question,constraints,index,initial,assignments)
+  }
   const {batch}=teamRuntime(context,index)
   const {previous,draft}=assignments ? await parallelDraft(context,question,index,assignments) :
     await standardDraft(context,question,index,route)

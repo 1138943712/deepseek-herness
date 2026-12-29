@@ -86,7 +86,7 @@ DO $$ BEGIN
   IF (SELECT count(DISTINCT kind_code) FROM app.agent_step_event WHERE kind_code IN (260,270,280,290))<>4
     OR EXISTS (SELECT FROM app.agent_step_event e
       LEFT JOIN app.chat_usage u USING(employee_id,event_key,step_no)
-      WHERE (e.kind_code=260 AND (e.step_no<>1 OR u.template_version IS NULL OR u.template_version NOT IN (26,29)))
+      WHERE (e.kind_code=260 AND (e.step_no<>1 OR u.template_version IS NULL OR u.template_version NOT IN (26,29,34)))
          OR (e.kind_code IN (270,280,290) AND (u.template_version IS DISTINCT FROM 30 OR u.status_code<>20)))
     OR EXISTS (SELECT FROM app.chat_usage u WHERE u.template_version=30 AND u.status_code=20 AND
       (SELECT count(*) FROM app.agent_step_event e WHERE e.employee_id=u.employee_id AND e.event_key=u.event_key

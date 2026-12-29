@@ -7,10 +7,11 @@ import { activeRevision, dispatch, persistStep, policyCurrent, settleRunStop, Un
 import { recordAgentStep } from './agent-settings-runtime.ts'
 import { registerUsage, settleUsage, type Turn } from './chat-service.ts'
 import { chatModel } from './deepseek-chat.ts'
-import { memoryStore } from './memory-store.ts'
+import { digest,memoryStore } from './memory-store.ts'
 import { measureModel } from './monitor-model.ts'
 import { fanOut, Send } from './send.ts'
-import type { Store } from './store.ts'
+import { readBranch,saveBranch } from './work-records.ts'
+import { Rejected, type Store } from './store.ts'
 import { taskEvent } from './task-planner.ts'
 import type { ConstraintIndex } from './team-constraints.ts'
 import { batchFailures } from './team-diagnostics.ts'
@@ -25,11 +26,13 @@ export interface TeamContext {
   remaining:()=>number
   progress?:(event:ChatProgress)=>void
 }
-interface Member<T> {
+export interface Member<T> {
   template:number
+  branch?:string
   operation:TaskOperation
   run:(options:TeamModelOptions)=>Promise<TeamResult<T>>
 }
+export type PriorStep=number|{invalid:number}
 interface Decision {
   answer?:string
   checkpoint?:unknown
@@ -42,12 +45,30 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
   const {binding,eventKey,lease,policy}=turn
   const employee=binding.employeeId
   if(!lease || !policy || turn.recoveryVersion!==3 || !turn.verifySource || !turn.source || turn.selected) throw new UnverifiedTask()
-  const options={key,request,signal,maxTokens:policy.maxTokens,requestTimeoutMs:policy.requestTimeoutMs}
+  const options={key,request,signal,maxTokens:policy.maxTokens,requestTimeoutMs:policy.requestTimeoutMs,
+    ...index?{styles:turn.styles,previousDraft:turn.project?.draft}:{}}
   const current=async(db:PoolClient)=>lease.revision===await activeRevision(db,employee) && await policyCurrent(db,turn)
   const lock=(db:PoolClient)=>memoryStore(db,employee,randomUUID()).lock()
 
-  async function batch<T>(previous:readonly number[],jobs:Member<T>[],
-    combine:(values:T[],db:PoolClient)=>Promise<Decision>) {
+  // 外层断点只记录分支序号。正文独立加密，重新领取执行权后仍按同一来源与模板读取。
+  const fingerprint=(step:number,template:number,branch:string)=>
+    digest('team-branch-v1',eventKey,String(step),String(template),branch)
+  async function restore(step:number,template:number,branch:string) {
+    if(!lease || step<1 || step>=lease.step) throw new UnverifiedTask()
+    return store.transaction(binding,async db=>{
+      await lock(db)
+      if(!await current(db)) throw new UnverifiedTask()
+      try {return await readBranch(db,turn,step,fingerprint(step,template,branch))}
+      catch(error) {
+        if(error instanceof Rejected) throw new UnverifiedTask()
+        throw error
+      }
+    })
+  }
+
+  async function batch<T>(previous:readonly PriorStep[],jobs:Member<T>[],
+    combine:(values:T[],db:PoolClient)=>Promise<Decision>,
+    correct?:(offset:number,db:PoolClient,values:T[])=>Promise<Decision|undefined>) {
     if(!lease || !policy) throw new UnverifiedTask()
     const started=jobs.map(job=>taskEvent(job.operation,10))
     const step=previous.length+1
@@ -63,7 +84,8 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
       const {rows}=await db.query(`SELECT step_no,status_code,template_version,model_id FROM app.chat_usage
         WHERE employee_id=$1 AND event_key=$2 ORDER BY step_no`,[employee,eventKey])
       if(rows.length!==previous.length || rows.some((row,i)=>row.step_no!==i+1 ||
-        row.status_code!==ChatStatus.Completed || row.template_version!==previous[i] ||
+        row.status_code!==(typeof previous[i]==='number'?ChatStatus.Completed:ChatStatus.Unconfirmed) ||
+        row.template_version!==(typeof previous[i]==='number'?previous[i]:previous[i].invalid) ||
         row.model_id!==chatModel)) throw new UnverifiedTask()
       for(const [offset,job] of jobs.entries())
         if(!await registerUsage(db,employee,eventKey,job.template,step+offset)) throw new UnverifiedTask()
@@ -71,68 +93,89 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
       await dispatch(db,turn,step,fixed?[fixed,...started]:started,constraints)
       signal.throwIfAborted()
     })
-    // 只分派本波已登记的步骤。按原序结算，网络回来的先后不影响步骤归属。
-    const sends=jobs.map((job,i)=>new Send(String(step+i),job))
-    const settled=await fanOut(sends,{concurrency:jobs.length,signal},async(job,i)=>{
-      if(i===0 && fixed) progress?.(fixed)
-      progress?.(started[i])
+    // 每个回执独立结算，不等待其他网络请求。最后一个回执和下一步断点在同一事务提交。
+    const replies:{result:TeamResult<T>;elapsed?:number}[]=[]
+    async function settle(db:PoolClient,offset:number) {
+      const {result,elapsed}=replies[offset]
+      const position=step+offset
+      await settleUsage(db,employee,eventKey,result,!result.failure,position)
+      if(elapsed!==undefined) await recordAgentStep(db,eventKey,position,'model',elapsed)
+      for(const {kind} of batchFailures(position,[result]).details) await recordAgentStep(db,eventKey,position,kind)
+    }
+    async function finish(db:PoolClient,authorized:boolean) {
+      const values:T[]=[]
+      const failed:number[]=[]
+      for(const [offset,{result}] of replies.entries()) {
+        if(result.failure) failed.push(offset)
+        else values.push(result.value)
+      }
+      const blocked=!authorized || signal.aborted || !remaining()
+      let decision:Decision|undefined
+      if(!blocked && !failed.length) decision=await combine(values,db)
+      // 仅允许针对单个、已收到正常完成响应的格式错误再分配一次新步骤。绝不重放原登记。
+      if(!blocked && failed.length===1 && correct) {
+        const {result}=replies[failed[0]]
+        if(result.failure==='invalid_output' && result.diagnostic==='bad_reply' && result.correctable)
+          decision=await correct(failed[0],db,values)
+      }
+      if(!decision) {
+        const {stops}=batchFailures(step,replies.map(reply=>reply.result))
+        const primary=blocked?undefined:stops[0]
+        for(const branch of stops) if(branch!==primary) await recordAgentStep(db,eventKey,branch.step,branch.cause)
+        await settleRunStop(db,turn,primary?.step??step,signal,
+          primary?.cause??(signal.aborted || !remaining()?'budget':!authorized?'stale':'unconfirmed'))
+        return
+      }
+      const events=[...jobs.map((job,i)=>taskEvent(job.operation,failed.includes(i)?30:20)),...decision.events??[]]
       signal.throwIfAborted()
+      await persistStep(db,turn,step,remaining(),{...decision,batchSize:jobs.length,
+        template:jobs[0].template,events})
+      return {events,answer:decision.answer}
+    }
+    const sends=jobs.map((job,i)=>new Send(String(step+i),job))
+    const settled=await fanOut(sends,{concurrency:jobs.length},async(job,i)=>{
       const now=performance.now()
       let result:TeamResult<T>
       try {
+        if(i===0 && fixed) progress?.(fixed)
+        progress?.(started[i])
+        signal.throwIfAborted()
         result=await measureModel(chatModel,'chat',false,()=>job.run(options),r=>!r.failure)
       } catch(error) {
         result={inputTokens:null,outputTokens:null,failure:signal.aborted?'cancelled':
           error instanceof Error && error.name==='TimeoutError'?'timeout':'unconfirmed'}
       }
-      return {result,elapsed:performance.now()-now}
-    })
-    const replies=settled.map((reply):{result:TeamResult<T>;elapsed?:number}=>reply.status==='fulfilled'
-      ? reply.value
-      : {result:{inputTokens:null,outputTokens:null,failure:signal.aborted?'cancelled':'unconfirmed'}})
-    const failures=batchFailures(step,replies.map(reply=>reply.result))
-    async function settle(db:PoolClient) {
-      for(const [offset,{result,elapsed}] of replies.entries()) {
-        await settleUsage(db,employee,eventKey,result,!result.failure,step+offset)
-        if(elapsed!==undefined) await recordAgentStep(db,eventKey,step+offset,'model',elapsed)
-      }
-      for(const {step:position,kind} of failures.details) await recordAgentStep(db,eventKey,position,kind)
-    }
-    async function stop(db:PoolClient,reason:'unconfirmed'|'budget'|'stale') {
-      // 任务终态只提交一次，首个失败由 settleRunStop 登记，其他分支的异常逐步记入同一事务。
-      const primary=reason==='unconfirmed'?failures.stops[0]:undefined
-      for(const branch of failures.stops) if(branch!==primary)
-        await recordAgentStep(db,eventKey,branch.step,branch.cause)
-      await settleRunStop(db,turn,primary?.step??step,signal,primary?.cause??reason)
-    }
-    const saved=await store.transaction(binding,async db=>{
-      await lock(db)
-      await settle(db)
-      const values:T[]=[]
-      for(const {result} of replies) if(!result.failure) values.push(result.value)
-      const failed=values.length!==replies.length
-      if(!await current(db) || signal.aborted || failed || !remaining()) {
-        await stop(db,signal.aborted || !remaining()?'budget':failed?'unconfirmed':'stale')
-        return
-      }
-      const decision=await combine(values,db)
-      const events=[...jobs.map(job=>taskEvent(job.operation)),...decision.events??[]]
-      signal.throwIfAborted()
-      await persistStep(db,turn,step,remaining(),{...decision,batchSize:jobs.length,
-        template:jobs[0].template,events})
-      return {events,answer:decision.answer}
-    }).catch(async error=>{
-      // 事务异常只核对原登记。响应丢失但已落库时，不再触碰新断点。
-      await store.transaction(binding,async db=>{
-        const pending=await db.query(`SELECT step_no FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2
-          AND step_no BETWEEN $3 AND $4 AND status_code=10 FOR UPDATE`,[employee,eventKey,step,step+jobs.length-1])
-        if(pending.rowCount===jobs.length) {
-          await settle(db)
-          await stop(db,'unconfirmed')
+      replies[i]={result,elapsed:performance.now()-now}
+      return store.transaction(binding,async db=>{
+        await lock(db)
+        await settle(db,i)
+        const authorized=await current(db)
+        if(authorized && !signal.aborted && !result.failure && (job.branch || jobs.length>1 && typeof result.value==='string')) {
+          const hash=fingerprint(step+i,job.template,job.branch??String(job.operation))
+          await saveBranch(db,turn,step+i,hash,result.value)
         }
+        if(jobs.length>1) {
+          const pending=await db.query(`SELECT 1 FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2
+            AND step_no BETWEEN $3 AND $4 AND status_code=10`,[employee,eventKey,step,step+jobs.length-1])
+          if(pending.rowCount) return
+        }
+        return finish(db,authorized)
       })
-      throw error
     })
+    const error=settled.find(item=>item.status==='rejected')
+    if(error) {
+      // 即使一条保存事务失败也要等待其他分支归还；只结算原批仍待核实的步骤。已推进时不能覆盖新断点。
+      await store.transaction(binding,async db=>{
+        await lock(db)
+        const {rows}=await db.query(`SELECT step_no FROM app.chat_usage WHERE employee_id=$1 AND event_key=$2
+          AND step_no BETWEEN $3 AND $4 AND status_code=10 FOR UPDATE`,[employee,eventKey,step,step+jobs.length-1])
+        if(!rows.length) return
+        for(const row of rows) await settle(db,row.step_no-step)
+        await settleRunStop(db,turn,rows[0].step_no,signal,'unconfirmed')
+      })
+      throw error.reason
+    }
+    const [saved]=settled.flatMap(item=>item.status==='fulfilled' && item.value?[item.value]:[])
     if(!saved) {
       for(const job of jobs) progress?.(taskEvent(job.operation,30))
       signal.throwIfAborted()
@@ -156,5 +199,5 @@ export function teamRuntime({store,turn,key,request,signal,remaining,progress}:T
     })
     return message
   }
-  return {batch,decline}
+  return {batch,decline,restore}
 }

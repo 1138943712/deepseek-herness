@@ -33,6 +33,9 @@ import type { MessageKey } from '../../packages/contracts/image.ts'
 export interface Turn extends EventKey {
   text: string; binding: Binding; refs: Reference[]; omitHistory: boolean; source?: MessageKey; selected?: string; additional?:string[]; aspectRatio?:import('../../packages/contracts/image-options.ts').AspectRatio
   lease?:AgentLease
+  anchor?:string|null
+  project?:{brief:string;parentId?:string;draft?:string;restore?:string;blocked?:boolean}
+  styles?:string[]
   resumed?:boolean
   scope?: Scope
   previousEventKey?: string

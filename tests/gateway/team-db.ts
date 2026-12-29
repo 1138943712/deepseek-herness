@@ -256,6 +256,155 @@ async function assignments(a:Account,b:Account) {
   console.info('PASS 2 至 5 项动态分工，同号双账号隔离，乱序返回、分波限流、断点重启、异常分支及预算拒绝')
 }
 
+// 第一条分支返回时故意让另一条还在网络中，证明已独立结算、加密且对另一账号不可见。
+async function workflows(a:Account,b:Account) {
+  const question='请自主拆解春游策划方案，先选场地，再据此拟定流程，写出松风书社全名。'
+  const limits={sessionId:randomUUID(),maxSteps:8}
+  const constraints=briefConstraints(question)
+  const branchState=({store,binding}:Account,eventKey:string)=>store.transaction(binding,async db=>{
+    const {rows}=await db.query(`SELECT step_no,position(convert_to('场地甲','UTF8') in ciphertext)=0 AS sealed
+      FROM app.agent_branch WHERE event_key=$1 ORDER BY step_no`,[eventKey])
+    return rows.map(row=>[row.step_no,row.sealed])
+  })
+  const plan={groups:[[1,2],[3,4]],after:[[],[]]}
+  const answer='松风书社春游。选择临湖步道，签到后沿步道参观。'
+  for(const mode of ['dynamic','automatic','restart','dependent','repair','twice','changed','lost','defer',
+    'cycle','redo','redoRestart','feedback','feedbackExhausted','partial','low','invalid']) {
+    const job=await setup(a,question,mode!=='automatic',
+      {...limits,eventId:randomUUID(),maxSteps:mode==='low'?4:8})
+    const requests:Record<string,unknown>[]=[]
+    const attempts=[0,0,0]
+    let reviews=0,edits=0
+    const request:typeof fetch=async(_,init)=>{
+      const body=JSON.parse(String(init?.body))
+      assert.equal(body.tools,undefined)
+      const data=JSON.parse(body.messages[1].content)
+      requests.push(data)
+      if(requests.length===1) {
+        assert.deepEqual(data,{numbered:constraints.clauses.map((clause,i)=>[i+1,clause]),limit:4})
+        if(mode==='invalid') return envelope({...plan,after:[[2],[1]]})
+        return envelope(mode==='dependent'?{...plan,after:[[],[1]]}:plan)
+      }
+      if(data.id) {
+        const id=data.id
+        attempts[id]++
+        if(id===1) {
+          assert.equal(data.question,constraints.clauses.slice(0,2).join('\n'))
+          assert.deepEqual(data.inputs,[])
+          if(mode==='cycle') return envelope({needs:2})
+          return reply('场地甲')
+        }
+        assert.equal(data.question,constraints.clauses.slice(2).join('\n'))
+        if(mode==='partial') {
+          for(let n=0;n<150;n++) {
+            if((await branchState(a,job.eventKey)).length) break
+            await setImmediate()
+          }
+          assert.deepEqual(await branchState(a,job.eventKey),[[2,true]])
+          assert.deepEqual(await branchState(b,job.eventKey),[])
+          assert.deepEqual(await job.usage(),[[34,20],[26,20],[26,10]])
+        }
+        if(mode==='lost') throw Error('模拟断线')
+        if(mode==='twice' || attempts[2]===1 && ['repair','changed'].includes(mode))
+          return envelope({other:'格式错'})
+        if((mode==='defer' || mode==='cycle') && attempts[2]===1) return envelope({needs:1})
+        if(mode==='dependent' || mode==='defer') assert.deepEqual(data.inputs,[{id:1,draft:'场地甲'}])
+        else assert.deepEqual(data.inputs,[])
+        return reply(attempts[2]===1?'草稿乙':'纠正稿乙')
+      }
+      if(data.parts) {
+        edits++
+        assert.deepEqual(data.parts,['场地甲',attempts[2]===1?'草稿乙':'纠正稿乙'])
+        if(mode==='feedbackExhausted' || mode==='feedback' && edits===1) return reply('未保留用户指定专名')
+        if(mode==='feedback' && edits===2) assert.match(body.messages[0].content,/指定名称/u)
+        return reply(answer)
+      }
+      assert.ok(data.numbered && data.draft)
+      reviews++
+      return mode.startsWith('redo') && reviews===1?envelope({redo:[3]}):checked('pass',constraints.clauses.length)
+    }
+    const worker=job.worker(request)
+    if(['twice','lost','cycle','invalid'].includes(mode)) {
+      await assert.rejects(worker.run(job.turn))
+      await job.worker(request).tick()
+      assert.equal(requests.length,mode==='invalid'?1:mode==='twice'?4:3)
+      assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+      assert.deepEqual(await branchState(a,job.eventKey),[])
+      continue
+    }
+    if(mode==='low') {
+      assert.match(await worker.run(job.turn),/上限/u)
+      assert.equal(requests.length,0)
+    } else {
+      if(['restart','repair','changed','redoRestart'].includes(mode)) {
+        const code=mode==='restart'?310:mode==='redoRestart'?100:110
+        await assert.rejects(worker.run(job.turn,event=>{
+          if(event.kindCode===50 && event.operationCode===code && event.phaseCode===20) throw Error('模拟独立断点重启')
+        }),/独立断点/u)
+        if(mode==='changed') job.input.text='被改写的任务'
+        if(mode==='repair') {
+          assert.deepEqual(await branchState(a,job.eventKey),[[2,true]])
+          assert.deepEqual(await job.usage(),[[34,20],[26,20],[26,30]])
+        }
+        await job.expire()
+        await Promise.all([job.worker(request).tick(),job.worker(request).tick()])
+        if(mode==='changed') {
+          assert.equal(requests.length,3)
+          assert.equal((await job.read())?.statusCode,RecoveryStatus.Stopped)
+          assert.deepEqual(await branchState(a,job.eventKey),[])
+          continue
+        }
+      } else await worker.run(job.turn)
+      const receipt=await job.read()
+      const shown=receipt?.progress.flatMap(e=>e.kindCode===50 && e.operationCode===370?[[e.groupNo,e.after]]:[])
+      assert.deepEqual(shown,mode==='defer'?[[1,[]],[2,[]],[2,[1]]]:[[1,[]],[2,mode==='dependent'?[1]:[]]])
+      if(mode==='feedbackExhausted') assert.match(receipt?.reply??'',/隐藏/u)
+      else assert.equal(receipt?.reply,answer,mode)
+      assert.equal(attempts[1],1)
+      assert.equal(attempts[2],['defer','repair','redo','redoRestart'].includes(mode)?2:1)
+      assert.equal(reviews,mode.startsWith('redo') || mode.startsWith('feedback')?2:1)
+      assert.equal(edits,reviews)
+      assert.equal(requests.length,2+attempts[2]+edits+reviews)
+      assert.equal((await job.usage()).length,requests.length)
+      assert.equal((await job.usage()).filter(row=>row[1]===30).length,mode==='repair'?1:0)
+      assert.equal(await b.store.transaction(b.binding,db=>readReceipt(db,b.binding,job.marker)),undefined)
+      assert.deepEqual(await branchState(a,job.eventKey),[])
+    }
+    assert.ok(await a.store.transaction(a.binding,db=>closeRun(db,a.binding,job.marker,RunStage.Delivered)))
+  }
+  // 五项显式分工仅剩一次修正机会。纠正失败项后再开第二波，不能把第 4、5 项混进纠错请求。
+  const numbered='并行分工：松风书社\n1. 邀约\n2. 场地\n3. 流程\n4. 风险\n5. 应急'
+  const tasks=['邀约','场地','流程','风险','应急']
+  const assigned=await setup(a,numbered)
+  const sent:string[]=[]
+  const mock:typeof fetch=async(_,init)=>{
+    const body=JSON.parse(String(init?.body))
+    const data=JSON.parse(body.messages[1].content)
+    if(data.draft) return checked('pass',briefConstraints(numbered).clauses.length)
+    if(data.parts) {
+      assert.deepEqual(data.parts,tasks)
+      return reply(answer)
+    }
+    const item=data.question.split('\n')[1]
+    sent.push(item)
+    if(item==='场地' && sent.length===2) return envelope({wrong:'格式'})
+    if(item==='场地') assert.match(body.messages[0].content,/上次返回格式/u)
+    return reply(item)
+  }
+  await assert.rejects(assigned.worker(mock).run(assigned.turn,event=>{
+    if(event.kindCode===50 && event.operationCode===110) throw Error('模拟纠错前重启')
+  }),/纠错前/u)
+  assert.deepEqual(await branchState(a,assigned.eventKey),[[1,true],[3,true]])
+  assert.deepEqual(sent,tasks.slice(0,3))
+  await assigned.expire()
+  await assigned.worker(mock).tick()
+  assert.deepEqual(sent,['邀约','场地','流程','场地','风险','应急'])
+  assert.deepEqual(await assigned.usage(),[[26,20],[26,30],[26,20],[26,20],[26,20],[26,20],[28,20],[30,20]])
+  assert.equal((await assigned.read())?.reply,answer)
+  assert.ok(await a.store.transaction(a.binding,db=>closeRun(db,a.binding,assigned.marker,RunStage.Delivered)))
+  console.info('PASS 规划、依赖变更、局部重做、实时密文、改写停发、终审反馈、双进程断点和分支回执丢失')
+}
+
 async function autonomous(owner:Account,other:Account) {
   for(const message of ['请帮我核对客户名单：合成甲、合成乙、合成甲，查重',
     '请帮我核对客户名单 合成甲、合成乙、合成甲，查重','员工甲12盒，员工乙7盒，查重','员工名单 合成甲 合成乙']) {
@@ -541,6 +690,7 @@ try {
   const [a,b]=await Promise.all(stores.map(account))
   await briefs(a,b)
   await assignments(a,b)
+  await workflows(a,b)
   await autonomous(b,a)
   await limitsAndIsolation(a,b)
   await numericDelivery(a,b)

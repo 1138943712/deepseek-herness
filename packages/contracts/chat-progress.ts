@@ -1,4 +1,4 @@
-import { fields } from './memory.ts'
+import { fields,positive } from './memory.ts'
 
 export const interruptedChat = '无法核实本轮对话结果，系统不会自动重发。'
 
@@ -19,7 +19,21 @@ export const taskLabels = {
   340:'【方案起草】分工 4',350:'【方案起草】分工 5',360:'【综合答复】按原序整合各项草稿',
 } as const
 export type TaskOperation=keyof typeof taskLabels
+// 规划消息只允许本轮的有界序号、依赖和预定义分类。模型返回的标题与任务内容不会出现在公开进度中。
+export const planTitles={
+  10:'方案设计',20:'场地与资源',30:'流程安排',40:'时间安排',50:'经费核算',
+  60:'风险应对',70:'文案撰写',80:'验收与复盘',
+} as const
+export interface PlanEvent {
+  kindCode:50
+  operationCode:370
+  phaseCode:20
+  groupNo:number
+  titleCode:keyof typeof planTitles
+  after:number[]
+}
 export type ChatProgress =
+  | PlanEvent
   | { kindCode:50; operationCode:TaskOperation; phaseCode:10|20|30 }
   | { kindCode: typeof ChatStep.List; count: number }
   | { kindCode: typeof ChatStep.Detail; index: 1 | 2; found: boolean }
@@ -28,6 +42,14 @@ export type ChatProgress =
 export interface ChatReply { reply: string; local: boolean }
 
 export function isChatProgress(event: unknown): event is ChatProgress {
+  if(fields(event,['kindCode','operationCode','phaseCode','groupNo','titleCode','after'])) {
+    const {kindCode,operationCode,phaseCode,groupNo,titleCode,after}=event
+    if(kindCode!==50 || operationCode!==370 || phaseCode!==20 || !positive(groupNo) || groupNo>5 ||
+      !positive(titleCode) || !Object.hasOwn(planTitles,titleCode) ||
+      !Array.isArray(after) || after.length>4 || new Set(after).size!==after.length) return false
+    for(const id of after) if(!positive(id) || id>5 || id===groupNo) return false
+    return true
+  }
   if(fields(event,['kindCode','operationCode','phaseCode'])) return event.kindCode===ChatStep.Task &&
     typeof event.operationCode==='number' && Object.hasOwn(taskLabels,event.operationCode) &&
     (event.phaseCode===10 || event.phaseCode===20 || event.phaseCode===30)
@@ -44,6 +66,9 @@ export function isChatProgress(event: unknown): event is ChatProgress {
 
 /** 仅呈现固定操作、本轮序号和数量，消息记录中不展示工具内部编号与偏好原文。 */
 export function progressText(event: ChatProgress): string {
+  if(event.kindCode===ChatStep.Task && event.operationCode===370)
+    return '【协作调度】分工 '+event.groupNo+' · '+planTitles[event.titleCode]+' · '+
+      (event.after.length?'依赖分工 '+event.after.join('、'):'可独立执行')
   if(event.kindCode===ChatStep.Task) return taskLabels[event.operationCode]+' · '+
     (event.phaseCode===10?'进行中':event.phaseCode===20?'已完成':'已停止')
   if (event.kindCode === ChatStep.List) return '查询生图记录 · 找到 ' + event.count + ' 条'
