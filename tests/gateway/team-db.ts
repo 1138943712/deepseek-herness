@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
 import { readWork } from '../../apps/gateway/work-records.ts'
+import { pausedChat } from '../../packages/contracts/run-control.ts'
 import { controlRun,runCursorSql } from '../../apps/gateway/run-control.ts'
 import { closeRun,createRun,dispatch,readReceipt,recoveryWorker } from '../../apps/gateway/agent-recovery.ts'
 import { chatService,registerUsage,type Turn } from '../../apps/gateway/chat-service.ts'
@@ -1061,8 +1062,43 @@ async function budgetTests(a:Account,b:Account) {
   const stop='本次请求超出单任务或当日文字预算，已停止。未发出本批请求。'
   const exercise=async(owner:Account)=>{
     let calls=0,active=0,peak=0
-    const first=await setup(owner,'给松林书社制定读书会方案和风险应对')
-    const second=await setup(owner,'给半夏书社制定读书会方案和风险应对')
+    const {store,binding}=owner
+    const topics=['松林书社','半夏书社'].map(name=>({name,text:'给'+name+'制定读书会方案和风险应对',
+      sessionId:'budget-'+name,eventId:'test-'+name,maxSteps:8}))
+    if(process.argv.includes('--raised') || process.argv.includes('--changed')) {
+      const {rows}=await store.transaction(binding,db=>db.query('SELECT '+runCursorSql+
+        ' AS id,event_key,marker FROM app.agent_run r WHERE stage_code=10'))
+      assert.equal(rows.length,1)
+      const {id,marker,event_key}=rows[0]
+      const topic=topics.find(t=>digest('chat',t.sessionId,t.eventId)===event_key)!
+      assert.ok(topic)
+      const go=()=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:4,actionCode:20}))
+      if(process.argv.includes('--changed')) {
+        await assert.rejects(go())
+        return
+      }
+      await go()
+      const input={text:'多智能体协作：'+topic.text,sessionId:topic.sessionId,eventId:topic.eventId}
+      const answer=topic.name+'读书会安排签到及交流，遇雨改在室内举行。'
+      const service=chatService(store,'synthetic-only',imageApi(store,()=>assert.fail('禁止生图')),async(_,init)=>{
+        const arg=JSON.parse(JSON.parse(String(init?.body)).messages[1].content)
+        if(++calls===1) {
+          assert.match(JSON.stringify(arg),/合成策划/u)
+          assert.match(JSON.stringify(arg),/合成风险/u)
+          return reply(answer)
+        }
+        return envelope({decision:'pass',...Object.fromEntries(arg.numbered.map(([i]:[number])=>['c'+i,'ok'])),answer:''})
+      })
+      const worker=recoveryWorker(store,service.respond,async m=>m===marker?input:null)
+      worker.close()
+      await worker.tick()
+      assert.equal(calls,2)
+      assert.equal((await store.transaction(binding,db=>readReceipt(db,binding,marker)))?.reply,answer)
+      assert.ok(await store.transaction(binding,db=>closeRun(db,binding,marker,RunStage.Delivered)))
+      return
+    }
+    const first=await setup(owner,topics[0].text,true,zero?undefined:topics[0])
+    const second=await setup(owner,topics[1].text,true,zero?undefined:topics[1])
     const request:typeof fetch=async()=>{
       peak=Math.max(peak,++active)
       calls++
@@ -1071,7 +1107,22 @@ async function budgetTests(a:Account,b:Account) {
       return reply(calls===1?'合成策划':'合成风险')
     }
     await Promise.all([first,second].map(async job=>{
-      assert.equal(await job.worker(request).run(job.turn),stop)
+      const outcome=await job.worker(request).run(job.turn)
+      if(outcome===pausedChat) {
+        assert.equal(zero,false)
+        const id=await store.transaction(binding,async db=>(await db.query('SELECT '+runCursorSql+
+          ' AS id FROM app.agent_run r WHERE marker=$1 AND stage_code=10',[job.marker])).rows[0].id)
+        await job.worker(request).tick()
+        const go=()=>store.transaction(binding,db=>controlRun(db,binding,randomUUID(),{id,versionNo:2,actionCode:20}))
+        await go()
+        await assert.rejects(go())
+        await job.worker(request).tick()
+        const receipt=await job.read()
+        assert.equal(receipt?.progress.filter(e=>e.kindCode===50 && e.operationCode===500).length,2)
+        assert.equal((await job.usage()).length,2)
+        return
+      }
+      assert.equal(outcome,stop)
       assert.equal((await job.read())?.reply,stop)
       await job.worker(request).tick()
       assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,job.marker,RunStage.Delivered)))
@@ -1086,6 +1137,8 @@ async function budgetTests(a:Account,b:Account) {
     assert.ok(await owner.store.transaction(owner.binding,db=>closeRun(db,owner.binding,ordinary.marker,RunStage.Delivered)))
   }
   await Promise.all([exercise(a),exercise(b)])
+  if(process.argv.includes('--raised')) return console.log('PASS 管理员调额后只续做合稿和终审，双账号成功分支不重复')
+  if(process.argv.includes('--changed')) return console.log('PASS 额度暂停后执行策略改变则拒绝继续')
   console.log('PASS 两员工各两任务竞争、整批预占、并发一、无重发、普通聊天拒绝，单任务零额度',zero)
 }
 
@@ -1112,7 +1165,11 @@ try {
     await store.transaction(binding,async db=>{
       const {rows:[row]}=await db.query(`SELECT NOT EXISTS (SELECT 1 FROM app.image_task)
         AND NOT EXISTS(SELECT 1 FROM app.chat_usage WHERE status_code=10)
-        AND NOT EXISTS(SELECT 1 FROM app.agent_run WHERE stage_code IN (10,20,30)) AS done`)
+        AND NOT EXISTS(SELECT 1 FROM app.agent_run WHERE stage_code IN (20,30))
+        AND (SELECT count(*) FROM app.agent_run WHERE stage_code=10)=$1
+        AND (SELECT count(*) FROM app.agent_run WHERE stage_code=10 AND lease_until=recover_until AND
+          progress->-2->>'operationCode'='500' AND progress->-1->>'operationCode'='400')=$1 AS done`,
+          [process.argv.includes('--agent-budget') && !process.argv.includes('--raised')?1:0])
       assert.ok(row.done)
     })
 } finally { await Promise.all(stores.map(store=>store.close())) }

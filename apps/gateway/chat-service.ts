@@ -8,7 +8,7 @@ import { runWriting } from './team-writing.ts'
 import { teamInstruction } from './team-instruction.ts'
 import { runTask } from './task-agent.ts'
 import { recordAgentStep } from './agent-settings-runtime.ts'
-import { UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, settleRunStop, type AgentLease } from './agent-recovery.ts'
+import { RunPaused,waitAtCheckpoint,UnverifiedTask, policyCurrent, activeRevision, closeRun, dispatch, persistStep, settleRunStop, type AgentLease } from './agent-recovery.ts'
 import { RunStage } from '../../packages/contracts/agent-recovery.ts'
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
@@ -155,10 +155,22 @@ export function chatService(store: Store, key: string, images: ImageApi, request
     try {
       return await respondUnchecked(turn,client,progress)
     } catch(error) {
-      // 预占事务已整体回滚，写入独立终态。不能让恢复进程把额度拒绝当作临时网络错误。
+      // 预占事务已整体回滚。仅保留已有进度的任务，额度不足时不自动重发。
       if(!turn.lease || !turn.policy || turn.recoveryVersion!==3 || !error || typeof error!=='object' ||
         !('code' in error) || error.code!=='P7B01') throw error
       const remaining=()=>Math.max(0,Math.floor(deadline-performance.now()))
+      if(turn.lease.step>1 && remaining()>0) {
+        client.throwIfAborted()
+        await turn.verifySource?.()
+        const events=await store.transaction(turn.binding,async db=>{
+          await memoryStore(db,turn.binding.employeeId,randomUUID()).lock()
+          const paused=await waitAtCheckpoint(db,turn,500,remaining())
+          await recordAgentStep(db,turn.eventKey,turn.lease!.step,'budget')
+          return paused
+        })
+        for(const event of events) progress?.(event)
+        throw new RunPaused()
+      }
       const runtime=teamRuntime({store,turn,key,request,signal:client,remaining,progress})
       return runtime.decline('本次请求超出单任务或当日文字预算，已停止。未发出本批请求。','budget')
     }

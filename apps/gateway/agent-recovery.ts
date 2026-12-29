@@ -1,4 +1,5 @@
-import { allocateSteps } from './task-limits.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { cappedPolicy,allocateSteps } from './task-limits.ts'
 import { isAttempts,positions,type Attempt } from './team-attempts.ts'
 import { missingInputs,withInputs } from './agent-clarify.ts'
 import { isAmendment,pausedChat,pauseRequested,validInputs,type Clarification } from '../../packages/contracts/run-control.ts'
@@ -154,6 +155,21 @@ export async function policyCurrent(db:PoolClient,turn:Turn) {
 }
 
 type ControlSource=Pick<Row,'event_key'|'memory_revision'|'step_no'|'checkpoint'>
+// 只允许本人主动继续没有外部来源、记忆引用和项目依赖的文字分工。不能借调额改变工具或执行策略。
+export async function budgetCheckpoint(db:PoolClient,binding:Binding,row:ControlSource & {config_version:number},current:AgentPolicy) {
+  const cipher=context(binding,row.event_key,row.memory_revision,row.step_no)
+  const data=cipher.open(row.checkpoint)
+  if(row.step_no<=1 || !isData(data) || data.recoveryVersion!==3 || !data.policy || data.policy.configVersion!==row.config_version ||
+    data.anchor!==undefined || data.sources?.length || data.refs.length || data.prior || data.requiresPrior ||
+    !record(data.checkpoint) || !record(data.checkpoint.index) ||
+    !(data.checkpoint.flow===1 || data.checkpoint.first===26 || data.checkpoint.first===29)) throw new UnverifiedTask()
+  const {rows:[result]}=await db.query('SELECT app.agent_run_limits() AS limits')
+  const latest=cappedPolicy(current,result.limits,'team')
+  const policy={...data.policy,configVersion:current.configVersion}
+  if(!isDeepStrictEqual(latest,policy)) throw new UnverifiedTask()
+  return cipher.seal({...data,policy})
+}
+
 export function addInputs(binding:Binding,row:ControlSource,answer:Clarification) {
   const cipher=context(binding,row.event_key,row.memory_revision,row.step_no)
   const data=cipher.open(row.checkpoint)

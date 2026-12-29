@@ -4,7 +4,7 @@ import { isChatProgress,type ChatProgress } from '../../packages/contracts/chat-
 import { RunStage as Stage } from '../../packages/contracts/agent-recovery.ts'
 import { controlActions as Action,controlStates as State,pauseRequested,validInputs,
   type ControlCommand,type RunMonitor } from '../../packages/contracts/run-control.ts'
-import { activeRevision,addInputs,amendCheckpoint,closeRun } from './agent-recovery.ts'
+import { activeRevision,addInputs,budgetCheckpoint,amendCheckpoint,closeRun } from './agent-recovery.ts'
 import { readAgentPolicy } from './agent-settings-runtime.ts'
 import { memoryStore } from './memory-store.ts'
 import { Rejected,type Binding } from './store.ts'
@@ -73,9 +73,17 @@ export async function controlRun(db:PoolClient,binding:Binding,requestId:string,
     const pausing=actionCode===Action.Pause
     if(pausing ? !control.canPause : actionCode!==Action.Continue || control.stateCode!==State.Paused ||
       amendment!==undefined && !control.canAmend) throw new Rejected(Reason.StaleVersion)
-    if(!pausing && (await activeRevision(db,binding.employeeId)!==row.memory_revision ||
-        (await readAgentPolicy(db)).configVersion!==row.config_version)) throw new Rejected(Reason.StaleVersion)
-    let updated:Buffer|null=null
+    let updated:Buffer|null=null,version=row.config_version
+    if(!pausing) {
+      if(await activeRevision(db,binding.employeeId)!==row.memory_revision) throw new Rejected(Reason.StaleVersion)
+      const current=await readAgentPolicy(db)
+      if(current.configVersion!==row.config_version) {
+        if(control.waitCode!==500) throw new Rejected(Reason.StaleVersion)
+        try {updated=await budgetCheckpoint(db,binding,row,current)}
+        catch {throw new Rejected(Reason.StaleVersion)}
+        version=current.configVersion
+      }
+    }
     if(control.waitCode && control.waitCode!==500) {
       if(!validInputs(command.answer,control.waitCode) || amendment!==undefined) throw new Rejected(Reason.InvalidField)
       try {updated=addInputs(binding,row,command.answer)}
@@ -88,12 +96,12 @@ export async function controlRun(db:PoolClient,binding:Binding,requestId:string,
     const event:ChatProgress={kindCode:50,operationCode:pausing?400:amendment?420:410,phaseCode:20}
     // 待执行时立即撤销旧执行权，防止继续时旧进程与新领取者并发。已登记时不碰租约和执行权。
     const result=await db.query(`UPDATE app.agent_run SET progress=progress || $4::jsonb,
-      checkpoint=coalesce($5::bytea,checkpoint),changed_at=clock_timestamp(),
+      checkpoint=coalesce($5::bytea,checkpoint),config_version=$8,changed_at=clock_timestamp(),
       execution_id=CASE WHEN stage_code=10 THEN gen_random_uuid() ELSE execution_id END,
       lease_until=CASE WHEN stage_code=20 THEN lease_until WHEN $6::boolean THEN recover_until ELSE clock_timestamp() END
       WHERE employee_id=$1 AND auth_version=$2 AND event_key=$3 AND stage_code=$7 AND recover_until>clock_timestamp()
         AND (stage_code=10 OR lease_until>clock_timestamp())`,
-      [...ids,JSON.stringify([event]),updated,pausing,row.stage_code])
+      [...ids,JSON.stringify([event]),updated,pausing,row.stage_code,version])
     if(result.rowCount!==1) throw new Rejected(Reason.StaleVersion)
   }
   await db.query('SELECT app.audit($1,$2,$3,$4,NULL)',[requestId,AuditAction.Reconcile,AuditOutcome.Success,row.marker])

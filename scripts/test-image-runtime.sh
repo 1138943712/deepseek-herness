@@ -71,6 +71,12 @@ if [ "${1:-}" = "--agent-budget" ]; then
   docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
     -c "SET ROLE pilot_agent_admin; SELECT app.agent_budget_save(gen_random_uuid(),2,0,NULL,1)"
   execute_tests "$1" --zero
+  docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
+    -c "SET ROLE pilot_agent_admin; SELECT app.agent_limits_save(gen_random_uuid(),3,3,6,12,7,32)"
+  execute_tests "$1" --changed
+  docker exec "$cluster" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d pilot \
+    -c "SET ROLE pilot_agent_admin; SELECT app.agent_limits_save(gen_random_uuid(),4,3,6,12,20,32); SELECT app.agent_budget_save(gen_random_uuid(),5,NULL,3,1)"
+  execute_tests "$1" --raised
   exit 0
 fi
 if [ "${1:-}" = "--agent-six" ] || [ "${1:-}" = "--agent-control" ]; then
