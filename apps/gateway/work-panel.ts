@@ -3,6 +3,7 @@ import { runStageRegistry } from '../../packages/contracts/agent-recovery.ts'
 import { lessonOptions, lessonStatusRegistry, type Work, type Lesson, type WorkPage } from '../../packages/contracts/work-records.ts'
 import { planTitles,taskLabels } from '../../packages/contracts/chat-progress.ts'
 import type { RunSummary,Timeline } from '../../packages/contracts/work-center.ts'
+import type { ProjectPanel } from './work-project-panel.ts'
 import type { RunControl } from '../../packages/contracts/run-control.ts'
 
 export const workPanelStyle=`
@@ -44,7 +45,7 @@ export const workPanelStyle=`
 export const workButton=`<button id="workOpen" type="button" aria-haspopup="dialog" aria-controls="workPanel"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M7 10l2 2 3-4m2 2h3M7 16h10"/></svg>任务中心</button>`
 export const workMarkup=`<dialog id="workPanel" aria-labelledby="workHeading">
 <section><div class="row"><h2 id="workHeading">任务中心</h2><button id="workRefresh">刷新</button><button id="workClose" class="quiet" aria-label="关闭任务中心">×</button></div>
-<nav aria-label="个人任务"><button data-view="runs">执行记录</button><button data-view="versions">方案版本</button><button data-view="lessons">写作经验</button></nav>
+<nav aria-label="个人任务"><button data-view="runs">执行记录</button><button data-view="projects">项目中心</button><button data-view="versions">方案版本</button><button data-view="lessons">写作经验</button></nav>
 <p role="status" id="workNotice"></p></section><main id="workContent"></main></dialog>`
 
 export const workLabels={
@@ -54,7 +55,8 @@ export const workLabels={
   reasons:deliveryReasonLabels,steps:agentStepLabels,lessons:lessonStatusRegistry.labels as Record<number,string>,options:lessonOptions,
 }
 type Request=(path:string,init?:RequestInit)=>Promise<unknown>
-export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(text:string)=>Promise<void>) {
+export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(text:string)=>Promise<void>,
+  projects:ProjectPanel,fileSummary:()=>string|undefined) {
   const panel=document.getElementById('workPanel') as HTMLDialogElement
   const content=document.getElementById('workContent')!
   const notice=document.getElementById('workNotice')!
@@ -130,6 +132,7 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     const head=el('div','','row')
     head.append(button('返回版本列表',()=>active==='versions'?void show():change('versions')),el('span','版本 '+work.versionNo,'tag'),el('small',date(work.createdAt)))
     if(work.parentId) head.append(button('查看来源版本',()=>void show(work.parentId!)))
+    head.append(button('打开所属项目',()=>{active='projects';void show(undefined,false,work)}))
     const actions=el('div','','actions')
     const current=epoch
     actions.append(button('复制成稿',()=>void copy(work.answer).then(()=>{
@@ -167,7 +170,7 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     }
   }
   function renderVersions(data:WorkPage) {
-    content.append(el('p','方案与聊天分开保存，删除聊天后仍需在此删除项目。同一会话中，紧接上一份成稿可说“预算改为450元，其他不变”或“恢复到第1版”。跨会话时请打开目标成稿，复制续作指令。','tip'))
+    content.append(el('p','方案与聊天分开保存，删除聊天后仍需在此删除项目。同一会话中，紧接上一份成稿可说“预算改为450元，其他不变”或“恢复到第1版”。跨会话时可在项目中心选择版本，直接填入续作草稿。','tip'))
     if(!data.total) content.append(el('p','暂无版本。通过校验并交付的文字方案会保存在这里。','tip'))
     for(const row of data.list) {
       const card=el('article')
@@ -327,7 +330,7 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     if(data.nextCursor) bar.append(button('下一页',()=>{cursors.push(data.nextCursor!);void show()}))
     content.append(bar)
   }
-  async function show(id?:string,quiet=false) {
+  async function show(id?:string,quiet=false,target?:Work) {
     if(writing || !panel.open) return
     window.clearTimeout(timer)
     const current=++epoch
@@ -343,6 +346,11 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
     const path=id?'versions/'+encodeURIComponent(id):active==='versions'?'versions?pageNum='+page:
       active==='runs'?'runs?monitor=1'+(cursor?'&cursor='+encodeURIComponent(cursor):''):active
     try {
+      if(active==='projects' && !id) {
+        await projects({request,labels,signal:cancel.signal,content,notice,panel,fileSummary,el,button,date,
+          target,detail:id=>void show(id),reset})
+        return
+      }
       const data=await request(endpoint+path,{signal:cancel.signal})
       if(current!==epoch || !panel.open) return
       if(quiet && (content.matches(':focus-within') || content.querySelector('details[open]'))) {
@@ -374,5 +382,6 @@ export function mountWorkPanel(request:Request,labels:typeof workLabels,copy:(te
   document.getElementById('workClose')!.onclick=reset
   panel.oncancel=clear
   document.getElementById('workOpen')!.onclick=()=>{panel.showModal();change('runs')}
+  document.getElementById('projectOpen')!.onclick=()=>{panel.showModal();change('projects')}
   return {reset}
 }
