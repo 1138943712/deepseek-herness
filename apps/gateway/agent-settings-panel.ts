@@ -11,6 +11,7 @@ import {
   isAgentCosts, isAgentDeliveries, isAgentOverview, isAgentPolicy, type AgentPolicy,
 } from '../../packages/contracts/agent-settings.ts'
 import { Reason } from '../../packages/contracts/enums.ts'
+import { qualityBoard } from './agent-quality-board.ts'
 import { dashboardElements, renderDashboard, renderCosts, renderDeliveries } from './agent-settings-dashboard.ts'
 
 type NumericField=Exclude<keyof AgentPolicy,'configVersion'|'tools'|'memoryEnabled'>
@@ -86,6 +87,15 @@ td:first-child,th:first-child{text-align:left}
 :is(#cost-dashboard,#delivery-dashboard) :is(th,td):first-child{position:sticky;left:0;background:white;box-shadow:1px 0 var(--line)}
 #cost-dashboard button+button{margin-left:6px}
 #cost-dashboard button[aria-pressed=true]{color:var(--blue);border-color:var(--blue);background:#f1f4ff}
+#quality button{border:0;padding:2px 5px;background:transparent;color:var(--blue);font-weight:550}
+#quality button:hover,#quality button[aria-pressed=true]{background:#e3ecff}
+#quality :is(th,td):first-child{position:sticky;left:0;z-index:1;background:white;box-shadow:1px 0 var(--line)}
+#quality tr:last-child td{font-weight:600;background:#f4f7fc}
+#quality meter{width:56px;height:12px;margin-left:8px;vertical-align:middle}
+#quality meter::-webkit-meter-optimum-value{background:var(--blue)}
+#quality summary{color:var(--blue);font-size:13px;cursor:pointer;width:fit-content;margin:6px 0}
+#quality-cost{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;margin-bottom:12px}
+#quality-cost strong{font-size:17px;overflow-wrap:anywhere}
 footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #17295008;border-radius:0 0 14px 14px}
 #feedback{flex:1}
 #feedback[data-mode=error],#validation{color:#ac2631}
@@ -175,13 +185,14 @@ footer{position:sticky;bottom:0;background:white;box-shadow:0 -4px 12px #1729500
   </form>
 </main>
 <script>(${mountAdmin.toString()})(${JSON.stringify(params)},${isAgentPolicy.toString()},${isAgentOverview.toString()},
-  ${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()},
+  (${qualityBoard.toString()})(),${renderDashboard.toString()},${isAgentCosts.toString()},${renderCosts.toString()},${dashboardElements.toString()},
   ${isAgentDeliveries.toString()},${renderDeliveries.toString()},${mountConnectors.toString()},${isConnectorList.toString()},${mountBudget.toString()},${isAgentBudget.toString()},${mountLimits.toString()},${isAgentLimits.toString()})</script>
 </body></html>`
 }
 
 function mountAdmin(
-  config:typeof params,valid:typeof isAgentPolicy,validOverview:typeof isAgentOverview,render:typeof renderDashboard,
+  config:typeof params,valid:typeof isAgentPolicy,validOverview:typeof isAgentOverview,
+  quality:ReturnType<typeof qualityBoard>,render:typeof renderDashboard,
   validCosts:typeof isAgentCosts,renderFees:typeof renderCosts,create:typeof dashboardElements,
   validDeliveries:typeof isAgentDeliveries,renderResults:typeof renderDeliveries,
   mount:typeof mountConnectors,validList:typeof isConnectorList,
@@ -216,7 +227,7 @@ function mountAdmin(
   })
   const deliveries=summary('delivery',config.deliveries,'交付数据','近 24 小时暂无文字协作。',(root,data)=>{
     if (!validDeliveries(data,config.outcomes)) throw Error()
-    if (data.groups.length) renderResults(root,data,config.outcomes,config.outcomeLabels,config.reasons,create)
+    if (data.groups.length) renderResults(root,data,config.outcomes,config.outcomeLabels,config.reasons,create,quality)
     return data.groups.length
   })
   const channel = new BroadcastChannel('dsh-portal')
@@ -296,7 +307,7 @@ function mountAdmin(
     try {
       const data=await request(config.overview)
       if (!validOverview(data)) throw Error()
-      render(dashboard,data,config.steps,config.labels,config.tools,create)
+      render(dashboard,data,config.steps,config.labels,config.tools,create,quality)
       loading.textContent=''
     } catch {
       if (!session.signal.aborted) {

@@ -1,3 +1,4 @@
+import type { qualityBoard } from './agent-quality-board.ts'
 import type { agentStepCodes, AgentDay, AgentCosts, AgentCostGroup, AgentDeliveries, AgentDeliveryGroup,
   deliveryOutcomeCodes } from '../../packages/contracts/agent-settings.ts'
 
@@ -23,6 +24,7 @@ export function dashboardElements(root:HTMLElement) {
       const tr=element('tr',body)
       for (const col of row) element('td',tr,col)
     }
+    return body
   }
   root.replaceChildren()
   const metrics=element('div',root)
@@ -51,8 +53,9 @@ export function dashboardElements(root:HTMLElement) {
 
 export function renderDashboard(
   root:HTMLElement,days:AgentDay[],steps:typeof agentStepCodes,labels:Record<number,string>,tools:Record<number,string>,
-  create:typeof dashboardElements,
+  create:typeof dashboardElements,quality:ReturnType<typeof qualityBoard>,
 ) {
+  const selected=root.querySelector('select')?.value
   const {number,element,table,metric}=create(root)
   const ratio=(n:number,total:number)=>total?(100*n/total).toFixed(1)+'%':'—'
   const duration=(ms:number|null)=>ms===null?'—':ms<1000?ms+' ms':(ms/1000).toFixed(1)+' 秒'
@@ -61,6 +64,35 @@ export function renderDashboard(
   metric('交付率',ratio(today.delivered,today.tasks),number(today.delivered)+' 已交付 · 平均 '+duration(today.avgMs))
   metric('模型步骤成功率',ratio(today.completed,today.steps),number(today.completed)+' 完成 / '+number(today.steps)+' 登记')
   metric('已知输入 / 输出',number(today.inputTokens)+' / '+number(today.outputTokens),'Token · '+number(today.unknownTokens)+' 步用量不全')
+  const board=element('div',root)
+  board.id='quality'
+  const stats=[...days.map(day=>quality.reviews([day],steps)),quality.reviews(days,steps)]
+  const grid=table(board,'每日运行质量',['上海日期','终审次数','直接通过','修正通过','澄清或拦截','接管后交付','工具完成次数'],
+    stats.map((row,i)=>[days[i]?.day??'七日合计',number(row.reviewed),number(row.pass)+' · '+row.passRate,
+      number(row.repair)+' · '+row.repairRate,number(row.clarify),
+      number(row.recovered)+' / '+number(row.resumed)+' · '+row.recoveryRate,number(row.tools)]))
+  const buttons:HTMLButtonElement[]=[]
+  for(const [index,stat] of stats.entries()) {
+    const row=grid.rows[index]
+    if(stat.reviewed) {
+      const meter=element('meter',row.cells[2])
+      meter.setAttribute('aria-hidden','true')
+      meter.value=Number(stat.pass)/Number(stat.reviewed)
+    }
+    if(days[index]) {
+      row.cells[0].replaceChildren()
+      const choose=element('button',row.cells[0],days[index].day)
+      choose.type='button'
+      choose.setAttribute('aria-controls','quality-detail')
+      choose.setAttribute('aria-label','查看 '+days[index].day+' 的步骤与异常')
+      buttons.push(choose)
+    }
+  }
+  element('p',board,'点击日期可查看当天步骤与异常。直接通过、修正通过和澄清或拦截按终审发生日统计，两项通过率均以当日终审次数为分母。')
+  const note=element('details',board)
+  element('summary',note,'统计口径')
+  element('p',note,'直接通过指终审记录为通过，之前可能有服务重试。修正通过包含校验改稿、重新规划及分工纠错。终审结果只反映运行流程，语义准确率需另行评测。')
+  element('p',note,'接管后交付按原消息日期分组，分母为曾经恢复接管的任务数。工具次数按完成事件计，同一任务可多次调用。七日比例由汇总次数计算，横线表示无样本。')
   table(root,'每日执行统计',['日期','交付 / 任务','交付率','交付均耗时','恢复交付 / 接管','完成 / 登记','步骤成功率','输入 / 输出','用量不全'],
     days.map(day=>[day.day,day.delivered+' / '+day.tasks,ratio(day.delivered,day.tasks),duration(day.avgMs),
       day.recovered+' / '+day.resumed,day.completed+' / '+day.steps,ratio(day.completed,day.steps),
@@ -73,8 +105,11 @@ export function renderDashboard(
   select.setAttribute('aria-label','查看日期')
   for (const day of days) element('option',select,day.day)
   const output=element('div',root)
+  output.id='quality-detail'
+  output.setAttribute('aria-live','polite')
   function render(day:AgentDay) {
     output.replaceChildren()
+    buttons.forEach((button,i)=>button.setAttribute('aria-pressed',String(day===days[i])))
     const totals=(kind:number)=>day.events.reduce((acc,e)=>acc+(e.kind===kind?e.count:0),0)
     const blocked=totals(steps.budget)
     const outages=totals(steps.unavailable)+totals(steps.timeout)
@@ -107,7 +142,16 @@ export function renderDashboard(
     else element('p',output,'当日暂无完成步骤的计时记录。')
   }
   select.onchange=()=>render(days[select.selectedIndex])
-  render(today)
+  buttons.forEach((button,i)=>{
+    button.onclick=()=>{
+      select.selectedIndex=i
+      render(days[i])
+      detail.scrollIntoView({block:'start'})
+      select.focus({preventScroll:true})
+    }
+  })
+  select.selectedIndex=Math.max(0,days.findIndex(day=>day.day===selected))
+  render(days[select.selectedIndex])
 }
 
 /** 估价和实扣各自汇总已知记录。 */
@@ -157,7 +201,7 @@ export function renderCosts(
 /** 按轮次主因汇总。已交付中也可能有失败调用，不能把调用异常数等同于未交付轮数。 */
 export function renderDeliveries(
   root:HTMLElement,data:AgentDeliveries,codes:typeof deliveryOutcomeCodes,
-  outcomes:Record<number,string>,reasons:Record<number,string>,create:typeof dashboardElements,
+  outcomes:Record<number,string>,reasons:Record<number,string>,create:typeof dashboardElements,quality:ReturnType<typeof qualityBoard>,
 ) {
   const {number,element,table,metric,money}=create(root)
   const groups=data.groups
@@ -174,6 +218,21 @@ export function renderDeliveries(
     hasCalls?count(undelivered,'estimateCount')+' / '+calls+' 笔 · '+count(undelivered,'unestimatedRuns')+' 轮缺估价':'无相关调用')
   metric('未交付已对账实扣',money(undelivered.map(row=>row.cost)),
     hasCalls?count(undelivered,'billedCount')+' / '+calls+' 笔 · '+count(undelivered,'unbilledRuns')+' 轮未对账':'无相关调用')
+  const {done,top,estimate,actual,undelivered:failed}=quality.delivery(data,codes)
+  const results=element('div',root)
+  results.id='quality-cost'
+  function highlight(label:string,value:string,note:string) {
+    const cell=element('div',results)
+    element('p',cell,label)
+    element('strong',cell,value)
+    element('p',cell,note)
+  }
+  const coverage=(count:number)=>done?.calls?number(count)+' / '+number(done.calls)+' 笔':done?'无调用':'暂无交付'
+  highlight('已交付每轮平均估价',estimate,coverage(done?.estimateCount??0)+' · 估价覆盖')
+  highlight('已交付每轮平均实扣',actual,coverage(done?.billedCount??0)+' · 对账覆盖')
+  highlight('最常见未交付主因',top?.reasonCode?reasons[top.reasonCode]??'未知状态 '+top.reasonCode:'—',
+    top?number(top.runs)+' / '+number(failed)+' 轮':'暂无未交付记录')
+  element('p',root,'近 24 小时均价仅计已交付轮次，含这些轮次内的异常调用。估价与实扣分别计算，覆盖不全或无调用时显示横线。')
   const rows=groups.map(row=>{
     const result=outcomes[row.outcomeCode]??'未知状态 '+row.outcomeCode
     const reason=row.reasonCode===null?'':(reasons[row.reasonCode]??'未知状态 '+row.reasonCode)
